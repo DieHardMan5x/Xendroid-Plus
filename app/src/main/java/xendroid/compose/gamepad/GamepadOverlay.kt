@@ -5,6 +5,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -107,11 +108,18 @@ fun GamepadOverlay(
     val dpadState = remember { mutableMapOf<ControlId, Set<Int>>() }
     val density = LocalDensity.current
     // U07: full deflection at 1.2 dp per ms of finger travel (a brisk swipe), over the sensitivity.
-    val camera = remember(density, cameraSensitivity) {
+    val camera = remember(density) {
         TouchCamera(fullSpeedPxPerMs = TouchCamera.fullSpeed(with(density) { 1.2.dp.toPx() }, cameraSensitivity))
+    }
+    SideEffect {
+        camera.updateSpeed(TouchCamera.fullSpeed(with(density) { 1.2.dp.toPx() }, cameraSensitivity))
     }
     var sizePx by remember { mutableStateOf(IntSize.Zero) }
     val slide = remember(slideButtons, slideSticks) { TouchSlide(slideButtons, slideSticks) }
+    val slideState = rememberUpdatedState(slide)
+    val adaptiveSticksState = rememberUpdatedState(adaptiveSticks)
+    val touchCameraState = rememberUpdatedState(touchCamera)
+    val cameraAreaStartState = rememberUpdatedState(cameraAreaStart)
     // Latest controls WITHOUT restarting the pointerInput: in edit mode every drag frame
     // produces a new `controls` list; if it keyed the pointerInput, the gesture would cancel
     // mid-drag (the button moves one frame then stutters/stops). Read this inside instead.
@@ -137,7 +145,7 @@ fun GamepadOverlay(
             // Keyed only on editMode+sizePx (stable during a gesture). controls is read live
             // via controlsState so a drag (which mutates controls every frame) never restarts
             // the gesture. selectedId is not needed here (only the draw uses it).
-            .pointerInput(editMode, sizePx, adaptiveSticks, touchCamera, camera, cameraAreaStart, slide) {
+            .pointerInput(editMode, sizePx) {
                 if (editMode) {
                     editPointerLoop(
                         controlsState, sizePx, density,
@@ -162,7 +170,7 @@ fun GamepadOverlay(
                                 when {
                                     ch.changedToDownIgnoreConsumed() -> {
                                         val layout = controlsState.value
-                                        val hit = if (adaptiveSticks) {
+                                        val hit = if (adaptiveSticksState.value) {
                                             // Buttons and D-pad win over a stick's expanded grab zone.
                                             hitTest(layout.filterNot { it is OnScreenControl.AnalogStick },
                                                 ch.position, sizePx, density)
@@ -176,14 +184,14 @@ fun GamepadOverlay(
                                         } else hitTest(layout, ch.position, sizePx, density)
                                         // The on-screen right stick wins over the camera area.
                                         if (hit is OnScreenControl.AnalogStick && !hit.isLeft && camera.active) camera.reset()
-                                        if (hit == null && touchCamera && TouchCamera.inArea(ch.position.x, sizePx.width, cameraAreaStart) &&
+                                        if (hit == null && touchCameraState.value && TouchCamera.inArea(ch.position.x, sizePx.width, cameraAreaStartState.value) &&
                                             claims.values.none { id -> layout.any { it.id == id && it is OnScreenControl.AnalogStick && !it.isLeft } } &&
                                             camera.down(pid, ch.position.x, ch.position.y, ch.uptimeMillis)
                                         ) {
                                             ch.consume()
                                         }
                                         if (hit != null) {
-                                            if (adaptiveSticks && hit is OnScreenControl.AnalogStick) {
+                                            if (adaptiveSticksState.value && hit is OnScreenControl.AnalogStick) {
                                                 val r = with(density) { hit.baseSizeDp.dp.toPx() } / 2f * hit.scale
                                                 stickOrigins[hit.id] = Offset(
                                                     ch.position.x.coerceIn(minOf(r, sizePx.width / 2f), maxOf(sizePx.width - r, sizePx.width / 2f)),
@@ -228,8 +236,9 @@ fun GamepadOverlay(
                                         val id = claims[pid]
                                         if (id == null) {
                                             // 15f: a free finger sliding onto a control presses it.
-                                            if (!slide.any) continue
-                                            val target = TouchSlide.target(layout, ch.position, sizePx, density, slide,
+                                            val currentSlide = slideState.value
+                                            if (!currentSlide.any) continue
+                                            val target = TouchSlide.target(layout, ch.position, sizePx, density, currentSlide,
                                                 leaving = null, held = claims.values) ?: continue
                                             claims[pid] = target.id
                                             pointerPos[pid] = ch.position
@@ -239,13 +248,14 @@ fun GamepadOverlay(
                                         }
                                         pointerPos[pid] = ch.position
                                         val current = layout.firstOrNull { it.id == id } ?: continue
-                                        if ((slide.releasesOnExit(current) || slide.handsOver(current)) &&
+                                        val currentSlide = slideState.value
+                                        if ((currentSlide.releasesOnExit(current) || currentSlide.handsOver(current)) &&
                                             TouchSlide.hasLeft(current, ch.position, sizePx, density)) {
                                             // 15f: off a button (or off the d-pad onto another control):
                                             // let go of it, and press what the finger is on now.
-                                            val target = TouchSlide.target(layout, ch.position, sizePx, density, slide,
+                                            val target = TouchSlide.target(layout, ch.position, sizePx, density, currentSlide,
                                                 leaving = id, held = claims.filterKeys { it != pid }.values)
-                                            if (target != null || slide.releasesOnExit(current)) {
+                                            if (target != null || currentSlide.releasesOnExit(current)) {
                                                 claims.remove(pid)
                                                 if (claims.none { it.value == id }) {
                                                     stickOrigins.remove(id)

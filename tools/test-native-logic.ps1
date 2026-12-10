@@ -430,4 +430,15 @@ if (Test-Path $FiberTlsSrc) {
   $Passed++
 }
 
+# v0.5.2 PR #193: ZPD slot report handle index.
+$ZpdSlotSrc = Join-Path $TestDir "zpd_slot_index_test.cc"
+if (Test-Path $ZpdSlotSrc) {
+  $ZpdSlotExe = Join-Path $BuildDir "zpd_slot_index_test.exe"
+  & $Compiler @CommonFlags "-Werror" $ZpdSlotSrc -o $ZpdSlotExe
+  if ($LASTEXITCODE -ne 0) { throw "Compile failed for zpd_slot_index_test" }
+  & $ZpdSlotExe $Cpp
+  if ($LASTEXITCODE -ne 0) { throw "Test failed: zpd_slot_index_test" }
+  $Passed++
+}
+
 Write-Output "test-native-logic.ps1: PASS ($Passed suite(s) passed on Windows host via $Compiler)"

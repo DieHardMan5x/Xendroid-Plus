@@ -232,6 +232,9 @@ done
 "${cxx[@]}" "${flags[@]}" -Wno-attributes -Wno-unused-function -Wno-sign-compare -Werror -pthread "$test/fiber_tls_migration_test.cc" \
     "$cpp/xenia/src/xenia/base/mutex.cc" -o "$build/fiber_tls_migration_test"
 "$build/fiber_tls_migration_test" "$cpp"
+# v0.5.2 PR #193: ZPD slot report handle index.
+"${cxx[@]}" "${flags[@]}" -Werror "$test/zpd_slot_index_test.cc" -o "$build/zpd_slot_index_test"
+"$build/zpd_slot_index_test" "$cpp"
 # Host threads and APC delivery (Thread::QueueUserCallback) on the fork's Android
 # path (XE_PLATFORM_xendroid), so only with the NDK; Xenia's headers need clang.
 if [[ -n "${XENDROID_NDK:-}" ]]; then

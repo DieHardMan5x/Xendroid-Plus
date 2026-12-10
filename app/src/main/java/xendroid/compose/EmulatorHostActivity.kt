@@ -1801,6 +1801,9 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
             SurfaceView(this).apply {
                 isFocusable = true
                 isFocusableInTouchMode = true
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    defaultFocusHighlightEnabled = false
+                }
 
                 holder.addCallback(
                     this@EmulatorHostActivity
