@@ -1,9 +1,19 @@
 # ZeroFG source snapshot
 
-This directory contains the engine of ZeroFG **v1.2.1** (`c5e9b64`,
+This directory contains the engine of ZeroFG **v1.3.0** (`1e4b887`,
+https://github.com/hy300leosquizz-ctrl/ZeroFG/releases/tag/v1.3.0): its `CMakeLists.txt`, `src/`, `include/` and `shaders/`
+are byte-identical to that commit (`SOURCE.md`, `.gitattributes`, `LICENSE` and `integration/xenia/` are this tree's own).
+1.3 sits on top of **v1.2.1** (`c5e9b64`,
 https://github.com/hy300leosquizz-ctrl/ZeroFG/releases/tag/v1.2.1), on top of the MFG branch `mfg/core` at `4f761e8` (1.2g, the
 HUD layer at every phase), itself on top of the engine of **v1.2.0** (`3376106`,
 https://github.com/hy300leosquizz-ctrl/ZeroFG/releases/tag/v1.2.0). It sits on top of v1.1.0 and the license commit `10e68b6`.
+
+Over v1.2.1, 1.3 changes only RZ+ (the public API is unchanged):
+- **HUD S.H.I.E.L.D.**: a HUD or text that stays still is kept in place instead of being dragged by the motion around it;
+- **Motion R.A.N.G.E.** (`ZFG_DF_PROP 1`): the motion of a moving character spreads over its whole body, so the ghost bubble
+  around it is gone; the Advanced VTF Filter below is retired (`ZFG_DF_PRODUCT_DROP 512`), the bubble no longer needs it;
+- **Clean S.C.O.U.T.** (`ZEROFG_DF_CLIST_COUNT`): the cleanup's tile list by packed counts, the same picture with less GPU work.
+The prebuilt SPIR-V carries all three; the lab switches stay in `CMakeLists.txt`, off.
 
 Over v1.2.0, 1.2.1 adds two RZ+ product options (the public API is unchanged):
 - the flow guided by colour at motion edges (`DF_PRODUCT_OPTS 256`): the coarse flow is upsampled by its own picture's colour, so
