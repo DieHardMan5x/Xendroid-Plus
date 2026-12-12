@@ -441,4 +441,15 @@ if (Test-Path $ZpdSlotSrc) {
   $Passed++
 }
 
+# v0.5.1 #181: System Link UDP room-code relay (XDR1 codec & transport wiring).
+$RelaySrc = Join-Path $TestDir "systemlink_relay_test.cc"
+if (Test-Path $RelaySrc) {
+  $RelayExe = Join-Path $BuildDir "systemlink_relay_test.exe"
+  & $Compiler @CommonFlags "-Werror" $RelaySrc -o $RelayExe
+  if ($LASTEXITCODE -ne 0) { throw "Compile failed for systemlink_relay_test" }
+  & $RelayExe $Cpp
+  if ($LASTEXITCODE -ne 0) { throw "Test failed: systemlink_relay_test" }
+  $Passed++
+}
+
 Write-Output "test-native-logic.ps1: PASS ($Passed suite(s) passed on Windows host via $Compiler)"

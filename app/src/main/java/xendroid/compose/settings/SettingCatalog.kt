@@ -224,6 +224,8 @@ object SettingCatalog {
             e("Kernel|network_enabled", A),
             e("Network|systemlink", A),
             e("Network|systemlink_peers", A, dependsOn = "Network|systemlink" to "true"),
+            e("Network|systemlink_relay", A, dependsOn = "Network|systemlink" to "true"),
+            e("Network|systemlink_room", A, dependsOn = "Network|systemlink" to "true"),
             e("Content|license_mask", A),
             e("Console|video_standard", A),
             e("Console|use_50Hz_mode", A),

@@ -82,6 +82,7 @@ class SettingsLinks(
 
 private object Ids {
     const val SUMMARY = "resumo"
+    const val MULTIPLAYER = "app:multiplayer"
     const val UI = "app:ui"
     const val LANGUAGE = "app:lang"
     const val DATA = "app:data"
@@ -160,6 +161,9 @@ fun SettingsScreen(vm: SettingsViewModel, onBack: () -> Unit, links: SettingsLin
             if (panel.query.isBlank()) Summary(vm, editing, gameValues, links, onToml = { tomlOpen = true }, onSection = { section = it }, panelLevel = panel)
             else XdSettingsPanel(editing, panel, pinned, onPinned, onOpenDrivers = links.onDrivers, onShowOverriding = { overridingOf = it },
                 onJump = jump, header = false)
+        })
+        add(XdSection(Ids.MULTIPLAYER, stringResource(R.string.mp_title), XdIcons.wifi, group = groupGeneral) {
+            MultiplayerSection(editing)
         })
         for (g in SettingCatalog.groups) {
             val changed = SettingCatalog.settings(g).count { editing.changed(it) }
@@ -248,6 +252,7 @@ private fun Summary(
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val wide = maxWidth > 620.dp
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            PowerProfilesCard(editing)
             XdCard(title = stringResource(R.string.xd_set_summary_changed), icon = XdIcons.sliders, trailing = changed.size.toString()) {
                 if (changed.isEmpty()) Text(stringResource(R.string.xd_set_summary_all_default), style = XdText.note, color = c.fg3)
                 changed.forEachIndexed { i, s ->

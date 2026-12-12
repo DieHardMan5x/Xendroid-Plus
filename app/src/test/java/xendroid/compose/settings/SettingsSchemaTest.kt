@@ -25,11 +25,12 @@ class SettingsSchemaTest {
     // plus Wave 4 CPU|jit_warmup_jprof: 201,
     // plus ZeroFG MFG multiplier Vulkan|zerofg_multiplier: 202,
     // plus Wave 7 Onda 3D Storage|content_loose_dirs, Storage|content_root_secondary,
-    // and Storage|auto_disc_swap: 205.
-    @Test fun total_entry_count_is_205() {
-        assertEquals(205, all.size)
+    // and Storage|auto_disc_swap: 205,
+    // plus System Link online relay Network|systemlink_relay and Network|systemlink_room: 207.
+    @Test fun total_entry_count_is_207() {
+        assertEquals(207, all.size)
         assertEquals(
-            205,
+            207,
             all.count { it is Setting.Bool } + all.count { it is Setting.IntRange } +
                 all.count { it is Setting.ListChoice } + all.count { it is Setting.Action } + all.count { it is Setting.Text },
         )
@@ -40,7 +41,7 @@ class SettingsSchemaTest {
         assertEquals(20, all.count { it is Setting.IntRange })     // 14 + 6 new
         assertEquals(35, all.count { it is Setting.ListChoice })   // 31 + HID|jit_frame_start + 2 Wave 1 list cvars + zerofg_multiplier
         assertEquals(2, all.count { it is Setting.Action })
-        assertEquals(5, all.count { it is Setting.Text })          // launch_module, cl, systemlink_peers, content_loose_dirs, content_root_secondary
+        assertEquals(7, all.count { it is Setting.Text })          // launch_module, cl, systemlink_peers, systemlink_relay, systemlink_room, content_loose_dirs, content_root_secondary
     }
 
     /** The cvars the redesign shows, with the section, type and default the core defines them with. */

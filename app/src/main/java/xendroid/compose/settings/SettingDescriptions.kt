@@ -110,6 +110,9 @@ object SettingDescriptions {
             "Some games also need a patch: Halo 3 joins only with \"Allow public IP addresses.\" on in its Game patches",
         "systemlink_peers" to "Devices the Wi-Fi's broadcasts don't reach, by IP address and separated by commas: another " +
             "subnet, or a VPN such as ZeroTier or Tailscale. Naming one on either device is enough",
+        "systemlink_relay" to "UDP room-code relay server (host or host:port, default 30740) for online System Link " +
+            "across different networks without a VPN or port forwarding",
+        "systemlink_room" to "Room code (1 to 8 letters and digits) shared with the friends you want to play System Link with",
         "kernel_pix" to "Exposes the PIX GPU profiler interface to the game for debug captures",
         "license_mask" to "Content license mask: 0 = none, 1 = full-version license (unlocks XBLA trials), -1 = all",
         "log_safepoint_pc" to "Records where each guest thread last reached a yield point, so a freeze report can say where a stuck thread actually is instead of only where it last called from. Slows the emulator slightly; turn on only when chasing a freeze",

@@ -1725,16 +1725,33 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
      *  when it is on. Read from the global config: the network is the device's, not a game's. */
     private fun systemLinkArgs(): List<String> = runCatching {
         val handle = xendroid.compose.settings.ConfigStore(applicationContext).openLiveSnapshot()
-        val (enabled, peers) = try {
-            handle.getBool(xendroid.compose.core.SystemLink.SECTION, xendroid.compose.core.SystemLink.ENABLED, false) to
-                handle.getString(xendroid.compose.core.SystemLink.SECTION, xendroid.compose.core.SystemLink.PEERS)
+        val enabled: Boolean
+        val peers: String?
+        val relayRaw: String?
+        val roomRaw: String?
+        try {
+            enabled = handle.getBool(xendroid.compose.core.SystemLink.SECTION, xendroid.compose.core.SystemLink.ENABLED, false)
+            peers = handle.getString(xendroid.compose.core.SystemLink.SECTION, xendroid.compose.core.SystemLink.PEERS)
+            relayRaw = handle.getString(xendroid.compose.core.SystemLink.SECTION, xendroid.compose.core.SystemLink.RELAY)
+            roomRaw = handle.getString(xendroid.compose.core.SystemLink.SECTION, xendroid.compose.core.SystemLink.ROOM)
         } finally { handle.closeDiscard() }
+        val relayParsed = relayRaw?.let { xendroid.compose.core.SystemLink.parseRelayHostPort(it) }
+        val roomNorm = roomRaw?.let { xendroid.compose.core.SystemLink.normalizeRoomCode(it) }.orEmpty()
+        val relayActive = enabled && relayParsed != null && roomNorm.isNotEmpty()
         if (enabled) {
-            multicastLock = multicastLock ?: xendroid.compose.core.SystemLink.multicastLock(this)?.also { it.acquire() }
-            recordEvent("system link", "on")
+            if (!relayActive) {
+                multicastLock = multicastLock ?: xendroid.compose.core.SystemLink.multicastLock(this)?.also { it.acquire() }
+            }
+            recordEvent("system link", if (relayActive) "relay" else "on")
         }
         val overVpn = !peers?.trim('"', ' ').isNullOrEmpty()
-        xendroid.compose.core.SystemLink.launchArgs(this, overVpn)
+        buildList {
+            addAll(xendroid.compose.core.SystemLink.launchArgs(this@EmulatorHostActivity, overVpn))
+            if (relayActive && relayParsed != null) {
+                add("--systemlink_relay=${relayParsed.first}:${relayParsed.second}")
+                add("--systemlink_room=$roomNorm")
+            }
+        }
     }.onFailure { Log.w(TAG, "System link setup failed", it) }.getOrDefault(emptyList())
 
     /** Batch 2: what the loading screen says about the launch once the title is known. */

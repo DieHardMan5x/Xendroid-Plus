@@ -10,6 +10,7 @@
 #include "xenia/kernel/systemlink.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -22,6 +23,7 @@
 #include "xenia/base/cvar.h"
 #include "xenia/base/logging.h"
 #include "xenia/base/platform.h"
+#include "xenia/kernel/systemlink_relay_codec.h"
 
 #ifdef XE_PLATFORM_WIN32
 #include <winsock2.h>  // NOLINT(build/include_order)
@@ -33,6 +35,7 @@ using socket_t = SOCKET;
 #include <arpa/inet.h>
 #include <ifaddrs.h>
 #include <net/if.h>
+#include <netdb.h>
 #include <netinet/in.h>
 #include <poll.h>
 #include <sys/socket.h>
@@ -51,6 +54,14 @@ DEFINE_string(systemlink_peers, "",
               "commas: those on another subnet or a VPN (ZeroTier, Tailscale) "
               "that the local network's broadcasts don't reach. Naming one on "
               "either console is enough.",
+              "Network");
+DEFINE_string(systemlink_relay, "",
+              "UDP room-code relay server host[:port] for online System Link "
+              "(e.g. relay.example.com:30740). Empty: LAN/VPN only.",
+              "Network");
+DEFINE_string(systemlink_room, "",
+              "Room code (1-8 alphanumeric characters) for online System Link "
+              "relay.",
               "Network");
 DEFINE_transient_string(systemlink_address, "",
               "This console's IPv4 address on the network (the app sets it at "
@@ -96,9 +107,164 @@ struct State {
   uint8_t mac[6] = {};
   std::vector<uint32_t> peers;
 
+  bool relay_active = false;
+  uint32_t relay_ip = 0;
+  uint16_t relay_port = 0;
+  std::string relay_room;
+  socket_t relay_ctrl_sock = INVALID_SOCKET;
+  std::atomic<bool> relay_stop{false};
+  std::mutex relay_sockets_mutex;
+  std::map<uint64_t, uint16_t> relay_sockets;
+
   std::mutex mutex;
   std::vector<Remote> remotes;
 };
+
+std::atomic<bool> state_initialized{false};
+
+bool ResolveIpv4(const std::string& host, uint32_t* out) {
+  if (ParseAddress(host, out)) {
+    return true;
+  }
+  addrinfo hints = {};
+  hints.ai_family = AF_INET;
+  hints.ai_socktype = SOCK_DGRAM;
+  addrinfo* res = nullptr;
+  if (getaddrinfo(host.c_str(), nullptr, &hints, &res) != 0 || !res) {
+    return false;
+  }
+  const auto* sin = reinterpret_cast<const sockaddr_in*>(res->ai_addr);
+  *out = ntohl(sin->sin_addr.s_addr);
+  freeaddrinfo(res);
+  return true;
+}
+
+void SendRelayPacket(socket_t sock, uint32_t relay_ip, uint16_t relay_port,
+                     const std::vector<uint8_t>& pkt) {
+  if (sock == INVALID_SOCKET || pkt.empty()) {
+    return;
+  }
+  sockaddr_in to = {};
+  to.sin_family = AF_INET;
+  to.sin_addr.s_addr = htonl(relay_ip);
+  to.sin_port = htons(relay_port);
+  sendto(sock, reinterpret_cast<const char*>(pkt.data()),
+         static_cast<int>(pkt.size()), 0,
+         reinterpret_cast<const sockaddr*>(&to), sizeof(to));
+}
+
+void InitRelay(State& s) {
+  const std::string relay_raw = Trim(cvars::systemlink_relay);
+  const std::string room_raw = Trim(cvars::systemlink_room);
+  if (!cvars::systemlink || relay_raw.empty() || room_raw.empty()) {
+    return;
+  }
+  std::string host;
+  uint16_t port = relay::kDefaultPort;
+  if (!relay::ParseRelayAddress(relay_raw, &host, &port)) {
+    XELOGW("System link: invalid systemlink_relay '{}'", relay_raw);
+    return;
+  }
+  const std::string room = relay::NormalizeRoom(room_raw);
+  if (room.empty()) {
+    XELOGW("System link: invalid systemlink_room '{}'", room_raw);
+    return;
+  }
+  uint32_t relay_ip = 0;
+  if (!ResolveIpv4(host, &relay_ip)) {
+    XELOGW("System link: failed to resolve relay host '{}'", host);
+    return;
+  }
+
+  const socket_t ctrl = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+  if (ctrl == INVALID_SOCKET) {
+    XELOGW("System link: failed to create relay control socket");
+    return;
+  }
+
+  const std::vector<uint8_t> join_pkt = relay::EncodeJoin(room, s.mac, 0);
+  uint8_t rx[64];
+  relay::JoinAck ack = {};
+  bool joined = false;
+
+  for (int attempt = 0; attempt < 3 && !joined; ++attempt) {
+    SendRelayPacket(ctrl, relay_ip, port, join_pkt);
+    const auto deadline = Clock::now() + std::chrono::milliseconds(400);
+    for (;;) {
+      const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(
+                            deadline - Clock::now())
+                            .count();
+      if (left <= 0) {
+        break;
+      }
+      pollfd pfd = {};
+      pfd.fd = ctrl;
+      pfd.events = POLLIN;
+      if (poll(&pfd, 1, static_cast<int>(left)) <= 0) {
+        break;
+      }
+      sockaddr_in from = {};
+      socklen_t from_len = sizeof(from);
+      const auto len =
+          recvfrom(ctrl, reinterpret_cast<char*>(rx), sizeof(rx), 0,
+                   reinterpret_cast<sockaddr*>(&from), &from_len);
+      if (len > 0 && relay::DecodeJoinAck(rx, static_cast<size_t>(len), &ack) &&
+          ack.room == room && ack.virtual_ip != 0) {
+        joined = true;
+        break;
+      }
+    }
+  }
+
+  if (!joined) {
+    XELOGW("System link: relay handshake timed out for {}:{} room {}", host,
+           port, room);
+    close_socket(ctrl);
+    return;
+  }
+
+  s.local = ack.virtual_ip;
+  s.mask = relay::kSubnetMask;
+  s.broadcast = relay::kSubnetBroadcast;
+  s.relay_active = true;
+  s.relay_ip = relay_ip;
+  s.relay_port = port;
+  s.relay_room = room;
+  s.relay_ctrl_sock = ctrl;
+  s.relay_stop.store(false);
+
+  XELOGI("System link: relay connected to {}:{} room {} as {} ({} peer(s))",
+         host, port, room, AddressText(s.local), ack.peer_count);
+
+  std::thread([&s]() {
+    while (!s.relay_stop.load()) {
+      for (int i = 0; i < 25 && !s.relay_stop.load(); ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+      }
+      if (s.relay_stop.load()) {
+        break;
+      }
+      const std::vector<uint8_t> ctrl_join =
+          relay::EncodeJoin(s.relay_room, s.mac, 0);
+      SendRelayPacket(s.relay_ctrl_sock, s.relay_ip, s.relay_port, ctrl_join);
+
+      std::vector<std::pair<uint64_t, uint16_t>> snapshot;
+      {
+        std::lock_guard<std::mutex> lock(s.relay_sockets_mutex);
+        snapshot.reserve(s.relay_sockets.size());
+        for (const auto& kv : s.relay_sockets) {
+          snapshot.push_back(kv);
+        }
+      }
+      for (const auto& kv : snapshot) {
+        const std::vector<uint8_t> sock_join =
+            relay::EncodeJoin(s.relay_room, s.mac, kv.second);
+        SendRelayPacket(static_cast<socket_t>(kv.first), s.relay_ip,
+                        s.relay_port, sock_join);
+      }
+    }
+  }).detach();
+}
 
 bool ParseAddress(const std::string& text, uint32_t* out) {
   in_addr a;
@@ -237,6 +403,9 @@ State& Get() {
       s.mac[4] = static_cast<uint8_t>(s.local >> 8);
       s.mac[5] = static_cast<uint8_t>(s.local);
     }
+
+    InitRelay(s);
+    state_initialized.store(true);
 
     if (cvars::systemlink) {
       XELOGI(
@@ -453,7 +622,11 @@ void AnswerProbes() {
     return;
   }
   XELOGI("System link: answering QoS probes on port {}", kQosPort);
-  std::vector<uint8_t> in(kQosHeader + 2 + kQosDataMax);
+  if (RelayActive()) {
+    RelayRegisterSocket(static_cast<uint64_t>(s), kQosPort);
+  }
+  std::vector<uint8_t> in(relay::kDataHeaderSize + kQosHeader + 2 +
+                          kQosDataMax);
   std::vector<uint8_t> out;
   for (;;) {
     sockaddr_in from = {};
@@ -465,13 +638,32 @@ void AnswerProbes() {
     if (len < 0) {
       continue;
     }
-    if (!IsQosPacket(in.data(), size_t(len)) || in[4] != kQosProbe) {
+    const uint8_t* payload = in.data();
+    size_t payload_len = static_cast<size_t>(len);
+    bool from_relay = false;
+    uint32_t prober = ntohl(from.sin_addr.s_addr);
+    uint16_t prober_port = ntohs(from.sin_port);
+    if (RelayActive() && relay::HasMagic(in.data(), payload_len)) {
+      if (in[4] == relay::kMsgJoinAck) {
+        continue;
+      }
+      relay::DataPacket pkt;
+      if (!relay::DecodeData(in.data(), payload_len, &pkt)) {
+        continue;
+      }
+      from_relay = true;
+      prober = pkt.src_ipv4;
+      prober_port = pkt.src_port;
+      payload = pkt.payload;
+      payload_len = pkt.payload_len;
+    }
+    if (!IsQosPacket(payload, payload_len) || payload[4] != kQosProbe) {
       continue;
     }
-    out.assign(in.begin(), in.begin() + kQosHeader);
+    out.assign(payload, payload + kQosHeader);
     {
       std::lock_guard<std::mutex> lock(qos_mutex);
-      auto it = listeners.find(KidValue(&in[6]));
+      auto it = listeners.find(KidValue(&payload[6]));
       if (it == listeners.end()) {
         // A title that probes with another key than the one it published
         // under still means this console's session: the latest one taking
@@ -483,7 +675,6 @@ void AnswerProbes() {
           }
         }
       }
-      const uint32_t prober = ntohl(from.sin_addr.s_addr);
       static std::vector<uint32_t> logged;
       if (std::find(logged.begin(), logged.end(), prober) == logged.end() &&
           logged.size() < 64) {
@@ -502,9 +693,15 @@ void AnswerProbes() {
       out.push_back(static_cast<uint8_t>(data.size()));
       out.insert(out.end(), data.begin(), data.end());
     }
-    sendto(s, reinterpret_cast<const char*>(out.data()),
-           static_cast<int>(out.size()), 0,
-           reinterpret_cast<sockaddr*>(&from), from_len);
+    if (from_relay) {
+      const std::vector<uint8_t> wrapped = relay::EncodeData(
+          RelayRoom(), prober, kQosPort, prober_port, out.data(), out.size());
+      SendRelayPacket(s, RelayServerAddress(), RelayServerPort(), wrapped);
+    } else {
+      sendto(s, reinterpret_cast<const char*>(out.data()),
+             static_cast<int>(out.size()), 0,
+             reinterpret_cast<sockaddr*>(&from), from_len);
+    }
   }
 }
 
@@ -544,8 +741,56 @@ void QosRelease(const uint8_t kid[8]) {
 }
 
 void Shutdown() {
-  std::lock_guard<std::mutex> lock(qos_mutex);
-  listeners.clear();
+  {
+    std::lock_guard<std::mutex> lock(qos_mutex);
+    listeners.clear();
+  }
+  if (state_initialized.load()) {
+    State& s = Get();
+    if (s.relay_active) {
+      s.relay_stop.store(true);
+      const std::vector<uint8_t> leave_pkt =
+          relay::EncodeLeave(s.relay_room, s.mac);
+      SendRelayPacket(s.relay_ctrl_sock, s.relay_ip, s.relay_port, leave_pkt);
+    }
+  }
+}
+
+bool RelayActive() { return Enabled() && Get().relay_active; }
+
+uint32_t RelayServerAddress() { return Get().relay_ip; }
+
+uint16_t RelayServerPort() { return Get().relay_port; }
+
+std::string RelayRoom() { return Get().relay_room; }
+
+void RelayRegisterSocket(uint64_t native_fd, uint16_t bind_port) {
+  if (!RelayActive() || native_fd == static_cast<uint64_t>(-1)) {
+    return;
+  }
+  State& s = Get();
+  {
+    std::lock_guard<std::mutex> lock(s.relay_sockets_mutex);
+    s.relay_sockets[native_fd] = bind_port;
+  }
+  const std::vector<uint8_t> join_pkt =
+      relay::EncodeJoin(s.relay_room, s.mac, bind_port);
+  SendRelayPacket(static_cast<socket_t>(native_fd), s.relay_ip, s.relay_port,
+                  join_pkt);
+}
+
+void RelayUnregisterSocket(uint64_t native_fd) {
+  if (!state_initialized.load() || native_fd == static_cast<uint64_t>(-1)) {
+    return;
+  }
+  State& s = Get();
+  std::lock_guard<std::mutex> lock(s.relay_sockets_mutex);
+  s.relay_sockets.erase(native_fd);
+}
+
+bool RelayShouldWrap(uint32_t dst_ipv4) {
+  return RelayActive() &&
+         (IsBroadcast(dst_ipv4) || relay::IsRelaySubnet(dst_ipv4));
 }
 
 QosResult QosProbe(uint32_t address, const uint8_t kid[8], unsigned probes) {
@@ -555,25 +800,56 @@ QosResult QosProbe(uint32_t address, const uint8_t kid[8], unsigned probes) {
   if (s == INVALID_SOCKET) {
     return result;
   }
+  const bool via_relay = RelayShouldWrap(address);
+  uint16_t local_port = 0;
   sockaddr_in to = {};
   to.sin_family = AF_INET;
-  to.sin_port = htons(kQosPort);
-  to.sin_addr.s_addr = htonl(address);
+  if (via_relay) {
+    sockaddr_in local = {};
+    local.sin_family = AF_INET;
+    local.sin_addr.s_addr = htonl(INADDR_ANY);
+    local.sin_port = 0;
+    bind(s, reinterpret_cast<const sockaddr*>(&local), sizeof(local));
+    socklen_t local_len = sizeof(local);
+    if (getsockname(s, reinterpret_cast<sockaddr*>(&local), &local_len) == 0) {
+      local_port = ntohs(local.sin_port);
+    }
+    uint8_t mac[6];
+    MacAddress(mac);
+    const std::vector<uint8_t> join_pkt =
+        relay::EncodeJoin(RelayRoom(), mac, local_port);
+    SendRelayPacket(s, RelayServerAddress(), RelayServerPort(), join_pkt);
+    to.sin_port = htons(RelayServerPort());
+    to.sin_addr.s_addr = htonl(RelayServerAddress());
+  } else {
+    to.sin_port = htons(kQosPort);
+    to.sin_addr.s_addr = htonl(address);
+  }
 
   std::vector<uint8_t> probe(kQosHeader);
   std::memcpy(probe.data(), kQosMagic, 4);
   probe[4] = kQosProbe;
   std::memcpy(&probe[6], kid, 8);
-  std::vector<uint8_t> in(kQosHeader + 2 + kQosDataMax);
+  std::vector<uint8_t> in(relay::kDataHeaderSize + kQosHeader + 2 +
+                          kQosDataMax);
   std::vector<Clock::time_point> sent(probes);
   std::vector<int> rtts;
 
   for (unsigned i = 0; i < probes; i++) {
     probe[5] = static_cast<uint8_t>(i);
     sent[i] = Clock::now();
-    sendto(s, reinterpret_cast<const char*>(probe.data()),
-           static_cast<int>(probe.size()), 0,
-           reinterpret_cast<sockaddr*>(&to), sizeof(to));
+    if (via_relay) {
+      const std::vector<uint8_t> wrapped = relay::EncodeData(
+          RelayRoom(), address, local_port, kQosPort, probe.data(),
+          probe.size());
+      sendto(s, reinterpret_cast<const char*>(wrapped.data()),
+             static_cast<int>(wrapped.size()), 0,
+             reinterpret_cast<sockaddr*>(&to), sizeof(to));
+    } else {
+      sendto(s, reinterpret_cast<const char*>(probe.data()),
+             static_cast<int>(probe.size()), 0,
+             reinterpret_cast<sockaddr*>(&to), sizeof(to));
+    }
     result.probes_sent++;
     // Wait for this probe's answer; an earlier one's counts too.
     const auto deadline =
@@ -596,24 +872,41 @@ QosResult QosProbe(uint32_t address, const uint8_t kid[8], unsigned probes) {
       const auto len = recvfrom(s, reinterpret_cast<char*>(in.data()),
                                 static_cast<int>(in.size()), 0,
                                 reinterpret_cast<sockaddr*>(&from), &from_len);
-      if (len < 0 || !IsQosPacket(in.data(), size_t(len)) ||
-          (in[4] != kQosAnswer && in[4] != kQosDisabled) || in[5] > i) {
+      if (len < 0) {
         continue;
       }
-      const unsigned seq = in[5];
+      const uint8_t* payload = in.data();
+      size_t payload_len = static_cast<size_t>(len);
+      if (via_relay && relay::HasMagic(in.data(), payload_len)) {
+        if (in[4] == relay::kMsgJoinAck) {
+          continue;
+        }
+        relay::DataPacket pkt;
+        if (!relay::DecodeData(in.data(), payload_len, &pkt)) {
+          continue;
+        }
+        payload = pkt.payload;
+        payload_len = pkt.payload_len;
+      }
+      if (!IsQosPacket(payload, payload_len) ||
+          (payload[4] != kQosAnswer && payload[4] != kQosDisabled) ||
+          payload[5] > i) {
+        continue;
+      }
+      const unsigned seq = payload[5];
       rtts.push_back(static_cast<int>(
           std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() -
                                                                 sent[seq])
               .count()));
       result.probes_received++;
       result.contacted = true;
-      result.disabled = in[4] == kQosDisabled;
-      if (size_t(len) >= kQosHeader + 2) {
+      result.disabled = payload[4] == kQosDisabled;
+      if (payload_len >= kQosHeader + 2) {
         const size_t size = std::min<size_t>(
-            (size_t(in[kQosHeader]) << 8) | in[kQosHeader + 1],
-            size_t(len) - kQosHeader - 2);
-        result.data.assign(in.begin() + kQosHeader + 2,
-                           in.begin() + kQosHeader + 2 + size);
+            (size_t(payload[kQosHeader]) << 8) | payload[kQosHeader + 1],
+            payload_len - kQosHeader - 2);
+        result.data.assign(payload + kQosHeader + 2,
+                           payload + kQosHeader + 2 + size);
       }
       if (seq == i) {
         break;

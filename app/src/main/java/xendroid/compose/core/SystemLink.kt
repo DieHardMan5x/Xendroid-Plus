@@ -20,6 +20,10 @@ object SystemLink {
     const val SECTION = "Network"
     const val ENABLED = "systemlink"
     const val PEERS = "systemlink_peers"
+    const val RELAY = "systemlink_relay"
+    const val ROOM = "systemlink_room"
+    const val DEFAULT_RELAY_PORT = 30740
+    const val ROOM_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 
     private const val PREFS = "system_link"
     private const val KEY_MAC = "mac"
@@ -78,6 +82,62 @@ object SystemLink {
         }
         val network = vpn ?: wifi ?: cm.activeNetwork ?: return null
         return cm.getLinkProperties(network)
+    }
+
+    /** Generates a 6-character unambiguous room code (no 0/O/1/I). */
+    fun generateRoomCode(length: Int = 6, random: SecureRandom = SecureRandom()): String {
+        val len = length.coerceIn(1, 8)
+        return buildString(len) {
+            repeat(len) {
+                append(ROOM_ALPHABET[random.nextInt(ROOM_ALPHABET.length)])
+            }
+        }
+    }
+
+    /** Normalizes user input into an uppercase ASCII alphanumeric room code (max 8 chars). */
+    fun normalizeRoomCode(raw: String): String = buildString(8) {
+        for (ch in raw) {
+            val up = ch.uppercaseChar()
+            if (up in 'A'..'Z' || up in '0'..'9') {
+                append(up)
+                if (length == 8) break
+            }
+        }
+    }
+
+    /** Parses "host" or "host:port" (optional "udp://" prefix) into (host, port). */
+    fun parseRelayHostPort(raw: String): Pair<String, Int>? {
+        var trimmed = raw.trim().trim('"').trim()
+        if (trimmed.startsWith("udp://", ignoreCase = true)) {
+            trimmed = trimmed.substring(6)
+        }
+        if (trimmed.isEmpty()) return null
+        val colon = trimmed.lastIndexOf(':')
+        val host: String
+        val port: Int
+        if (colon >= 0) {
+            host = trimmed.substring(0, colon)
+            val portStr = trimmed.substring(colon + 1)
+            port = portStr.toIntOrNull() ?: return null
+            if (port !in 1..65535) return null
+        } else {
+            host = trimmed
+            port = DEFAULT_RELAY_PORT
+        }
+        if (host.isEmpty() || host.any { it <= ' ' || it == '/' }) return null
+        return host to port
+    }
+
+    /** Formats a shareable invite string with relay server and normalized room code. */
+    fun formatInvite(relay: String, room: String): String {
+        val normRoom = normalizeRoomCode(room)
+        val parsed = parseRelayHostPort(relay)
+        val relayText = if (parsed != null) "${parsed.first}:${parsed.second}" else relay.trim()
+        return if (relayText.isEmpty()) {
+            "Xendroid+ System Link Room: $normRoom"
+        } else {
+            "Xendroid+ System Link — Room: $normRoom | Relay: $relayText"
+        }
     }
 
     internal fun broadcast(address: ByteArray, bits: Int): ByteArray {

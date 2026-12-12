@@ -26,6 +26,7 @@
 #include "xenia/kernel/guest_scheduler.h"
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/systemlink.h"
+#include "xenia/kernel/systemlink_relay_codec.h"
 #include "xenia/kernel/xam/xam_module.h"
 #include "xenia/kernel/xevent.h"
 #include "xenia/kernel/xsocket_options.h"
@@ -316,6 +317,8 @@ X_STATUS XSocket::Close() {
 
   if (udp_socket_) {
     if (udp_socket_->is_open()) {
+      systemlink::RelayUnregisterSocket(
+          static_cast<uint64_t>(udp_socket_->native_handle()));
       udp_socket_->close(ec);
     }
     udp_socket_.reset();
@@ -712,6 +715,11 @@ X_STATUS XSocket::Bind(N_XSOCKADDR_IN* name, int name_len) {
     bound_port_ = port;
   }
 
+  if (udp_socket_ && systemlink::RelayActive()) {
+    systemlink::RelayRegisterSocket(
+        static_cast<uint64_t>(udp_socket_->native_handle()), bound_port_);
+  }
+
   return X_STATUS_SUCCESS;
 }
 
@@ -882,12 +890,54 @@ int XSocket::RecvFrom(uint8_t* buf, uint32_t buf_len, uint32_t flags,
 
   if (udp_socket_) {
     asio::ip::udp::endpoint sender_endpoint;
+    const bool relay_active = systemlink::RelayActive();
+    std::vector<uint8_t> relay_rx;
+    if (relay_active) {
+      relay_rx.resize(static_cast<size_t>(buf_len) +
+                      systemlink::relay::kDataHeaderSize);
+    }
     RunCooperatively(ec, RetryMode::kReceive, [&]() {
       for (;;) {
-        bytes_received = udp_socket_->receive_from(asio::buffer(buf, buf_len),
-                                                   sender_endpoint, 0, ec);
-        if (ec || !IsOwnBroadcast(sender_endpoint, buf, bytes_received)) {
-          break;
+        if (relay_active) {
+          bytes_received = udp_socket_->receive_from(
+              asio::buffer(relay_rx.data(), relay_rx.size()), sender_endpoint,
+              0, ec);
+          if (ec) {
+            break;
+          }
+          if (systemlink::relay::HasMagic(relay_rx.data(), bytes_received)) {
+            if (relay_rx[4] == systemlink::relay::kMsgJoinAck) {
+              continue;
+            }
+            systemlink::relay::DataPacket pkt;
+            if (!systemlink::relay::DecodeData(relay_rx.data(), bytes_received,
+                                               &pkt)) {
+              continue;
+            }
+            const size_t copy_len =
+                std::min<size_t>(pkt.payload_len, buf_len);
+            if (copy_len > 0) {
+              std::memcpy(buf, pkt.payload, copy_len);
+            }
+            bytes_received = copy_len;
+            sender_endpoint = asio::ip::udp::endpoint(
+                asio::ip::address_v4(pkt.src_ipv4), pkt.src_port);
+            break;
+          }
+          const size_t copy_len = std::min<size_t>(bytes_received, buf_len);
+          if (copy_len > 0) {
+            std::memcpy(buf, relay_rx.data(), copy_len);
+          }
+          bytes_received = copy_len;
+          if (!IsOwnBroadcast(sender_endpoint, buf, bytes_received)) {
+            break;
+          }
+        } else {
+          bytes_received = udp_socket_->receive_from(asio::buffer(buf, buf_len),
+                                                     sender_endpoint, 0, ec);
+          if (ec || !IsOwnBroadcast(sender_endpoint, buf, bytes_received)) {
+            break;
+          }
         }
         // A console never hears its own broadcast; the next datagram, or
         // would_block when there is none.
@@ -982,38 +1032,65 @@ int XSocket::SendTo(uint8_t* buf, uint32_t buf_len, uint32_t flags,
       if (broadcast) {
         addr = asio::ip::address_v4(systemlink::BroadcastAddress());
       }
-      asio::ip::udp::endpoint endpoint(addr, port);
 
-      if (broadcast) {
-        NoteBroadcast(buf, buf_len);
-      }
-      RunCooperatively(ec, RetryMode::kSend, [&]() {
-        bytes_sent = udp_socket_->send_to(asio::buffer(buf, buf_len), endpoint,
-                                          flags, ec);
-      });
-
-      if (systemlink::Enabled()) {
-        if (ec && ec != asio::error::would_block) {
-          static std::atomic<int> failures_logged = 0;
-          if (failures_logged++ < 16) {
-            XELOGW("System link: sending to {} port {} failed: {}",
-                   systemlink::Describe(addr.to_uint()), port, ec.message());
-          }
-        } else if (!ec) {
-          systemlink::Trace(true, addr.to_uint(), port, bound_port_, buf,
-                            bytes_sent);
+      if (systemlink::RelayShouldWrap(addr.to_uint())) {
+        uint16_t src_port = bound_port_;
+        if (src_port == 0) {
+          asio::error_code local_ec;
+          src_port = udp_socket_->local_endpoint(local_ec).port();
         }
-      }
+        const std::vector<uint8_t> wrapped = systemlink::relay::EncodeData(
+            systemlink::RelayRoom(), addr.to_uint(), src_port, port, buf,
+            buf_len);
+        if (!wrapped.empty()) {
+          const asio::ip::udp::endpoint relay_ep(
+              asio::ip::address_v4(systemlink::RelayServerAddress()),
+              systemlink::RelayServerPort());
+          RunCooperatively(ec, RetryMode::kSend, [&]() {
+            udp_socket_->send_to(asio::buffer(wrapped), relay_ep, flags, ec);
+          });
+          if (!ec) {
+            bytes_sent = buf_len;
+            systemlink::Trace(true, addr.to_uint(), port, bound_port_, buf,
+                              bytes_sent);
+          }
+        } else {
+          ec = asio::error::message_size;
+        }
+      } else {
+        asio::ip::udp::endpoint endpoint(addr, port);
 
-      // And to the consoles the local network's broadcasts don't reach. Their
-      // failures are theirs: the title sent its broadcast.
-      if (broadcast && !ec) {
-        for (uint32_t peer : systemlink::BroadcastPeers()) {
-          asio::error_code peer_ec;
-          udp_socket_->send_to(
-              asio::buffer(buf, buf_len),
-              asio::ip::udp::endpoint(asio::ip::address_v4(peer), port), flags,
-              peer_ec);
+        if (broadcast) {
+          NoteBroadcast(buf, buf_len);
+        }
+        RunCooperatively(ec, RetryMode::kSend, [&]() {
+          bytes_sent = udp_socket_->send_to(asio::buffer(buf, buf_len),
+                                            endpoint, flags, ec);
+        });
+
+        if (systemlink::Enabled()) {
+          if (ec && ec != asio::error::would_block) {
+            static std::atomic<int> failures_logged = 0;
+            if (failures_logged++ < 16) {
+              XELOGW("System link: sending to {} port {} failed: {}",
+                     systemlink::Describe(addr.to_uint()), port, ec.message());
+            }
+          } else if (!ec) {
+            systemlink::Trace(true, addr.to_uint(), port, bound_port_, buf,
+                              bytes_sent);
+          }
+        }
+
+        // And to the consoles the local network's broadcasts don't reach. Their
+        // failures are theirs: the title sent its broadcast.
+        if (broadcast && !ec) {
+          for (uint32_t peer : systemlink::BroadcastPeers()) {
+            asio::error_code peer_ec;
+            udp_socket_->send_to(
+                asio::buffer(buf, buf_len),
+                asio::ip::udp::endpoint(asio::ip::address_v4(peer), port),
+                flags, peer_ec);
+          }
         }
       }
     } else {

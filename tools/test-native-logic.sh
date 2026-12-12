@@ -235,6 +235,9 @@ done
 # v0.5.2 PR #193: ZPD slot report handle index.
 "${cxx[@]}" "${flags[@]}" -Werror "$test/zpd_slot_index_test.cc" -o "$build/zpd_slot_index_test"
 "$build/zpd_slot_index_test" "$cpp"
+# v0.5.1 #181: System Link UDP room-code relay (XDR1 codec & transport wiring).
+"${cxx[@]}" "${flags[@]}" -Werror "$test/systemlink_relay_test.cc" -o "$build/systemlink_relay_test"
+"$build/systemlink_relay_test" "$cpp"
 # Host threads and APC delivery (Thread::QueueUserCallback) on the fork's Android
 # path (XE_PLATFORM_xendroid), so only with the NDK; Xenia's headers need clang.
 if [[ -n "${XENDROID_NDK:-}" ]]; then

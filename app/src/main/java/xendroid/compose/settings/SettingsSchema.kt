@@ -139,6 +139,8 @@ object SettingsSchema {
         SettingsCategory("Network", listOf(
             b("Network", "systemlink", "System link (LAN)", false),
             t("Network", "systemlink_peers", "Other consoles (VPN)", "", "100.64.0.2, 10.147.17.5"),
+            t("Network", "systemlink_relay", "Relay server", "", "relay.example.com:30740"),
+            t("Network", "systemlink_room", "Room code", "", "HALO3"),
         )),
 
         SettingsCategory("Controller", listOf(

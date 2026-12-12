@@ -92,6 +92,15 @@ void QosRelease(const uint8_t kid[8]);
 // Clears all published sessions on kernel teardown.
 void Shutdown();
 
+// Online UDP room-code relay (XDR1) transport state and socket hooks.
+bool RelayActive();
+uint32_t RelayServerAddress();
+uint16_t RelayServerPort();
+std::string RelayRoom();
+void RelayRegisterSocket(uint64_t native_fd, uint16_t bind_port);
+void RelayUnregisterSocket(uint64_t native_fd);
+bool RelayShouldWrap(uint32_t dst_ipv4);
+
 struct QosResult {
   bool contacted = false;
   bool disabled = false;
