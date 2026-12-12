@@ -3,6 +3,8 @@ package xendroid.compose.ui.game
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
@@ -12,6 +14,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -24,9 +27,13 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import xendroid.compose.R
+import xendroid.compose.core.FrontendLaunch
 import xendroid.compose.data.Game
 import xendroid.compose.data.GameFormat
 import xendroid.compose.patches.GamePatchesViewModel
@@ -140,6 +147,33 @@ fun GameScreen(
 ) {
     val context = LocalContext.current
     val toast = LocalXdToast.current
+    val scope = rememberCoroutineScope()
+    val exportShortcutLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("text/plain"),
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val ok = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val content = FrontendLaunch.formatShortcut(game.launchUri, game.titleId, game.name)
+                        val bytes = content.toByteArray(Charsets.UTF_8)
+                        val stream = runCatching { context.contentResolver.openOutputStream(uri, "wt") }.getOrNull()
+                            ?: context.contentResolver.openOutputStream(uri)
+                        stream?.use { out ->
+                            out.write(bytes)
+                            out.flush()
+                        } != null
+                    }.getOrDefault(false)
+                }
+                toast.show(
+                    context.getString(
+                        if (ok) R.string.xd_shortcut_exported else R.string.xd_shortcut_export_failed,
+                        game.name,
+                    ),
+                )
+            }
+        }
+    }
     val actions = rememberGameActions(library, compressVm, links.onInstallFromDisc)
     val details by library.details.collectAsStateWithLifecycle()
     val favorites by library.favorites.collectAsStateWithLifecycle()
@@ -327,7 +361,19 @@ fun GameScreen(
     if (launchOpen) LaunchSheet(game.name, launchState, library, settings, overrides, patchCounts?.first,
         onPlay = { options -> launchOpen = false; actions.play(game, options) }, onDismiss = { launchOpen = false },
         gameLaunchUri = game.launchUri, gameTitleId = game.titleId)
-    if (moreOpen) MoreSheet(game, actions, library, onDismiss = { moreOpen = false })
+    if (moreOpen) {
+        MoreSheet(
+            game = game,
+            actions = actions,
+            library = library,
+            onExportFrontendShortcut = {
+                exportShortcutLauncher.launch(
+                    FrontendLaunch.suggestShortcutFileName(game.name, game.titleId ?: "game"),
+                )
+            },
+            onDismiss = { moreOpen = false },
+        )
+    }
     if (presetsOpen && gameEditing != null && settings != null) PresetsSheet(game.name, gameEditing, settings) { presetsOpen = false }
     if (tomlOpen) editing?.let { e -> TomlSheet(e) { tomlOpen = false } }
     settings?.let { SettingsDialogs(it) }
@@ -339,9 +385,15 @@ private fun NoSettings(noTitle: Boolean) {
     XdEmpty(stringResource(if (noTitle) R.string.xd_game_no_title else R.string.xd_game_loading))
 }
 
-/** ⋮ of the sheet: cover, collections, shortcut, compression, rating. */
+/** ⋮ of the sheet: cover, collections, shortcuts, compression, rating. */
 @Composable
-private fun MoreSheet(game: Game, actions: GameActions, library: GameLibraryViewModel, onDismiss: () -> Unit) {
+private fun MoreSheet(
+    game: Game,
+    actions: GameActions,
+    library: GameLibraryViewModel,
+    onExportFrontendShortcut: () -> Unit,
+    onDismiss: () -> Unit,
+) {
     val custom = remember(game.identityKey) { library.hasCustomCover(game) }
     XdSheet(onDismiss = onDismiss, title = game.name) {
         Column {
@@ -352,6 +404,12 @@ private fun MoreSheet(game: Game, actions: GameActions, library: GameLibraryView
             }
             XdMenuItem(stringResource(R.string.lib_collections), { onDismiss(); actions.editCollections(game) }, icon = XdIcons.layers)
             if (actions.canShortcut) XdMenuItem(stringResource(R.string.lib_shortcut), { onDismiss(); actions.shortcut(game) }, icon = XdIcons.link)
+            XdMenuItem(
+                stringResource(R.string.xd_export_frontend_shortcut),
+                { onDismiss(); onExportFrontendShortcut() },
+                icon = XdIcons.upload,
+                subtitle = stringResource(R.string.xd_export_frontend_shortcut_sub),
+            )
             if (GameCompressViewModel.canCompressFormat(game.format)) XdMenuItem(stringResource(R.string.lib_compress), { onDismiss(); actions.compress(game) }, icon = XdIcons.zip)
             XdMenuItem(stringResource(R.string.xd_game_rate), { onDismiss(); actions.rate(game) }, icon = XdIcons.shield)
         }
