@@ -122,6 +122,32 @@ struct State {
 
 std::atomic<bool> state_initialized{false};
 
+bool ParseAddress(const std::string& text, uint32_t* out) {
+  in_addr a;
+  if (inet_pton(AF_INET, text.c_str(), &a) != 1) {
+    return false;
+  }
+  *out = ntohl(a.s_addr);
+  return true;
+}
+
+std::string Trim(const std::string& s) {
+  const auto begin = s.find_first_not_of(" \t");
+  if (begin == std::string::npos) {
+    return {};
+  }
+  return s.substr(begin, s.find_last_not_of(" \t") - begin + 1);
+}
+
+uint32_t PrefixMask(unsigned bits) {
+  return bits == 0 ? 0 : bits >= 32 ? kAllOnes : kAllOnes << (32 - bits);
+}
+
+std::string AddressText(uint32_t address) {
+  return fmt::format("{}.{}.{}.{}", address >> 24, (address >> 16) & 0xFF,
+                     (address >> 8) & 0xFF, address & 0xFF);
+}
+
 bool ResolveIpv4(const std::string& host, uint32_t* out) {
   if (ParseAddress(host, out)) {
     return true;
@@ -264,32 +290,6 @@ void InitRelay(State& s) {
       }
     }
   }).detach();
-}
-
-bool ParseAddress(const std::string& text, uint32_t* out) {
-  in_addr a;
-  if (inet_pton(AF_INET, text.c_str(), &a) != 1) {
-    return false;
-  }
-  *out = ntohl(a.s_addr);
-  return true;
-}
-
-std::string Trim(const std::string& s) {
-  const auto begin = s.find_first_not_of(" \t");
-  if (begin == std::string::npos) {
-    return {};
-  }
-  return s.substr(begin, s.find_last_not_of(" \t") - begin + 1);
-}
-
-uint32_t PrefixMask(unsigned bits) {
-  return bits == 0 ? 0 : bits >= 32 ? kAllOnes : kAllOnes << (32 - bits);
-}
-
-std::string AddressText(uint32_t address) {
-  return fmt::format("{}.{}.{}.{}", address >> 24, (address >> 16) & 0xFF,
-                     (address >> 8) & 0xFF, address & 0xFF);
 }
 
 // The interface to play on: the one with systemlink_address, else the first
