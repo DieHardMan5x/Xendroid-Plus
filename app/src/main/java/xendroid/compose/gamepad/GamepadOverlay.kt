@@ -218,8 +218,10 @@ fun GamepadOverlay(
                                             // must not zero the input the other is still driving).
                                             if (claims.none { it.value == id }) {
                                                 stickOrigins.remove(id)
-                                                controlsState.value.firstOrNull { it.id == id }?.let {
-                                                    dispatchUp(emitter, it, dpadState)
+                                                val layout = controlsState.value
+                                                layout.firstOrNull { it.id == id }?.let { released ->
+                                                    val stillHeld = computeStillHeldCodes(layout, claims.values, dpadState)
+                                                    dispatchUp(emitter, released, dpadState, stillHeld)
                                                 }
                                             }
                                             ch.consume()
@@ -259,7 +261,8 @@ fun GamepadOverlay(
                                                 claims.remove(pid)
                                                 if (claims.none { it.value == id }) {
                                                     stickOrigins.remove(id)
-                                                    dispatchUp(emitter, current, dpadState)
+                                                    val stillHeld = computeStillHeldCodes(layout, claims.values, dpadState)
+                                                    dispatchUp(emitter, current, dpadState, stillHeld)
                                                 }
                                                 if (target != null) {
                                                     claims[pid] = target.id
@@ -407,13 +410,37 @@ private suspend fun PointerInputScope.editPointerLoop(
 
 // ---- Gameplay dispatch (down/move/up) ----
 
-private fun dispatchDown(
+/**
+ * Pure multi-touch helper (#173): returns all digital [Kc] codes still held by active [heldControlIds]
+ * (after the releasing pointer's claim has been removed), so releasing a macro or button never drops
+ * a code another finger is still holding.
+ */
+fun computeStillHeldCodes(
+    controls: List<OnScreenControl>,
+    heldControlIds: Collection<ControlId>,
+    dpadState: Map<ControlId, Set<Int>> = emptyMap(),
+): Set<Int> {
+    if (heldControlIds.isEmpty()) return emptySet()
+    val heldSet = heldControlIds.toSet()
+    val out = mutableSetOf<Int>()
+    for (c in controls) {
+        if (c.id !in heldSet) continue
+        when (c) {
+            is OnScreenControl.Button -> out.addAll(c.effectiveCodes())
+            is OnScreenControl.Dpad -> dpadState[c.id]?.let(out::addAll)
+            is OnScreenControl.AnalogStick -> Unit
+        }
+    }
+    return out
+}
+
+internal fun dispatchDown(
     emitter: GamepadEmitter, c: OnScreenControl, pos: Offset,
     size: IntSize, density: Density, dpadState: MutableMap<ControlId, Set<Int>>,
     stickOrigin: Offset? = null,
 ) {
     when (c) {
-        is OnScreenControl.Button -> emitter.pressDigital(c.keyCode)
+        is OnScreenControl.Button -> c.effectiveCodes().forEach(emitter::pressDigital)
         is OnScreenControl.Dpad -> updateDpad(emitter, c, pos, size, density, dpadState)
         is OnScreenControl.AnalogStick -> updateStick(emitter, c, pos, size, density, stickOrigin)
     }
@@ -431,14 +458,22 @@ private fun dispatchMove(
     }
 }
 
-private fun dispatchUp(
-    emitter: GamepadEmitter, c: OnScreenControl, dpadState: MutableMap<ControlId, Set<Int>>,
+internal fun dispatchUp(
+    emitter: GamepadEmitter,
+    c: OnScreenControl,
+    dpadState: MutableMap<ControlId, Set<Int>>,
+    stillHeldCodes: Set<Int> = emptySet(),
 ) {
     when (c) {
-        is OnScreenControl.Button -> emitter.releaseDigital(c.keyCode)
+        is OnScreenControl.Button -> {
+            for (code in c.effectiveCodes()) {
+                if (code !in stillHeldCodes) emitter.releaseDigital(code)
+            }
+        }
         is OnScreenControl.Dpad -> {
-            emitter.applyDpad(dpadState[c.id] ?: emptySet(), emptySet())
-            emitter.releaseAllDpad()
+            for (code in listOf(Kc.DPAD_LEFT, Kc.DPAD_UP, Kc.DPAD_RIGHT, Kc.DPAD_DOWN)) {
+                if (code !in stillHeldCodes) emitter.releaseDigital(code)
+            }
             dpadState[c.id] = emptySet()
         }
         is OnScreenControl.AnalogStick -> emitter.releaseStick(c.isLeft)
@@ -499,12 +534,12 @@ private val OVERLAY_INK_BRIGHT = Color(0xFF8A8A8A)
  *  editor (drag/pinch), where the size-capped clear()s bound the maps. */
 private class GamepadDrawCache {
     class Label(val paint: Paint, val cx: Float, val cy: Float, val opticalDx: Float)
-    private data class LabelKey(val text: String, val r: Int, val bold: Boolean, val fill: Int)
+    private data class LabelKey(val text: String, val r: Int, val bold: Boolean, val fill: Int, val maxW: Int)
     private val labels = HashMap<LabelKey, Label>()
-    fun label(text: String, radius: Float, bold: Boolean, fill: Float?): Label {
+    fun label(text: String, radius: Float, bold: Boolean, fill: Float?, maxWidth: Float = 0f): Label {
         if (labels.size > 64) labels.clear()
         return labels.getOrPut(
-            LabelKey(text, radius.toRawBits(), bold, (fill ?: -1f).toRawBits())
+            LabelKey(text, radius.toRawBits(), bold, (fill ?: -1f).toRawBits(), maxWidth.toRawBits())
         ) {
             val paint = Paint().apply {
                 isAntiAlias = true
@@ -521,6 +556,9 @@ private class GamepadDrawCache {
                     paint.textSize = paint.textSize * (fill * 2f * radius) / diag
                     paint.getTextBounds(text, 0, text.length, bounds)
                 }
+            } else if (maxWidth > 0f && bounds.width() > maxWidth) {
+                paint.textSize = paint.textSize * maxWidth / bounds.width()
+                paint.getTextBounds(text, 0, text.length, bounds)
             }
             if (bold) {                                          // extra weight for the face-button letters
                 paint.style = Paint.Style.FILL_AND_STROKE
@@ -634,6 +672,7 @@ private fun DrawScope.drawButton(
     opacity: Float, pressed: Boolean, ink: Color, cache: GamepadDrawCache,
 ) {
     fun white(a: Float) = ink.copy(alpha = a * opacity)
+    val labelText = c.displayLabel()
     val face = when (c.id) {
         ControlId.A -> XBOX_GREEN; ControlId.B -> XBOX_RED
         ControlId.X -> XBOX_BLUE; ControlId.Y -> XBOX_YELLOW
@@ -659,7 +698,7 @@ private fun DrawScope.drawButton(
             }
             drawCircle(white(0.55f), radius, center, style = cache.stroke(strokeW))
             if (pressed) drawCircle(white(0.9f), radius + strokeW, center, style = cache.stroke(strokeW))
-            drawLabel(cache, c.label, center, radius, white(0.95f), bold = true, fill = 0.68f)
+            drawLabel(cache, labelText, center, radius, white(0.95f), bold = true, fill = 0.68f)
         }
         c.id in TRIGGER_IDS -> {                            // trigger: ~2x-long, thicker bar with softened corners
             val w = radius * 4.2f; val h = radius * 1.625f
@@ -667,21 +706,21 @@ private fun DrawScope.drawButton(
             val cr = CornerRadius(radius * 0.42f, radius * 0.42f)
             drawRoundRect(white(if (pressed) 0.42f else 0.18f), tl, Size(w, h), cr)
             drawRoundRect(white(0.5f), tl, Size(w, h), cr, style = cache.stroke(strokeW))
-            drawLabel(cache, c.label, center, radius, white(0.85f))
+            drawLabel(cache, labelText, center, radius, white(0.85f), maxWidth = w * 0.84f)
         }
-        c.id in PILL_IDS -> {                               // bumper: straight bar with softened corners
+        c.id in PILL_IDS || (c.id.isMacro && labelText.length > 2) -> { // bumper or combo macro: pill bar
             val w = radius * 3.15f; val h = radius * 1.15f
             val tl = Offset(center.x - w / 2f, center.y - h / 2f)
             val cr = CornerRadius(radius * 0.42f, radius * 0.42f)
             drawRoundRect(white(if (pressed) 0.42f else 0.18f), tl, Size(w, h), cr)
             drawRoundRect(white(0.5f), tl, Size(w, h), cr, style = cache.stroke(strokeW))
-            drawLabel(cache, c.label, center, radius, white(0.85f))
+            drawLabel(cache, labelText, center, radius, white(0.85f), maxWidth = w * 0.84f)
         }
-        else -> {                                           // L3/R3/Back/Start: small circle
+        else -> {                                           // L3/R3/Back/Start or short 1-2 char macro: small circle
             val rr = radius * 0.82f
             drawCircle(white(if (pressed) 0.42f else 0.16f), rr, center)
             drawCircle(white(0.5f), rr, center, style = cache.stroke(strokeW))
-            drawLabel(cache, c.label, center, rr, white(0.8f))
+            drawLabel(cache, labelText, center, rr, white(0.8f), maxWidth = rr * 1.5f)
         }
     }
 }
@@ -772,17 +811,19 @@ private fun DrawScope.glassDisc(center: Offset, radius: Float, rim: Float, opaci
 private fun DrawScope.drawGlassButton(
     c: OnScreenControl.Button, center: Offset, radius: Float, rim: Float, opacity: Float, pressed: Boolean, cache: GamepadDrawCache,
 ) {
+    val labelText = c.displayLabel()
     val letter = when (c.id) {
         ControlId.A -> LETTER_A; ControlId.B -> LETTER_B
         ControlId.X -> LETTER_X; ControlId.Y -> LETTER_Y
         else -> null
     }
+    val isMacroPill = c.id.isMacro && labelText.length > 2
     when {
         letter != null -> {
             glassDisc(center, radius, rim, opacity, pressed, rimColor = if (pressed) letter else Color.White)
-            drawLabel(cache, c.label, center, radius, letter.copy(alpha = 0.96f * opacity), bold = true, fill = 0.56f, tinted = true)
+            drawLabel(cache, labelText, center, radius, letter.copy(alpha = 0.96f * opacity), bold = true, fill = 0.56f, tinted = true)
         }
-        c.id in TRIGGER_IDS || c.id in PILL_IDS -> {
+        c.id in TRIGGER_IDS || c.id in PILL_IDS || isMacroPill -> {
             val trigger = c.id in TRIGGER_IDS
             val w = radius * (if (trigger) 4.0f else 3.1f); val h = radius * (if (trigger) 1.5f else 1.1f)
             val tl = Offset(center.x - w / 2f, center.y - h / 2f)
@@ -790,12 +831,12 @@ private fun DrawScope.drawGlassButton(
             drawRoundRect((if (pressed) GLASS_PRESSED else GLASS).copy(alpha = (if (pressed) 0.72f else 0.46f) * opacity), tl, Size(w, h), cr)
             drawRoundRect(Color.White.copy(alpha = (if (pressed) 0.85f else 0.32f) * opacity),
                 Offset(tl.x + rim / 2f, tl.y + rim / 2f), Size(w - rim, h - rim), cr, style = Stroke(rim))
-            drawLabel(cache, c.label, center, radius, Color.White.copy(alpha = 0.9f * opacity))
+            drawLabel(cache, labelText, center, radius, Color.White.copy(alpha = 0.9f * opacity), maxWidth = w * 0.84f)
         }
-        else -> {                                           // L3/R3/Back/Start: a small disc
+        else -> {                                           // L3/R3/Back/Start or short 1-2 char macro: a small disc
             val rr = radius * 0.8f
             glassDisc(center, rr, rim, opacity, pressed)
-            drawLabel(cache, c.label, center, rr, Color.White.copy(alpha = 0.88f * opacity))
+            drawLabel(cache, labelText, center, rr, Color.White.copy(alpha = 0.88f * opacity), maxWidth = rr * 1.5f)
         }
     }
 }
@@ -862,12 +903,12 @@ private fun DrawScope.drawHiddenMark(c: OnScreenControl, size: IntSize, density:
 
 private fun DrawScope.drawLabel(
     cache: GamepadDrawCache, label: String, center: Offset, radius: Float, color: Color,
-    bold: Boolean = false, fill: Float? = null, tinted: Boolean = false,
+    bold: Boolean = false, fill: Float? = null, tinted: Boolean = false, maxWidth: Float = 0f,
 ) {
     if (label.isEmpty()) return
     // Only color.alpha varies per draw; label RGB stays white regardless of the bright-scene ink,
     // unless [tinted] (the modern look's coloured A/B/X/Y letters).
-    val l = cache.label(label, radius, bold, fill)
+    val l = cache.label(label, radius, bold, fill, maxWidth)
     drawIntoCanvas { canvas ->
         l.paint.color = if (tinted) color.copy(alpha = 1f).toArgb() else android.graphics.Color.WHITE
         l.paint.alpha = (color.alpha * 255).toInt()
