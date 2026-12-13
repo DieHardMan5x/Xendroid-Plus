@@ -585,6 +585,27 @@ static const Quirk kQuirks[] = {
     // Dead or Alive Xtreme 2: CPU reads back pages written by GPU resolves.
     {0x544307D2, "clear_memory_page_state", true,
      "garbled character select and intro"},
+    // 2014 FIFA World Cup Brazil / FIFA 14: the pitch/stands light map is
+    // built on the CPU from resolves; disabling UMA read-watch defers copies
+    // avoids stale yellow/dashed bands.
+    {0x454109D4, "readback_resolve_uma_read_watch", false,
+     "pitch tinted yellow with dark bands from a stale light map"},
+    // FIFA 17, 18 and 19 (Ignite engine): immediate resolve copy keeps the
+    // CPU-built pitch/stands/crowd light map lit instead of near black.
+    {0x454109F4, "readback_resolve_uma_read_watch", false,
+     "pitch and stands near black from an unlit light map"},
+    {0x454109F8, "readback_resolve_uma_read_watch", false,
+     "pitch and stands near black from an unlit light map"},
+    {0x454109F9, "readback_resolve_uma_read_watch", false,
+     "pitch and stands near black from an unlit light map"},
+    // PES 2017 & 2018 (Fox Engine): player kits render as black silhouettes
+    // without immediate resolve readback.
+    {0x4A3007D1, "readback_resolve_uma_read_watch", false,
+     "player kits render as black silhouettes without immediate resolve readback"},
+    {0x4B4E0861, "readback_resolve_uma_read_watch", false,
+     "player kits render as black silhouettes without immediate resolve readback"},
+    {0x4A3007D3, "readback_resolve_uma_read_watch", false,
+     "player kits render as black silhouettes without immediate resolve readback"},
     // FIFA 16: stadium shadow mask readback requires fast resolve copy to RAM.
     {0x454109EE, "readback_resolve", "fast", "half of the pitch black"},
     // FIFA Street (2012): indoor pitch surfaces render with green/black colors

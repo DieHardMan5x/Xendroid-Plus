@@ -463,4 +463,15 @@ if (Test-Path $XsavGuardSrc) {
   $Passed++
 }
 
+# v0.5.2 Stage 4A: upstream ecosystem ports & AAudio persistent backlog drain.
+$V052UpstreamSrc = Join-Path $TestDir "v052_upstream_ecosystem_test.cc"
+if (Test-Path $V052UpstreamSrc) {
+  $V052UpstreamExe = Join-Path $BuildDir "v052_upstream_ecosystem_test.exe"
+  & $Compiler @CommonFlags "-Werror" $V052UpstreamSrc -o $V052UpstreamExe
+  if ($LASTEXITCODE -ne 0) { throw "Compile failed for v052_upstream_ecosystem_test" }
+  & $V052UpstreamExe $Cpp
+  if ($LASTEXITCODE -ne 0) { throw "Test failed: v052_upstream_ecosystem_test" }
+  $Passed++
+}
+
 Write-Output "test-native-logic.ps1: PASS ($Passed suite(s) passed on Windows host via $Compiler)"
