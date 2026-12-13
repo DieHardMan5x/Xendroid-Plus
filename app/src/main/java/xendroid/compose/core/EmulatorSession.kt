@@ -248,6 +248,13 @@ fun setFpsLimit(value: Int) {
 fun fpsLimit(): Int {
     return if (booted) core.get_framerate_limit() else 60
 }
+
+fun setSmart30FpsLock(enabled: Boolean) {
+    if (booted) core.set_smart_30fps_lock(enabled)
+}
+
+fun smart30FpsLock(): Boolean =
+    if (booted) core.get_smart_30fps_lock() else false
 /** FPS limit. */
 /** A pending guest text prompt, or null. Holds a dispatch thread until [keyboardSubmit]
  * answers, so every shown panel must be answered. */

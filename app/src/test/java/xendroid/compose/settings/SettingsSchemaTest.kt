@@ -26,18 +26,19 @@ class SettingsSchemaTest {
     // plus ZeroFG MFG multiplier Vulkan|zerofg_multiplier: 202,
     // plus Wave 7 Onda 3D Storage|content_loose_dirs, Storage|content_root_secondary,
     // and Storage|auto_disc_swap: 205,
-    // plus System Link online relay Network|systemlink_relay and Network|systemlink_room: 207.
-    @Test fun total_entry_count_is_207() {
-        assertEquals(207, all.size)
+    // plus System Link online relay Network|systemlink_relay and Network|systemlink_room: 207,
+    // plus Xenolith v0.2-beta GPU|smart_30fps_lock: 208.
+    @Test fun total_entry_count_is_208() {
+        assertEquals(208, all.size)
         assertEquals(
-            207,
+            208,
             all.count { it is Setting.Bool } + all.count { it is Setting.IntRange } +
                 all.count { it is Setting.ListChoice } + all.count { it is Setting.Action } + all.count { it is Setting.Text },
         )
     }
 
     @Test fun counts_by_type_match_verified_inventory() {
-        assertEquals(143, all.count { it is Setting.Bool })        // 120 + 18 Plus Ultra + 3 Wave 2 + 1 Wave 4 + 1 Wave 7 Onda 3D bool cvars
+        assertEquals(144, all.count { it is Setting.Bool })        // 120 + 18 Plus Ultra + 3 Wave 2 + 1 Wave 4 + 1 Wave 7 Onda 3D + GPU|smart_30fps_lock
         assertEquals(19, all.count { it is Setting.IntRange })     // 14 + 6 new - General|time_scalar (now ListChoice)
         assertEquals(36, all.count { it is Setting.ListChoice })   // 31 + HID|jit_frame_start + 2 Wave 1 list cvars + zerofg_multiplier + General|time_scalar
         assertEquals(2, all.count { it is Setting.Action })

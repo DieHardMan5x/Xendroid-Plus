@@ -659,7 +659,7 @@ private fun InGameAction.guideIcon(): ImageVector = when (this) {
     InGameAction.LSFG, InGameAction.LSFG_MULTIPLIER, InGameAction.LSFG_TARGET -> XdIcons.layers
     InGameAction.IMPORT_LSFG_DLL -> XdIcons.upload
     InGameAction.CLEAR_LSFG_CACHE -> XdIcons.trash
-    InGameAction.FPS_LIMIT, InGameAction.REFRESH_RATE, InGameAction.SUSTAINED_PERFORMANCE,
+    InGameAction.FPS_LIMIT, InGameAction.SMART_30FPS_LOCK, InGameAction.REFRESH_RATE, InGameAction.SUSTAINED_PERFORMANCE,
     InGameAction.PERFORMANCE_HINTS, InGameAction.UNBUFFERED_INPUT -> XdIcons.bolt
     InGameAction.BACKGROUND_POLICY, InGameAction.PAUSE_ON_OPEN -> XdIcons.pause
     InGameAction.SMOOTH_SHADERS, InGameAction.MSAA_4X_AS_2X, InGameAction.CUTOUT_TRANSPARENCY, InGameAction.SHADING_RATE -> XdIcons.sliders

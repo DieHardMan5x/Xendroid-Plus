@@ -1929,7 +1929,11 @@ void CommandProcessor::VblankProbeSwap() {
 
 void CommandProcessor::ThrottlePresentation() {
   // Host frame rate limiting based on framerate_limit cvar.
-  const uint32_t framerate_limit = cvars::framerate_limit;
+  uint32_t framerate_limit = cvars::framerate_limit;
+  if (cvars::smart_30fps_lock && framerate_limit > 0 && framerate_limit < 60) {
+    // Keep guest swap loop at full 60 Hz speed; host presentation is capped to 30 Hz in IssueSwap.
+    framerate_limit = 60;
+  }
 
   if (framerate_limit == 0) {
     // No host frame limiting

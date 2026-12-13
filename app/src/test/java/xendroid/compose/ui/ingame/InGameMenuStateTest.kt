@@ -137,7 +137,7 @@ class InGameMenuStateTest {
     @Test fun everyRowHasAKindTheControllerCanWorkWith() {
         val adjustable = setOf(RowKind.CHOICE, RowKind.MULTI, RowKind.CYCLE, RowKind.TOGGLE, RowKind.SLIDER)
         // The options a player tunes the most are changed in place by ←→, not by a list of rows.
-        listOf(InGameAction.DISPLAY_MODE, InGameAction.FPS_LIMIT, InGameAction.SCALING_EFFECT, InGameAction.VOLUME,
+        listOf(InGameAction.DISPLAY_MODE, InGameAction.FPS_LIMIT, InGameAction.SMART_30FPS_LOCK, InGameAction.SCALING_EFFECT, InGameAction.VOLUME,
             InGameAction.HUD_LAYOUT, InGameAction.CONTROL_STYLE, InGameAction.BUTTON_GLYPHS, InGameAction.TOUCH_PRESET,
             InGameAction.PAUSE_ON_OPEN).forEach { assertTrue("$it", it.kind in adjustable) }
         assertEquals(RowKind.CYCLE, InGameAction.BUTTON_GLYPHS.kind)

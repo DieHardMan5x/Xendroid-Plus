@@ -58,7 +58,7 @@ enum class InGameAction(val kind: RowKind) {
     IMPORT_LSFG_DLL(RowKind.BUTTON), CLEAR_LSFG_CACHE(RowKind.BUTTON),
 
     // Performance
-    FPS_LIMIT(RowKind.CHOICE), REFRESH_RATE(RowKind.CYCLE), SUSTAINED_PERFORMANCE(RowKind.TOGGLE),
+    FPS_LIMIT(RowKind.CHOICE), SMART_30FPS_LOCK(RowKind.TOGGLE), REFRESH_RATE(RowKind.CYCLE), SUSTAINED_PERFORMANCE(RowKind.TOGGLE),
     PERFORMANCE_HINTS(RowKind.TOGGLE), BACKGROUND_POLICY(RowKind.CYCLE),
     /** GPU options switched live ([xendroid.compose.core.GpuLiveOption]): shaders that never stall
      *  the frame, 4x MSAA kept as 2x, cut-out transparency and the shading rate. */
@@ -142,7 +142,7 @@ val inGamePageGroups: Map<InGamePage, List<MenuGroup>> = mapOf(
         MenuGroup(R.string.menu_group_driver, listOf(InGameAction.DRIVER_INFO)),
     ),
     InGamePage.SYSTEM to listOf(
-        MenuGroup(R.string.menu_group_frames, listOf(InGameAction.FPS_LIMIT, InGameAction.REFRESH_RATE)),
+        MenuGroup(R.string.menu_group_frames, listOf(InGameAction.FPS_LIMIT, InGameAction.SMART_30FPS_LOCK, InGameAction.REFRESH_RATE)),
         MenuGroup(R.string.menu_group_gpu, listOf(InGameAction.SMOOTH_SHADERS, InGameAction.MSAA_4X_AS_2X,
             InGameAction.CUTOUT_TRANSPARENCY, InGameAction.SHADING_RATE)),
         MenuGroup(R.string.menu_group_power, listOf(InGameAction.SUSTAINED_PERFORMANCE, InGameAction.PERFORMANCE_HINTS,

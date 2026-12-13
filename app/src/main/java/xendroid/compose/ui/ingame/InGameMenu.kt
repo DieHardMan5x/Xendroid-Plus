@@ -1319,6 +1319,7 @@ internal fun InGameAction.title(): String = stringResource(
         InGameAction.IMPORT_LSFG_DLL -> R.string.menu_import_lsfg
         InGameAction.CLEAR_LSFG_CACHE -> R.string.menu_clear_lsfg
         InGameAction.FPS_LIMIT -> R.string.menu_t_fps
+        InGameAction.SMART_30FPS_LOCK -> R.string.menu_t_smart_30fps
         InGameAction.REFRESH_RATE -> R.string.menu_refresh_rate
         InGameAction.SUSTAINED_PERFORMANCE -> R.string.menu_t_sustained
         InGameAction.PERFORMANCE_HINTS -> R.string.menu_hints

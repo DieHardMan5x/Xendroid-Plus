@@ -214,6 +214,7 @@ object SettingsSchema {
             l("GPU", "framerate_limit", "Frame rate limit", "60",
                 "60" to "60 FPS", "15" to "15 FPS", "20" to "20 FPS", "30" to "30 FPS", "40" to "40 FPS", "45" to "45 FPS",
                 "90" to "90 FPS", "120" to "120 FPS", "0" to "Unlimited"),
+            b("GPU", "smart_30fps_lock", "Smart 30 FPS lock (no slowdown)", false),
             b("GPU", "guest_display_refresh_cap", "Cap guest display refresh (VSync)", true),
             // vulkan_texture_cache: -1 leaves each sampler as the game set it.
             l("GPU", "anisotropic_override", "Anisotropic filtering", "-1",
@@ -377,7 +378,7 @@ object SettingsSchema {
      * stored values of hidden settings are kept and still apply.
      */
     val playerKeys: List<String> = listOf(
-        "GPU|framerate_limit", "GPU|guest_display_refresh_cap",
+        "GPU|framerate_limit", "GPU|smart_30fps_lock", "GPU|guest_display_refresh_cap",
         "GPU|draw_resolution_scale_x", "GPU|draw_resolution_scale_y",
         "Display|postprocess_scaling_and_sharpening", "Display|postprocess_antialiasing", "Display|present_letterbox",
         "Display|postprocess_dither",

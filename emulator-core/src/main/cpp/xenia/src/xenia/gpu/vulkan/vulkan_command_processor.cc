@@ -5700,6 +5700,15 @@ void VulkanCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr,
     return;
   }
 
+  const uint64_t now_ns = static_cast<uint64_t>(
+      std::chrono::duration_cast<std::chrono::nanoseconds>(
+          std::chrono::steady_clock::now().time_since_epoch())
+          .count());
+  if (!smart_30fps_pacer_.Evaluate(now_ns, cvars::smart_30fps_lock).present) {
+    EndSubmission(true);
+    return;
+  }
+
   // In case the swap command is the only one in the frame.
   if (!BeginSubmission(true)) {
     return;

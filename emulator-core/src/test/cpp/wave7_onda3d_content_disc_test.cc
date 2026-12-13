@@ -448,10 +448,10 @@ void TestDiscSwapAndSettingsSourceContracts(const fs::path& repo_root) {
   EXPECT_TRUE(desc_src.find("\"content_root_secondary\" to ") !=
               std::string::npos);
   EXPECT_TRUE(desc_src.find("\"auto_disc_swap\" to ") != std::string::npos);
-  EXPECT_TRUE(schema_test_src.find("assertEquals(207, all.size)") !=
+  EXPECT_TRUE(schema_test_src.find("assertEquals(208, all.size)") !=
               std::string::npos);
   EXPECT_TRUE(
-      schema_test_src.find("assertEquals(143, all.count { it is Setting.Bool })") !=
+      schema_test_src.find("assertEquals(144, all.count { it is Setting.Bool })") !=
       std::string::npos);
   EXPECT_TRUE(
       schema_test_src.find("assertEquals(7, all.count { it is Setting.Text })") !=

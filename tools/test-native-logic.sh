@@ -35,7 +35,7 @@ if [[ "$(uname -m)" == "x86_64" ]]; then
     arch=(-mssse3)
 fi
 flags=(-std=c++20 -O1 -Wall "${arch[@]}" -I "$cpp" -I "$cpp/xenia" -I "$cpp/xenia/src" -I "$test/stubs")
-for name in presentation_runtime_test pipeline_cache_file_test vblank_pacer_test changed_settings_test frame_stats_test audio_buffer_tuner_test audio_block_renderer_test xex_header_test fatx_package_name_test socket_option_test xnet_startup_test structured_jumps_test draw_export_tracker_test gpu_compat_perf_test xam_live_signin_test jit_frame_start_test bench_tools_logic_test; do
+for name in presentation_runtime_test pipeline_cache_file_test vblank_pacer_test smart_frame_pacer_test changed_settings_test frame_stats_test audio_buffer_tuner_test audio_block_renderer_test xex_header_test fatx_package_name_test socket_option_test xnet_startup_test structured_jumps_test draw_export_tracker_test gpu_compat_perf_test xam_live_signin_test jit_frame_start_test bench_tools_logic_test; do
     "${cxx[@]}" "${flags[@]}" "$test/$name.cc" -o "$build/$name"
 done
 # C01: the crash record is a source file of its own (signal-handler code).
@@ -44,6 +44,7 @@ done
 "$build/presentation_runtime_test"
 "$build/pipeline_cache_file_test" "$build/pipeline-cache-scratch"
 "$build/vblank_pacer_test"
+"$build/smart_frame_pacer_test"
 "$build/changed_settings_test"
 "$build/frame_stats_test"
 "$build/audio_buffer_tuner_test"

@@ -933,6 +933,22 @@ dword_result_t XamLookupCommonStringByIndex_entry(dword_t string_index) {
 }
 DECLARE_XAM_EXPORT1(XamLookupCommonStringByIndex, kNone, kImplemented);
 
+// Borderlands: GOTY and other UE3 titles call XamCacheOpenFile (0x2B4).
+// Leaving it undefined makes A64 UndefinedCallExtern return 0 (SUCCESS),
+// causing the title to treat an uninitialized output handle as valid and
+// terminate its worker/process. Return a non-zero, negative error code so
+// both Win32 (ret != 0) and NTSTATUS/HRESULT (ret < 0) callers cleanly fall
+// back without a cache file.
+dword_result_t XamCacheOpenFile_entry() {
+  return X_STATUS_OBJECT_NAME_NOT_FOUND;
+}
+DECLARE_XAM_EXPORT1(XamCacheOpenFile, kNone, kStub);
+
+dword_result_t XamCacheCloseFile_entry() {
+  return X_ERROR_SUCCESS;
+}
+DECLARE_XAM_EXPORT1(XamCacheCloseFile, kNone, kStub);
+
 }  // namespace xam
 }  // namespace kernel
 }  // namespace xe

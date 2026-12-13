@@ -146,6 +146,7 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
         private const val TAG = "EmuHost"
         // Round 2: the settings the in-game menu keeps for the game (config keys) and the live ones Undo puts back.
         private const val FPS_KEY = "GPU|framerate_limit"
+        private const val SMART_30FPS_KEY = "GPU|smart_30fps_lock"
         private const val SCALING_KEY = "Display|postprocess_scaling_and_sharpening"
         private const val AA_KEY = "Display|postprocess_antialiasing"
         private const val CAS_KEY = "Display|postprocess_ffx_cas_additional_sharpness"
@@ -154,7 +155,7 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
         private const val VOLUME_KEY = "APU|volume"
         private const val IMAGE_LIVE = "image"
         private const val ZEROFG_KEY = "Vulkan|zerofg_mode"
-        private val MENU_CONFIG_KEYS = listOf(FPS_KEY, SCALING_KEY, AA_KEY, CAS_KEY, DITHER_KEY, TOUCH_KEY, VOLUME_KEY, ZEROFG_KEY) +
+        private val MENU_CONFIG_KEYS = listOf(FPS_KEY, SMART_30FPS_KEY, SCALING_KEY, AA_KEY, CAS_KEY, DITHER_KEY, TOUCH_KEY, VOLUME_KEY, ZEROFG_KEY) +
             xendroid.compose.core.GpuLiveOption.entries.map { it.key }
         // 15: a source for the generator's x4 tests (15 -> 60 at x4); 20 and 40 came with upstream #140.
         private val FPS_CHOICES = listOf(0, 15, 20, 30, 40, 45, 60, 90, 120)
@@ -524,6 +525,7 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
     private val bootedState = mutableStateOf(false)
     private val foregroundState = mutableStateOf(false)
     private val fpsLimitState = mutableIntStateOf(60)
+    private val smart30FpsLockState = mutableStateOf(false)
     private val showFpsOverlay = mutableStateOf(false)
     private val performanceOverlayEnabled = mutableStateOf(false)
     /** 15n: FPS only, the chosen rows, or the performance panel. */
@@ -998,20 +1000,19 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
                 recordEvent("boot guard", notice, flush = true)
             }
 
-            // Prevent unbounded shader/pipeline cache growth across many titles (4 GiB LRU cap;
-            // never touches guest cache0/cache1/vfs_cache partitions or saves). Guard D2: refresh
-            // the launching title's shader cache mtime and pass its titleId as keepTitleId; skip
-            // eviction when titleId is unknown so a warm cache is never evicted unprotected.
+            // Prevent unbounded shader, utility drive, and module cache growth across many titles
+            // (configured LRU cap, default 4 GiB; never touches guest cache0/cache1/vfs_cache or saves).
+            // Guard D2: refresh the launching title's shader cache mtime and pass its titleId as
+            // keepTitleId; skip eviction when titleId is unknown so a warm cache is never evicted unprotected.
             withContext(Dispatchers.IO) {
                 runCatching {
                     val launchTitleId = bootGuardTitleId
                         ?: ProfileBootGuard.normalizeTitleId(intent?.getStringExtra(EXTRA_TITLE_ID))
-                    val trimmed = xendroid.compose.core.ShaderCaches.trimForLaunch(
-                        resolveShaderCacheRoot(),
-                        launchTitleId,
-                    )
-                    if (trimmed.files > 0) {
-                        Log.i(TAG, "Trimmed ${trimmed.files} old shader cache files (${trimmed.bytes / (1024 * 1024)} MB)")
+                    val validLaunchId = launchTitleId?.trim()?.uppercase()
+                        ?.takeIf { Regex("[0-9A-F]{8}").matches(it) && it != "00000000" }
+                    if (validLaunchId != null) {
+                        xendroid.compose.core.ShaderCaches.touchTitle(resolveShaderCacheRoot(), validLaunchId)
+                        trimCachesLru(keepTitleId = validLaunchId)
                     }
                 }.onFailure { Log.w(TAG, "Trimming shader cache failed", it) }
             }
@@ -2451,6 +2452,7 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
                                         gpuLabel.value = session.activeGpuLabel()
                                         menuPaused.value = session.isPaused()
                                         fpsLimitState.intValue = session.fpsLimit()
+                                        smart30FpsLockState.value = session.smart30FpsLock()
                                         if (activeTitle != fpsConfig.value.titleId) refreshFpsConfig()
                                         // Players joining or leaving and their latency.
                                         refreshPhoneControllers()
@@ -2853,6 +2855,7 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
                 }
 
                 session.bootOnce()
+                smart30FpsLockState.value = session.smart30FpsLock()
                 bootedState.value = true
             } catch (
                 t: RuntimeException
@@ -3049,9 +3052,29 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
             }
         }
 
+        if (isFinishing && launchFailure == null) {
+            trimCachesLru(keepTitleId = activeTitleState.value ?: bootGuardTitleId)
+        }
+
         Process.killProcess(
             Process.myPid()
         )
+    }
+
+    private fun trimCachesLru(keepTitleId: String? = null) {
+        runCatching {
+            val budgetBytes = xendroid.compose.core.CacheBudgetStore.read(applicationContext).bytes
+            if (budgetBytes <= 0L) return
+            val cacheRoot = resolveShaderCacheRoot()
+            val trimmed = xendroid.compose.core.ShaderCaches.trimAllCachesToBudget(
+                cacheRoot,
+                budgetBytes = budgetBytes,
+                keepTitleId = keepTitleId,
+            )
+            if (trimmed.files > 0) {
+                Log.i(TAG, "Trimmed ${trimmed.files} old cache files (${trimmed.bytes / (1024 * 1024)} MB)")
+            }
+        }
     }
 
     // Public platform input callback; only the inherited AndroidX implementation
@@ -3747,6 +3770,7 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
         recordEvent("menu", if (pausedHere) "opened, guest paused" else "opened")
         menuPaused.value = session.isPaused()
         fpsLimitState.intValue = session.fpsLimit()
+        smart30FpsLockState.value = session.smart30FpsLock()
         presentationState.value = session.presentationState()
         menuState.value = menuState.value.copy(frameTrace = session.frameTraceAvailable()).show(pausedHere)
         syncPerformanceHints()
@@ -3953,6 +3977,8 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
                         else stringResource(R.string.menu_game_limit, fps.gameLimit?.let { fpsLabel(it) } ?: stringResource(R.string.menu_inherits_global)))
                     else -> null
                 }),
+            InGameAction.SMART_30FPS_LOCK to MenuValue(on = smart30FpsLockState.value,
+                text = stringResource(R.string.menu_t_smart_30fps_note), own = SMART_30FPS_KEY in own),
             InGameAction.REFRESH_RATE to MenuValue(text = requestedRefresh.value?.let { "${it.roundToInt()} Hz" } ?: stringResource(R.string.menu_auto),
                 own = InGameChanges.REFRESH_HZ in own,
                 note = stringResource(R.string.menu_refresh_rate_value, requestedRefresh.value?.let { "${it.roundToInt()} Hz" } ?: stringResource(R.string.menu_auto),
@@ -4154,6 +4180,7 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
                 refreshPhoneControllers()
             }
             InGameAction.SMOOTH_SHADERS -> toggleGpuLive(xendroid.compose.core.GpuLiveOption.ASYNC_SKIP_DRAWS)
+            InGameAction.SMART_30FPS_LOCK -> setSmart30FpsLock(!smart30FpsLockState.value)
             InGameAction.MSAA_4X_AS_2X -> toggleGpuLive(xendroid.compose.core.GpuLiveOption.MSAA_4X_AS_2X)
             InGameAction.CUTOUT_TRANSPARENCY -> toggleGpuLive(xendroid.compose.core.GpuLiveOption.ALPHA_TO_COVERAGE_AS_TEST)
             InGameAction.SCREENSHOT -> takeScreenshot()
@@ -4356,6 +4383,7 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
         InGameAction.LSFG -> presentationState.value.let { it.requested && it.engine == 1 }
         InGameAction.SUSTAINED_PERFORMANCE -> sustainedMode.value
         InGameAction.SMOOTH_SHADERS -> gpuValue(xendroid.compose.core.GpuLiveOption.ASYNC_SKIP_DRAWS) != 0
+        InGameAction.SMART_30FPS_LOCK -> smart30FpsLockState.value
         InGameAction.MSAA_4X_AS_2X -> gpuValue(xendroid.compose.core.GpuLiveOption.MSAA_4X_AS_2X) != 0
         InGameAction.CUTOUT_TRANSPARENCY -> gpuValue(xendroid.compose.core.GpuLiveOption.ALPHA_TO_COVERAGE_AS_TEST) != 0
         InGameAction.PERFORMANCE_HINTS -> performanceHints.requested
@@ -4629,6 +4657,14 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
         keepChange(FPS_KEY, fps.toString())
     }
 
+    private fun setSmart30FpsLock(enabled: Boolean) {
+        rememberLive(SMART_30FPS_KEY, session.smart30FpsLock())
+        smart30FpsLockState.value = enabled
+        session.setSmart30FpsLock(enabled)
+        syncPerformanceHints()
+        keepChange(SMART_30FPS_KEY, enabled.toString())
+    }
+
     private fun updateHudStyle(change: (xendroid.compose.core.HudStyle) -> xendroid.compose.core.HudStyle) {
         val next = change(hudStyle.value)
         hudStyle.value = next
@@ -4817,6 +4853,7 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
         when (key) {
             ZEROFG_KEY -> (value as? ZeroFgMode)?.let { setZeroFgMode(it, keep = false) }
             FPS_KEY -> (value as? Int)?.let { generationCap.forget(); session.setFpsLimit(it); fpsLimitState.intValue = session.fpsLimit() }
+            SMART_30FPS_KEY -> (value as? Boolean)?.let { session.setSmart30FpsLock(it); smart30FpsLockState.value = session.smart30FpsLock() }
             SCALING_KEY -> (value as? Int)?.let { scalingEffect.intValue = it; session.setScalingEffect(it) }
             IMAGE_LIVE -> (value as? xendroid.compose.core.ImageTuning)?.let { imageTuning.value = it; session.setImageTuning(it) }
             TOUCH_KEY -> (value as? Boolean)?.let { on -> if ((showTouchOverlay.value == true) != on) toggleTouchOverlay() }

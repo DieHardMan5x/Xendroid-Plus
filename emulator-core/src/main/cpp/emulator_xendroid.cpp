@@ -787,6 +787,7 @@ static const std::string gen_skips[]={
         "GPU|query_occlusion_sample_lower_threshold",
         "GPU|query_occlusion_sample_upper_threshold",
         "GPU|framerate_limit",
+        "GPU|smart_30fps_lock",
 
         "CPU|pvr",
         "CPU|load_module_map",

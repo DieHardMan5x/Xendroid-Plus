@@ -34,6 +34,7 @@ $PureTests = @(
   "presentation_runtime_test",
   "pipeline_cache_file_test",
   "vblank_pacer_test",
+  "smart_frame_pacer_test",
   "changed_settings_test",
   "frame_stats_test",
   "audio_buffer_tuner_test",

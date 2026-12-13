@@ -77,6 +77,7 @@ object SettingCatalog {
         ),
         SettingGroup.PERFORMANCE to listOf(
             e("GPU|framerate_limit", E, live = true),
+            e("GPU|smart_30fps_lock", E, live = true),
             e("GPU|guest_display_refresh_cap", E),
             e("GPU|async_shader_compilation", A),
             e("GPU|async_shader_vs_interpreter", A, isNew = true, dependsOn = "GPU|async_shader_compilation" to "true"),
