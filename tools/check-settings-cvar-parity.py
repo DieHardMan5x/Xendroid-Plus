@@ -52,8 +52,6 @@ DOCUMENTED_UX_DIVERGENCES: dict[str, tuple[str, str, str, str]] = {
     "Display|postprocess_scaling_and_sharpening": ("l", "", "string", "bilinear"),
     # SettingsSchema.kt:195: "" means unset/none (matches default_config.toml:63).
     "Display|postprocess_antialiasing": ("l", "", "string", "none"),
-    # General|time_scalar: C++ double 1.0 exposed as integer 1..8 slider (numerically identical).
-    "General|time_scalar": ("i", "1", "double", "1.0"),
 }
 
 # Critical Wave 7 default_config.toml <-> C++ parity contracts.
