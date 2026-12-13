@@ -39,6 +39,10 @@ aparelhos reais.
 - **Biblioteca** com busca por nome ou Title ID, favoritos, ordenação, tempo de jogo,
   *Jogados recentemente*, pastas de jogos editáveis e suporte a múltiplos discos, toda
   navegável pelo controle.
+- **Experiência Xbox 360** (opcional, o botão *Xbox 360* da barra lateral): a biblioteca como o
+  painel do console de 2012, com canais, blocos e navegação pelo controle, e todas as outras telas
+  no mesmo visual de 2012
+  ([docs/x360-experience.md](docs/x360-experience.md)).
 - **Menu durante o jogo** com 5 abas (`Imagem`, `Desempenho`, `HUD`, `Controles` e
   `Sessão`), aberto pela alça na tela, Back/Guide ou pelos botões de ombro (`LB`/`RB`).
 - **Save States visuais**: painel no jogo estilo PPSSPP com miniaturas WebP,

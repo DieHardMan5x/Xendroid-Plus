@@ -39,6 +39,7 @@ import xendroid.compose.ui.design.XdIcons
 import xendroid.compose.ui.design.XdNote
 import xendroid.compose.ui.design.XdSingleScreen
 import xendroid.compose.ui.design.XdText
+import xendroid.compose.ui.design.xdRound
 
 /**
  * L06, lote 6: the games played or seen before that the last scan did not list, as a screen:
@@ -60,7 +61,6 @@ fun MissingGamesScreen(
     onBack: () -> Unit,
 ) {
     BackHandler(onBack = onBack)
-    val c = Xd.colors
     XdSingleScreen(
         title = stringResource(R.string.missing_title),
         subtitle = gamesText(missing.size),
@@ -68,6 +68,7 @@ fun MissingGamesScreen(
         headIcon = XdIcons.inbox,
         actions = { XdButton(stringResource(R.string.lib_menu_folders), onFolders, kind = XdButtonKind.GHOST, size = XdButtonSize.SM, icon = XdIcons.folder) },
     ) {
+        val c = Xd.colors
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             if (missing.isEmpty()) XdEmpty(stringResource(R.string.missing_none))
             else BoxWithConstraints {
@@ -108,7 +109,7 @@ private fun MissingRow(
     }
     Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-        AsyncImage(coverOf(title.titleId), null, Modifier.width(44.dp).aspectRatio(0.75f).clip(RoundedCornerShape(7.dp)), contentScale = ContentScale.Crop)
+        AsyncImage(coverOf(title.titleId), null, Modifier.width(44.dp).aspectRatio(0.75f).clip(xdRound(7.dp)), contentScale = ContentScale.Crop)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text(title.name, style = XdText.label, color = c.fg)
             XdNote(reasonText(title.reason), tone = if (title.reason == MissingTitles.Reason.FOLDER_AWAY) NoteTone.WARN else NoteTone.MUTED)

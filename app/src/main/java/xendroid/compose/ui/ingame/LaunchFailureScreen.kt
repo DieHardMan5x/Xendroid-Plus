@@ -45,6 +45,7 @@ import xendroid.compose.ui.design.XdHint
 import xendroid.compose.ui.design.XdIcons
 import xendroid.compose.ui.design.XdText
 import xendroid.compose.ui.design.rememberCoverColors
+import xendroid.compose.ui.design.xdRound
 
 /** Why the game did not start (batch 2), in the shown language, with the log lines around it. */
 data class LaunchFailure(val message: String, val kind: Kind, val log: List<String> = emptyList()) {
@@ -87,7 +88,7 @@ fun LaunchFailureScreen(
             Column(
                 Modifier.align(Alignment.Center).windowInsetsPadding(WindowInsets.safeDrawing).widthIn(max = 680.dp).fillMaxWidth()
                     .verticalScroll(rememberScrollState()).padding(20.dp)
-                    .clip(RoundedCornerShape(20.dp)).background(c.solid(c.sheet)).padding(22.dp),
+                    .clip(xdRound(20.dp)).background(c.solid(c.sheet)).padding(22.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -100,7 +101,7 @@ fun LaunchFailureScreen(
                 }
                 Text(failure.message, style = XdText.body, color = c.fg2)
                 if (failure.log.isNotEmpty()) Text(failure.log.joinToString("\n"), style = XdText.monoSm, color = Color(0xFFD7E2DB),
-                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Color(0xFF0A0E0C)).padding(14.dp))
+                    modifier = Modifier.fillMaxWidth().clip(xdRound(12.dp)).background(Color(0xFF0A0E0C)).padding(14.dp))
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     val driver = onRetrySystemDriver?.takeIf { failure.kind == LaunchFailure.Kind.DRIVER }
                     if (driver != null) XdButton(stringResource(R.string.xd_fail_system_driver), driver, kind = XdButtonKind.PRIMARY,

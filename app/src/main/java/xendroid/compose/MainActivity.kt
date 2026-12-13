@@ -101,6 +101,9 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /** Select is down (the Back that Android turns an unused Select into follows it). */
+    private var selectDown = false
+
     /** Compose's standard click/back keys for controller-driven frontend screens.
      * The emulator Activity keeps its separate guest/menu input routing. */
     // This is the public Activity/Window callback. AndroidX annotates its internal
@@ -112,6 +115,11 @@ class MainActivity : ComponentActivity() {
             event.keyCode != KeyEvent.KEYCODE_BACK) noteControllerUse(event)
         // U05: the controller test sees controllers raw and alone.
         if (xendroid.compose.gamepad.GamepadCapture.listener?.invoke(event) == true) return true
+        // Select is bound to nothing in the Xbox 360 Experience. One no screen takes comes on as a Back from the pad (Android's fallback for
+        // it): dropped here, or Settings would go back to its sections and the Guide would open. B is turned into Back further down, not this.
+        if (event.keyCode == KeyEvent.KEYCODE_BUTTON_SELECT) selectDown = event.action == KeyEvent.ACTION_DOWN
+        if (event.keyCode == KeyEvent.KEYCODE_BACK && event.isFromSource(android.view.InputDevice.SOURCE_GAMEPAD) &&
+            ((event.flags and KeyEvent.FLAG_FALLBACK) != 0 || selectDown) && xendroid.compose.ui.x360.X360PadKeys.selectIsNothing) return true
         // U04: A clicks and B goes back, or the other way round when the user swapped them.
         val code = xendroid.compose.gamepad.MenuButtons.frontendKey(event.keyCode,
             xendroid.compose.gamepad.MenuButtonPrefs.swapConfirm(this))
@@ -122,12 +130,18 @@ class MainActivity : ComponentActivity() {
         // A controller's Back: its B (A when swapped) turned into one, or a pad's own Back key.
         val padBack = translated.keyCode == KeyEvent.KEYCODE_BACK &&
             (code != null || event.isFromSource(android.view.InputDevice.SOURCE_GAMEPAD))
-        if (!padBack) return super.dispatchKeyEvent(translated)
-        exitGuard.arm(if (event.keyCode == KeyEvent.KEYCODE_BUTTON_A) "A" else "B")
+        // The dashboard tells B from the device's own Back key by this, for as long as the key is being dispatched.
+        PadBack.fromButton = translated.keyCode == KeyEvent.KEYCODE_BACK && code != null
         try {
-            return super.dispatchKeyEvent(translated)
+            if (!padBack) return super.dispatchKeyEvent(translated)
+            exitGuard.arm(if (event.keyCode == KeyEvent.KEYCODE_BUTTON_A) "A" else "B")
+            try {
+                return super.dispatchKeyEvent(translated)
+            } finally {
+                exitGuard.disarm()
+            }
         } finally {
-            exitGuard.disarm()
+            PadBack.fromButton = false
         }
     }
 
@@ -236,6 +250,8 @@ class MainActivity : ComponentActivity() {
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
         )
+        // The Xbox 360 Experience restyles every screen; the dashboard's own switch keeps it current.
+        xendroid.compose.ui.design.XdSkin.x360 = xendroid.compose.ui.x360.X360ExperienceStore.enabled(this)
 
        setContent {
             // Controller mode follows a controller connecting and disconnecting (Automatic).
@@ -285,4 +301,14 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+}
+
+/**
+ * Whether the Back key being dispatched is a controller's B (A when the buttons are swapped) turned into Back by
+ * [MainActivity.dispatchKeyEvent], and not a key of the device's own. The dashboard opens the Guide with the device's
+ * own Back key, as a game's menu opens with it, and keeps B for going back; this is how it tells the two apart.
+ */
+object PadBack {
+    @Volatile
+    var fromButton = false
 }

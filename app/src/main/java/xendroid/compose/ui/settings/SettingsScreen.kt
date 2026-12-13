@@ -80,12 +80,19 @@ class SettingsLinks(
     val gameArt: (String) -> Any? = { null },
 )
 
+/** Sections other screens open Settings at ("${xendroid.compose.ui.Routes.SETTINGS}/<id>"): the Xbox 360 dashboard's tiles. */
+object SettingsSectionIds {
+    const val INTERFACE = "app:ui"
+    const val LANGUAGE = "app:lang"
+    const val DATA = "app:data"
+}
+
 private object Ids {
     const val SUMMARY = "resumo"
     const val MULTIPLAYER = "app:multiplayer"
-    const val UI = "app:ui"
-    const val LANGUAGE = "app:lang"
-    const val DATA = "app:data"
+    const val UI = SettingsSectionIds.INTERFACE
+    const val LANGUAGE = SettingsSectionIds.LANGUAGE
+    const val DATA = SettingsSectionIds.DATA
     const val UPDATES = "app:upd"
     const val COMMUNITY = "app:comm"
     const val DIAGNOSTICS = "app:diag"
@@ -157,7 +164,7 @@ fun SettingsScreen(vm: SettingsViewModel, onBack: () -> Unit, links: SettingsLin
         add(XdSection(Ids.SUMMARY, stringResource(R.string.xd_set_summary), XdIcons.home, group = groupGeneral) {
             // Round 2: the Summary searches every tab, the results by tab.
             XdSearchField(panel.query, { panel.query = it }, stringResource(R.string.xd_set_search_everywhere),
-                Modifier.fillMaxWidth().widthIn(max = 560.dp).padding(bottom = 4.dp))
+                Modifier.fillMaxWidth().widthIn(max = 560.dp).padding(bottom = 4.dp), keyboardOnFocus = !Xd.controller)
             if (panel.query.isBlank()) Summary(vm, editing, gameValues, links, onToml = { tomlOpen = true }, onSection = { section = it }, panelLevel = panel)
             else XdSettingsPanel(editing, panel, pinned, onPinned, onOpenDrivers = links.onDrivers, onShowOverriding = { overridingOf = it },
                 onJump = jump, header = false)
@@ -175,6 +182,12 @@ fun SettingsScreen(vm: SettingsViewModel, onBack: () -> Unit, links: SettingsLin
             lead = stringResource(R.string.xd_set_interface_lead)) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 InputModeOption()
+                X360SoundsOption()
+                X360StartupVideoOption()
+                X360SoundPackOption()
+                X360BackgroundOption()
+                X360AvatarOption()
+                X360BackupOption()
                 SettingLevelOption(panel.level) { panel.level = it }
                 MenuButtonsOption()
                 SessionAdviceOption()

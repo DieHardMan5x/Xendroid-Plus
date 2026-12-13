@@ -225,7 +225,7 @@ class InGameMenuStateTest {
             if (java.nio.file.Files.isDirectory(it)) it else java.nio.file.Paths.get("app/src/main/java")
         }
         val menuSrc = root.resolve("xendroid/compose/ui/ingame/InGameMenu.kt").toFile().readText()
-        val hudPreviewStart = menuSrc.indexOf("private fun HudPreviewBox")
+        val hudPreviewStart = menuSrc.indexOf("fun HudPreviewBox")
         assertTrue(hudPreviewStart >= 0)
         val hudPreviewEnd = menuSrc.indexOf("\n@Composable", hudPreviewStart + 1).let { if (it > 0) it else menuSrc.length }
         val hudPreviewBody = menuSrc.substring(hudPreviewStart, hudPreviewEnd)

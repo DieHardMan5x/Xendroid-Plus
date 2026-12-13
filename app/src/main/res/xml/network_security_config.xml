@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!--
+        XboxUnity's Cover.php sends each cover picture on to assets.xboxunity.net over plain http, which Android refuses by
+        default ("CLEARTEXT communication ... not permitted"), so no cover picture would load. Plain http is allowed for that
+        one host only; everything else stays https-only.
+    -->
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">assets.xboxunity.net</domain>
+    </domain-config>
+</network-security-config>

@@ -67,7 +67,7 @@ fun GameCover(
     radius: Dp? = null,
 ) {
     val c = Xd.colors
-    val shape = RoundedCornerShape(radius ?: c.coverRadius)
+    val shape = xdRound(radius ?: c.coverRadius)
     BoxWithConstraints(
         modifier.fillMaxWidth().aspectRatio(3f / 4f).clip(shape).background(c.solid(c.s2))
     ) {
@@ -94,7 +94,7 @@ fun GameCover(
             AsyncImage(
                 art, null,
                 Modifier.align(Alignment.TopCenter).offset(y = w / 0.75f * 0.38f - icon / 2).size(icon)
-                    .shadow(8.dp, RoundedCornerShape(icon * 0.14f)).clip(RoundedCornerShape(icon * 0.14f)),
+                    .shadow(8.dp, xdRound(icon * 0.14f)).clip(xdRound(icon * 0.14f)),
                 contentScale = ContentScale.Crop,
             )
             val size = with(LocalDensity.current) { (w * 0.11f).toSp() }
@@ -122,7 +122,7 @@ fun GameCover(
                 discLabel, style = XdText.tiny.copy(fontSize = size, fontWeight = FontWeight.Bold, letterSpacing = 0.02.em),
                 color = Color.White, maxLines = 1,
                 modifier = Modifier.align(Alignment.TopStart).padding(start = w * 0.06f, top = w * 0.06f)
-                    .clip(RoundedCornerShape(6.dp)).background(Color.Black.copy(alpha = 0.6f)).padding(horizontal = 6.dp, vertical = 4.dp),
+                    .clip(xdRound(6.dp)).background(Color.Black.copy(alpha = 0.6f)).padding(horizontal = 6.dp, vertical = 4.dp),
             )
         }
         Box(Modifier.fillMaxSize().border(1.dp, Color.White.copy(alpha = 0.08f), shape))

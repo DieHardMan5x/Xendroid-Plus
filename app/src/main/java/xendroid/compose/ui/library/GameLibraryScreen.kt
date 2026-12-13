@@ -34,6 +34,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import xendroid.compose.ui.design.xdBackdrop
 import xendroid.compose.R
 import xendroid.compose.core.AllFilesAccess
 import xendroid.compose.data.Game
@@ -103,6 +104,8 @@ fun GameLibraryScreen(
     /** About asked for the setup assistant again: it opens at its first step, once ([onAssistantHandled]). */
     assistantRequested: Boolean = false,
     onAssistantHandled: () -> Unit = {},
+    /** The assistant was finished or skipped (the Xbox 360 dashboard takes over again then). */
+    onAssistantClosed: () -> Unit = {},
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
@@ -286,6 +289,7 @@ fun GameLibraryScreen(
                 FirstRunStore.markDone(context)
                 assistantOpen = false
                 toast.show(context.getString(R.string.xd_fr_done))
+                onAssistantClosed()
             },
             folders = folders,
             gamesFound = found?.size,
@@ -431,11 +435,11 @@ private fun LibraryEmpty(
         NoVulkanScreen(onQuit = { (context as? Activity)?.finish() })
         return
     }
-    val c = Xd.colors
     // The library's own menu (folders, assistant, updates) stays at hand while it is empty.
     XdSingleScreen(title = stringResource(R.string.lib_title), area = XdArea.GAMES, headIcon = XdIcons.grid, scroll = false,
         actions = { xendroid.compose.ui.design.XdIconButton(XdIcons.more, stringResource(R.string.lib_more), onMenu) }) {
-        Box(Modifier.fillMaxSize().background(c.bg), contentAlignment = Alignment.Center) {
+        val c = Xd.colors
+        Box(Modifier.fillMaxSize().xdBackdrop(c), contentAlignment = Alignment.Center) {
             Column(Modifier.widthIn(max = 520.dp).padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 val setFolder = stringResource(if (allFilesGranted) R.string.lib_set_folder else R.string.lib_grant_access)

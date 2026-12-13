@@ -91,15 +91,16 @@ fun GameFoldersScreen(
         onBack = onBack,
         headIcon = XdIcons.folder,
         actions = { XdButton(stringResource(R.string.folders_add), onAdd, kind = XdButtonKind.PRIMARY, size = XdButtonSize.SM, icon = XdIcons.plus) },
+        // The count and "look again": on the white left side in the Xbox 360 Experience.
+        side = {
+            Text(stringResource(R.string.xd_fd_summary, gamesText(games.size), pluralStringResource(R.plurals.xd_fd_folders, folders.size, folders.size))
+                .replaceFirstChar { it.uppercase() }, style = XdText.bodySm, color = Xd.colors.fg2)
+            XdButton(stringResource(if (scanning) R.string.xd_fd_scanning else R.string.xd_cm_look_again), onRescan,
+                kind = XdButtonKind.GHOST, size = XdButtonSize.SM, icon = XdIcons.refresh, enabled = !scanning)
+        },
     ) {
+        val c = Xd.colors
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                val total = games.size
-                Text(stringResource(R.string.xd_fd_summary, gamesText(total), pluralStringResource(R.plurals.xd_fd_folders, folders.size, folders.size))
-                    .replaceFirstChar { it.uppercase() }, style = XdText.note, color = c.fg3, modifier = Modifier.weight(1f))
-                XdButton(stringResource(if (scanning) R.string.xd_fd_scanning else R.string.xd_cm_look_again), onRescan,
-                    kind = XdButtonKind.GHOST, size = XdButtonSize.SM, icon = XdIcons.refresh, enabled = !scanning)
-            }
             if (folders.isEmpty()) XdEmpty(stringResource(R.string.folders_none)) {
                 XdButton(stringResource(R.string.folders_add), onAdd, kind = XdButtonKind.PRIMARY, size = XdButtonSize.SM, icon = XdIcons.plus)
             }

@@ -91,6 +91,7 @@ import xendroid.compose.ui.library.formatSize
 import xendroid.compose.ui.library.playTime
 import xendroid.compose.ui.library.playedAgo
 import xendroid.compose.ui.library.tone
+import xendroid.compose.ui.design.xdRound
 
 /**
  * The cards of the game sheet: the hero (controller "Play"), the overview, performance with the
@@ -344,7 +345,7 @@ class GameCards(
     @Composable
     private fun RunPicker(r: SessionRun, count: Int, onClick: () -> Unit) {
         val c = Xd.colors
-        val shape = RoundedCornerShape(12.dp)
+        val shape = xdRound(12.dp)
         Row(
             Modifier.fillMaxWidth().focusRing(shape).clip(shape).background(c.s1).clickable(role = Role.Button, onClick = onClick)
                 .padding(horizontal = 14.dp, vertical = 10.dp),

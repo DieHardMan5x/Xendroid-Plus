@@ -95,11 +95,14 @@ import xendroid.compose.ui.ingame.InGameAction
 import xendroid.compose.ui.ingame.InGameMenu
 import xendroid.compose.ui.ingame.InGameMenuEdge
 import xendroid.compose.ui.ingame.InGameMenuModel
+import xendroid.compose.ui.ingame.rememberInGameMenuSlide
 import xendroid.compose.ui.ingame.MenuValue
 import xendroid.compose.ui.ingame.RowKind
 import xendroid.compose.ui.ingame.InGameMenuState
 import xendroid.compose.ui.ingame.InGamePage
 import xendroid.compose.ui.ingame.SaveStatesOverlay
+import xendroid.compose.ui.x360.LocalX360Sound
+import xendroid.compose.ui.x360.X360Sound
 import xendroid.compose.ui.ingame.formatMenuDriverStat
 import xendroid.compose.savestate.MetadataReader
 import xendroid.compose.savestate.SaveStateBanner
@@ -109,6 +112,8 @@ import xendroid.compose.savestate.SaveStateOpKind
 import xendroid.compose.savestate.SaveStateOpStatus
 import xendroid.compose.savestate.SaveStateRepository
 import xendroid.compose.savestate.SaveStateStatusMapper
+import xendroid.compose.savestate.SaveStateConfirmKind
+import xendroid.compose.savestate.SaveStatesSection
 import xendroid.compose.savestate.SaveStatesUiState
 import xendroid.compose.savestate.SurfaceThumbnailCapturer
 import xendroid.compose.savestate.XsavSlotMetadata
@@ -435,8 +440,11 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
         }
     }
 
-    private fun controllerVibrator(deviceId: Int): Vibrator? =
-        InputDevice.getDevice(deviceId)?.let { xendroid.compose.ui.controls.InputDevices.controllerVibrator(it) }
+    /** The motor of a controller: its own, or (a pad built into the handheld) the handheld's. */
+    private fun controllerVibrator(deviceId: Int): Vibrator? = runCatching {
+        val device = InputDevice.getDevice(deviceId) ?: return@runCatching null
+        xendroid.compose.gamepad.PadMotors.vibratorOf(this, device)
+    }.getOrNull()
     private val thermalListener = android.os.PowerManager.OnThermalStatusChangedListener { noteThermal(it) }
     private val inputDeviceListener = object : android.hardware.input.InputManager.InputDeviceListener {
         override fun onInputDeviceAdded(deviceId: Int) = noteController(deviceId, "connected")
@@ -587,6 +595,9 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
     private val saveStatesOpen = mutableStateOf(false)
     private val saveStatesState = mutableStateOf(SaveStatesUiState())
     private var saveStatesColumns = 3
+
+    /** The in-game Guide's sounds, set from the composition ([guideTone] plays them); silent until then. */
+    private var menuGuideSound: (X360Sound) -> Boolean = { false }
     private var saveStatesHatDirection = 4
     private val saveStatesGridRepeat = xendroid.compose.gamepad.NavRepeat()
     private val saveStateRepository by lazy {
@@ -765,9 +776,13 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         uiScale = xendroid.compose.ui.theme.UiScaleStore.read(this)
+        // The in-game menu takes the Xbox 360 Experience's look too; read once per game process.
+        xendroid.compose.ui.design.XdSkin.x360 = xendroid.compose.ui.x360.X360ExperienceStore.enabled(this)
         // L02: the interface mode chosen in the library; read once per game process.
         menuState.value = menuState.value.copy(
-            developer = xendroid.compose.settings.UiModeStore.read(this) == xendroid.compose.settings.UiMode.DEVELOPER)
+            developer = xendroid.compose.settings.UiModeStore.read(this) == xendroid.compose.settings.UiMode.DEVELOPER,
+            // The Xbox 360 Experience's menu in the Guide's layout, as it was left.
+            guide = xendroid.compose.ui.x360.X360ExperienceStore.inGameGuide(this))
         // What the game starts with for input (the Controls area's values): older builds' at once,
         // then the shared store's as soon as it is read.
         applyControlOptions(xendroid.compose.gamepad.ControlOptions.legacy(getSharedPreferences("touch_options", MODE_PRIVATE)))
@@ -781,6 +796,14 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
         watchFold()
         loadingName = intent?.getStringExtra(EXTRA_GAME_NAME)?.take(120)
         loadingArt.value = xendroid.compose.core.LaunchArt.fromExtra(intent?.getStringExtra(EXTRA_GAME_ART), listOf(filesDir, cacheDir))
+        // The loading screen's chips (driver, frame limit) from the saved settings, at once: the game's own come when its title is known.
+        lifecycleScope.launch {
+            val early = withContext(Dispatchers.IO) {
+                runCatching { loadingDetailsOf(null) }
+                    .onFailure { Log.w(TAG, "Reading what the game starts with (early) failed", it) }.getOrNull()
+            }
+            if (loadingDetails.value == null) loadingDetails.value = early
+        }
 
         EmuProcessLink.bindToMainProcess(this)
 
@@ -1300,6 +1323,13 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
     }
 
     /** L06: P1's profile as the config names it (the core signed it in at boot); null = nobody. */
+    /** The picture of the player this game runs as, for the menu's Guide layout; null when they have none. */
+    private val menuPlayerPicture: Any? by lazy {
+        runCatching {
+            firstPlayerXuid()?.let { xendroid.compose.core.ProfilePaths.tile64Path(it) }?.takeIf { it.isFile }
+        }.getOrNull()
+    }
+
     private fun firstPlayerXuid(): String? {
         val handle = xendroid.compose.settings.ConfigStore(applicationContext).openLiveSnapshot()
         return try {
@@ -1753,14 +1783,15 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
     }.onFailure { Log.w(TAG, "System link setup failed", it) }.getOrDefault(emptyList())
 
     /** Batch 2: what the loading screen says about the launch once the title is known. */
-    private fun loadingDetailsOf(title: String): xendroid.compose.ui.ingame.LoadingDetails {
-        val own = runCatching {
+    private fun loadingDetailsOf(title: String?): xendroid.compose.ui.ingame.LoadingDetails {
+        // Until the title is known (the first seconds) the driver and the limit are the global ones; the game's own replace them after.
+        val own = if (title == null) 0 else runCatching {
             val handle = ConfigStore(applicationContext).openGameConfig(title)
             try { xendroid.compose.settings.SettingsSchema.allSettings.count { handle.getString(it.section, it.name) != null } }
             finally { handle.closeDiscard() }
         }.getOrDefault(0)
         val driver = runCatching { xendroid.compose.ui.settings.driverName(this, inGameConfig.driverPath(title)) }.getOrNull()
-        val limit = runCatching { session.fpsLimit() }.getOrNull()?.let {
+        val limit = runCatching { inGameConfig.fpsSnapshot(title).let { it.gameLimit ?: it.globalLimit } }.getOrNull()?.let {
             if (it == 0) getString(R.string.menu_unlimited) else getString(R.string.xd_boot_limit, it)
         }
         val profile = runCatching {
@@ -2103,8 +2134,11 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
 
                                         // U04: a stick or hat held on a menu keeps moving at the menu's pace.
                                         val heldDirection = if (panelNavPrev) -1 else if (panelNavNext) 1 else 0
-                                        if (heldDirection != 0) panelNav()?.let { nav ->
-                                            if (navRepeat.press(heldDirection, now)) movePanelSelection(nav, heldDirection)
+                                        if (heldDirection != 0) {
+                                            val nav = panelNav()
+                                            // A release the menu never saw (it was not open then) must not leave the list running.
+                                            if (nav == null) resetPanelNav()
+                                            else if (navRepeat.press(heldDirection, now)) movePanelSelection(nav, heldDirection)
                                         }
                                         // Round 2: held left or right on a menu row keeps changing its value.
                                         val heldAdjust = if (panelNavLeft) -1 else if (panelNavRight) 1 else 0
@@ -2421,62 +2455,21 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
                                     Modifier.fillMaxSize(),
                             )
 
-                            val menuVisible = !editorOpen.value && !keymapOpen.value && !saveStatesOpen.value && menuState.value.open
-                            val menuReducedMotion = xendroid.compose.ui.design.rememberReducedMotion()
-                            androidx.compose.animation.AnimatedVisibility(
-                                visible = menuVisible,
-                                enter = androidx.compose.animation.fadeIn(
-                                    androidx.compose.animation.core.tween(
-                                        if (menuReducedMotion) 1 else xendroid.compose.ui.design.XdMotion.FAST_MS
-                                    )
-                                ),
-                                exit = androidx.compose.animation.fadeOut(
-                                    androidx.compose.animation.core.tween(
-                                        if (menuReducedMotion) 1 else xendroid.compose.ui.design.XdMotion.EXIT_MS
-                                    )
-                                ),
-                            ) {
-                                xendroidTheme(scale = uiScale, mode = hostMode) {
-                                    // Round 2: the menu's values from this activity's state ([menuModel]).
-                                    LaunchedEffect(cfg.globals.style) { controlStyle.value = xendroid.compose.gamepad.ControlStyle.parse(cfg.globals.style) }
-                                    InGameMenu(
-                                        state = menuState.value,
-                                        model = menuModel(cfg),
-                                        onPage = { page ->
-                                            if (menuVisible) {
-                                                menuPadNav.value = false
-                                                menuState.value = menuState.value.goToPage(page)
-                                            }
-                                        },
-                                        onSelect = { index ->
-                                            if (menuVisible) {
-                                                menuPadNav.value = false
-                                                menuState.value = menuState.value.select(index)
-                                            }
-                                        },
-                                        onAction = { action -> if (menuVisible) performMenuAction(action) },
-                                        onAdjust = { action, delta -> if (menuVisible) adjustMenuAction(action, delta) },
-                                        onChoose = { action, index -> if (menuVisible) chooseMenuOption(action, index) },
-                                        onSet = { action, fraction -> if (menuVisible) setMenuValue(action, fraction) },
-                                        onSetDone = { action -> if (menuVisible) finishMenuValue(action) },
-                                        onLogChoice = { idx ->
-                                            if (menuVisible) {
-                                                menuPadNav.value = false
-                                                chooseLogSession(idx)
-                                            }
-                                        },
-                                        onQuitChoice = { quit ->
-                                            if (menuVisible) {
-                                                menuPadNav.value = false
-                                                chooseMenuQuit(quit)
-                                            }
-                                        },
-                                        onDismiss = { if (menuVisible) backMenu() },
-                                        highlightSelection = (hostMode == xendroid.compose.ui.design.InputMode.CONTROLLER) || menuPadNav.value,
-                                    )
+                            // The in-game menu slides in and out: it stays on screen while it slides away.
+                            val menuSlide = rememberInGameMenuSlide(menuState.value.open)
+                            // The in-game Guide's sounds, ready from the start of the game so the first opening is heard: the Guide
+                            // opening and closing sound here, moving about it in the Guide, what a row does in the handlers ([guideTone]).
+                            val guideSound = xendroid.compose.ui.x360.rememberInGameGuideSound(xendroid.compose.ui.design.XdSkin.x360)
+                            androidx.compose.runtime.SideEffect { menuGuideSound = guideSound }
+                            val menuWasOpen = remember { booleanArrayOf(false) }
+                            LaunchedEffect(menuState.value.open) {
+                                val open = menuState.value.open
+                                if (open == menuWasOpen[0]) return@LaunchedEffect
+                                menuWasOpen[0] = open
+                                if (xendroid.compose.ui.design.XdSkin.x360 && menuState.value.guide) {
+                                    guideSound(if (open) X360Sound.OPEN else X360Sound.CLOSE)
                                 }
                             }
-
                             if (editorOpen.value) {
                                 xendroidTheme(mode = hostMode) { GamepadEditorScreen(
                                     controller = gamepad,
@@ -2505,18 +2498,71 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
                                 }
                             } else if (saveStatesOpen.value) {
                                 xendroidTheme(scale = uiScale, mode = hostMode) {
-                                    SaveStatesOverlay(
-                                        state = saveStatesState.value,
-                                        onSelectSlot = { idx -> saveStatesState.value = saveStatesState.value.selectSlot(idx) },
-                                        onSave = ::saveToSelectedSlot,
-                                        onLoad = ::loadSelectedSlot,
-                                        onUndo = ::undoLastSaveStateLoad,
-                                        onAskDelete = { saveStatesState.value = saveStatesState.value.askDeleteSelected() },
-                                        onCancelDelete = { saveStatesState.value = saveStatesState.value.cancelDelete() },
-                                        onConfirmDelete = ::confirmDeleteSaveState,
-                                        onClose = { closeSaveStates(resumeGame = false) },
-                                        onColumnsChanged = { cols -> saveStatesColumns = cols },
-                                    )
+                                    androidx.compose.runtime.CompositionLocalProvider(
+                                        xendroid.compose.ui.design.LocalSwapConfirm provides swapConfirm,
+                                        LocalX360Sound provides guideSound,
+                                    ) {
+                                        SaveStatesOverlay(
+                                            state = saveStatesState.value,
+                                            onSelectSlot = { idx -> saveStatesState.value = saveStatesState.value.selectSlot(idx) },
+                                            onSection = ::showSaveStatesSection,
+                                            onSave = ::requestSaveToSelectedSlot,
+                                            onLoad = ::loadSelectedSlot,
+                                            onAskDelete = { saveStatesState.value = saveStatesState.value.askDeleteSelected() },
+                                            onCancelConfirm = { saveStatesState.value = saveStatesState.value.cancelConfirm() },
+                                            onConfirm = ::confirmSaveStatesQuestion,
+                                            onClose = { closeSaveStates(resumeGame = false) },
+                                            onColumnsChanged = { cols -> saveStatesColumns = cols },
+                                            guide = menuState.value.guide,
+                                            player = menuPlayerPicture,
+                                            menu = menuModel(cfg),
+                                        )
+                                    }
+                                }
+                            } else if (menuSlide.shown(menuState.value.open)) {
+                                xendroidTheme(scale = uiScale, mode = hostMode) {
+                                    // Round 2: the menu's values from this activity's state ([menuModel]).
+                                    LaunchedEffect(cfg.globals.style) { controlStyle.value = xendroid.compose.gamepad.ControlStyle.parse(cfg.globals.style) }
+                                    androidx.compose.runtime.CompositionLocalProvider(LocalX360Sound provides guideSound) {
+                                        InGameMenu(
+                                            state = menuSlide.held(menuState.value),
+                                            model = menuModel(cfg),
+                                            // While the menu slides away it takes nothing: a tap on it then does not act on a closed menu.
+                                            onPage = { page ->
+                                                if (menuState.value.open) {
+                                                    menuPadNav.value = false
+                                                    menuState.value = menuState.value.goTo(page)
+                                                }
+                                            },
+                                            onSelect = { index ->
+                                                if (menuState.value.open) {
+                                                    menuPadNav.value = false
+                                                    menuState.value = menuState.value.select(index)
+                                                }
+                                            },
+                                            onAction = { action -> if (menuState.value.open) performMenuAction(action) },
+                                            onAdjust = { action, delta -> if (menuState.value.open) adjustMenuAction(action, delta) },
+                                            onChoose = { action, index -> if (menuState.value.open) chooseMenuOption(action, index) },
+                                            onSet = { action, fraction -> if (menuState.value.open) setMenuValue(action, fraction) },
+                                            onSetDone = { action -> if (menuState.value.open) finishMenuValue(action) },
+                                            onGuide = { on -> if (menuState.value.open) setMenuGuide(on) },
+                                            onLogChoice = { idx ->
+                                                if (menuState.value.open) {
+                                                    menuPadNav.value = false
+                                                    chooseLogSession(idx)
+                                                }
+                                            },
+                                            onQuitChoice = { quit ->
+                                                if (menuState.value.open) {
+                                                    menuPadNav.value = false
+                                                    chooseMenuQuit(quit)
+                                                }
+                                            },
+                                            slide = { menuSlide.progress.value },
+                                            onDismiss = { if (menuState.value.open) backMenu() },
+                                            highlightSelection = (hostMode == xendroid.compose.ui.design.InputMode.CONTROLLER) || menuPadNav.value,
+                                        )
+                                    }
                                 }
                             } else if (
                                 !menuState.value.open && booted && keyboardRequestState.value == null &&
@@ -2691,7 +2737,7 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
                         val cur = saveStatesState.value
                         when {
                             cur.isBusy -> Unit
-                            cur.isConfirmingDelete -> saveStatesState.value = cur.cancelDelete()
+                            cur.isConfirming -> saveStatesState.value = cur.cancelConfirm()
                             else -> closeSaveStates(resumeGame = false)
                         }
                     }
@@ -3054,6 +3100,7 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
             navRepeat.release()
             navRepeat.press(direction, event.eventTime)
         }
+        // The Xbox guide's key: the pad's Mode (Xbox / Home) button. Select is left to the game, which may use it.
         if (keyCode == KeyEvent.KEYCODE_BUTTON_MODE && !hasGuestPrompt()) {
             if (event.repeatCount == 0) {
                 when {
@@ -3061,7 +3108,7 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
                         val cur = saveStatesState.value
                         when {
                             cur.isBusy -> Unit
-                            cur.isConfirmingDelete -> saveStatesState.value = cur.cancelDelete()
+                            cur.isConfirming -> saveStatesState.value = cur.cancelConfirm()
                             else -> closeSaveStates(resumeGame = false)
                         }
                     }
@@ -3087,6 +3134,14 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
         val nav = panelNav()
 
         if (nav != null) {
+            // Y: the Xbox 360 Experience's menu, side bar or the Guide's layout.
+            if (menuState.value.open && !hasGuestPrompt() && xendroid.compose.ui.design.XdSkin.x360 &&
+                !menuState.value.confirmingQuit && !menuState.value.logPicker && keyCode == KeyEvent.KEYCODE_BUTTON_Y
+            ) {
+                if (event.repeatCount == 0) setMenuGuide(!menuState.value.guide)
+                consumedMenuKeys.add(identity)
+                return true
+            }
             if (menuState.value.open && !hasGuestPrompt() &&
                 !menuState.value.confirmingQuit && !menuState.value.logPicker &&
                 (keyCode == KeyEvent.KEYCODE_BUTTON_L1 || keyCode == KeyEvent.KEYCODE_BUTTON_R1)
@@ -3643,9 +3698,22 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
         // persistence, so opening the menu cannot silently overwrite either scope.
     }
 
+    /** A sound of the in-game Guide for what a row does; silent in the side bar, in the standard look and with sounds off. */
+    private fun guideTone(sound: X360Sound) {
+        if (xendroid.compose.ui.design.XdSkin.x360 && menuState.value.open && menuState.value.guide) menuGuideSound(sound)
+    }
+
+    /** The Xbox 360 Experience's menu as the Guide's layout ([on]) or as the side bar; the choice is kept for the next game. */
+    private fun setMenuGuide(on: Boolean) {
+        if (menuState.value.guide == on) return
+        menuState.value = menuState.value.copy(guide = on)
+        xendroid.compose.ui.x360.X360ExperienceStore.setInGameGuide(this, on)
+    }
+
     /** Opens the in-game menu; it pauses the game when the player keeps "Pause when the menu opens" on (round 2). */
     private fun openMenu(fromPad: Boolean = false) {
         gyroCamera.stop()
+        if (!menuState.value.open) resetPanelNav()
         if (menuState.value.open || hasGuestPrompt()) return
         releaseGuestInput()
         menuPadNav.value = fromPad
@@ -3961,7 +4029,7 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
             InGamePage.SESSION to listOf("${BuildConfig.VERSION_NAME}\n${gpuLabel.value.ifEmpty { "GPU information unavailable" }}"),
         )
         return InGameMenuModel(
-            values = values, gameName = loadingName, art = loadingArt.value, paused = menuPaused.value, status = menuStatus.value,
+            values = values, gameName = loadingName, art = loadingArt.value, player = menuPlayerPicture, paused = menuPaused.value, status = menuStatus.value,
             notes = notes, logSessions = menuLogSessions.value, savedChanges = if (autoSave.value) sessionChanges.intValue else 0,
             hudPreview = if (performanceOverlayEnabled.value) xendroid.compose.ui.ingame.HudPreview(hudDetail.value, hudMetrics.value, hudLook.value,
                 style, hudScaleNow) else null,
@@ -3975,6 +4043,13 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
     /** Round 2: A on a row of the in-game menu, or a tap on it: a choice takes the next one, a cycle
      *  its next value, a chip (the controller's) flips, a switch flips, a button runs. */
     private fun performMenuAction(action: InGameAction) {
+        // The Guide's sound for choosing a row (the dashboard's select, whatever the row): a switch, or a button. Choices, cycles and chips sound where they change;
+        // leaving, the logs and resuming sound as their dialog or the Guide's closing.
+        when (action.kind) {
+            RowKind.TOGGLE -> guideTone(X360Sound.SELECT)
+            RowKind.BUTTON -> if (action != InGameAction.RESUME && action != InGameAction.QUIT && action != InGameAction.SHARE_LOGS) guideTone(X360Sound.SELECT)
+            else -> {}
+        }
         when (action.kind) {
             RowKind.CHOICE -> { chooseMenuOption(action, (choiceIndex(action) + 1) % choiceCount(action)); return }
             RowKind.CYCLE -> { adjustMenuAction(action, 1); return }
@@ -4153,16 +4228,17 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
         val step = if (delta < 0) -1 else 1
         when (action.kind) {
             RowKind.CHOICE -> chooseMenuOption(action, (choiceIndex(action) + step).coerceIn(0, choiceCount(action) - 1))
-            RowKind.MULTI -> menuState.value = menuState.value.moveChip(step, hudChipMetrics().size)
+            RowKind.MULTI -> { guideTone(X360Sound.MOVE_SETTINGS); menuState.value = menuState.value.moveChip(step, hudChipMetrics().size) }
             RowKind.TOGGLE -> if (toggleOn(action) != (step > 0)) performMenuAction(action)
-            RowKind.SLIDER -> { setMenuValue(action, sliderFraction(action) + step * sliderStep(action)); finishMenuValue(action) }
-            RowKind.CYCLE -> cycleMenuValue(action, step)
+            RowKind.SLIDER -> { guideTone(X360Sound.MOVE_SETTINGS); setMenuValue(action, sliderFraction(action) + step * sliderStep(action)); finishMenuValue(action) }
+            RowKind.CYCLE -> { guideTone(X360Sound.SELECT); cycleMenuValue(action, step) }
             else -> {}
         }
     }
 
     /** Round 2: a pill or a chip of the menu chosen by touch (or a choice's next by A). */
     private fun chooseMenuOption(action: InGameAction, index: Int) {
+        guideTone(X360Sound.SELECT)
         when (action) {
             InGameAction.ZEROFG -> setZeroFgMode(ZeroFgMode.fromValue(index))
             InGameAction.DISPLAY_MODE -> setDisplayMode(index.coerceIn(0, 3))
@@ -4921,6 +4997,15 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
     private val swapConfirm by lazy { xendroid.compose.gamepad.MenuButtonPrefs.swapConfirm(this) }
     private val navRepeat = xendroid.compose.gamepad.NavRepeat()
 
+    /** No direction held: a stick or hat that was let go while no menu was listening. */
+    private fun resetPanelNav() {
+        panelNavPrev = false
+        panelNavNext = false
+        panelNavLeft = false
+        panelNavRight = false
+        navRepeat.release()
+    }
+
     private var panelNavPrev = false
     private var panelNavNext = false
 
@@ -5192,8 +5277,9 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
         saveStatesState.value = saveStatesState.value.copy(
             titleId = tid,
             gameName = loadingName,
-            confirmDeleteSlot = null,
-            confirmDeleteButton = 0,
+            section = SaveStatesSection.SAVE,
+            confirm = null,
+            confirmButton = 0,
             banner = null,
         )
         saveStatesOpen.value = true
@@ -5204,9 +5290,9 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
         if (saveStatesState.value.isBusy) return
         saveStatesHatDirection = 4
         saveStatesGridRepeat.release()
-        saveStatesState.value = saveStatesState.value.cancelDelete()
+        saveStatesState.value = saveStatesState.value.cancelConfirm()
         saveStatesOpen.value = false
-        if (resumeGame) closeMenuAndResume()
+        if (resumeGame) closeMenuAndResume() else guideTone(X360Sound.BACK)
     }
 
     private fun refreshSaveStates(clearBanner: Boolean = false) {
@@ -5257,11 +5343,12 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
         if (!cur.canSaveSelected) return
         val tid = cur.titleId ?: return
         val slot = cur.currentSlot ?: return
+        guideTone(X360Sound.SELECT)
         val slotIndex = slot.index
         saveStatesState.value = cur.copy(
             busy = SaveStateBusyOp(SaveStateBusyKind.SAVING, slotIndex),
-            confirmDeleteSlot = null,
-            confirmDeleteButton = 0,
+            confirm = null,
+            confirmButton = 0,
             banner = null,
         )
         lifecycleScope.launch {
@@ -5328,11 +5415,12 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
         if (!cur.canLoadSelected) return
         val tid = cur.titleId ?: return
         val slot = cur.currentSlot ?: return
+        guideTone(X360Sound.SELECT)
         val slotIndex = slot.index
         saveStatesState.value = cur.copy(
             busy = SaveStateBusyOp(SaveStateBusyKind.LOADING, slotIndex),
-            confirmDeleteSlot = null,
-            confirmDeleteButton = 0,
+            confirm = null,
+            confirmButton = 0,
             banner = null,
         )
         lifecycleScope.launch {
@@ -5392,76 +5480,16 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
         }
     }
 
-    private fun undoLastSaveStateLoad() {
-        val cur = saveStatesState.value
-        if (!cur.canUndoNow) return
-        val tid = cur.titleId ?: return
-        saveStatesState.value = cur.copy(
-            busy = SaveStateBusyOp(SaveStateBusyKind.UNDOING),
-            confirmDeleteSlot = null,
-            confirmDeleteButton = 0,
-            banner = null,
-        )
-        lifecycleScope.launch {
-            try {
-                val result = withContext(Dispatchers.IO) {
-                    val status = session.undoRestore().toOpStatus()
-                    SaveStateOpRefreshResult(
-                        status = status,
-                        canSaveStatus = session.canSaveState().toOpStatus(),
-                        hasUndo = session.hasUndoState(),
-                        slots = saveStateRepository.listSlots(tid),
-                    )
-                }
-                if (isFinishing || isDestroyed) return@launch
-                recordEvent("savestate", "undo load: ${result.status}")
-                if (result.status.isOk) {
-                    saveStatesState.value = saveStatesState.value.copy(
-                        slots = result.slots,
-                        canSaveStatus = result.canSaveStatus,
-                        hasUndo = result.hasUndo,
-                        busy = null,
-                        banner = null,
-                    )
-                    Toast.makeText(
-                        this@EmulatorHostActivity,
-                        getString(R.string.savestate_ok_undone),
-                        Toast.LENGTH_SHORT,
-                    ).show()
-                    closeSaveStates(resumeGame = true)
-                } else {
-                    val msgRes = SaveStateStatusMapper.messageRes(result.status, SaveStateOpKind.UNDO)
-                    saveStatesState.value = saveStatesState.value.copy(
-                        slots = result.slots,
-                        canSaveStatus = result.canSaveStatus,
-                        hasUndo = result.hasUndo,
-                        busy = null,
-                        banner = SaveStateBanner(msgRes, isError = true),
-                    )
-                }
-            } catch (ce: kotlinx.coroutines.CancellationException) {
-                throw ce
-            } catch (t: Throwable) {
-                Log.w(TAG, "Undoing last save state load failed", t)
-                if (!isFinishing && !isDestroyed) {
-                    saveStatesState.value = saveStatesState.value.copy(
-                        busy = null,
-                        banner = SaveStateBanner(R.string.savestate_err_io, isError = true),
-                    )
-                }
-            }
-        }
-    }
-
     private fun confirmDeleteSaveState() {
         val cur = saveStatesState.value
         if (cur.isBusy) return
         val tid = cur.titleId ?: return
-        val slotIndex = cur.confirmDeleteSlot ?: return
+        val slotIndex = cur.confirm?.takeIf { it.kind == SaveStateConfirmKind.DELETE }?.slotIndex ?: return
+        guideTone(X360Sound.SELECT)
         saveStatesState.value = cur.copy(
             busy = SaveStateBusyOp(SaveStateBusyKind.DELETING, slotIndex),
-            confirmDeleteSlot = null,
-            confirmDeleteButton = 0,
+            confirm = null,
+            confirmButton = 0,
             banner = null,
         )
         lifecycleScope.launch {
@@ -5511,16 +5539,49 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
         }
     }
 
+    /**
+     * Save to the chosen slot: at once when it is empty, after a question when it would write over a state that is there
+     * (a state is not lost to a press).
+     */
+    private fun requestSaveToSelectedSlot() {
+        val cur = saveStatesState.value
+        if (!cur.canSaveSelected || cur.isConfirming) return
+        if (cur.saveReplaces) saveStatesState.value = cur.askReplaceSelected() else saveToSelectedSlot()
+    }
+
+    /** The question's yes (replace the state, delete it). */
+    private fun confirmSaveStatesQuestion() {
+        when (saveStatesState.value.confirm?.kind) {
+            SaveStateConfirmKind.REPLACE -> saveToSelectedSlot()
+            SaveStateConfirmKind.DELETE -> confirmDeleteSaveState()
+            null -> Unit
+        }
+    }
+
+    /** Turns to [target] (Save states or Load states) with the blade's sound, towards the way it turns. */
+    private fun showSaveStatesSection(target: SaveStatesSection) {
+        val cur = saveStatesState.value
+        val next = cur.showSection(target)
+        if (next == cur) return
+        saveStatesState.value = next
+        guideTone(if (target == SaveStatesSection.LOAD) X360Sound.CHANNEL_NEXT else X360Sound.CHANNEL_PREV)
+    }
+
     private fun stepSaveStatesDirection(dx: Int, dy: Int) {
         val cur = saveStatesState.value
         if (cur.isBusy) return
-        if (cur.isConfirmingDelete) {
+        if (cur.isConfirming) {
             val delta = when {
                 dx != 0 -> dx
                 dy != 0 -> dy
                 else -> 0
             }
             if (delta != 0) saveStatesState.value = cur.moveConfirm(delta)
+            return
+        }
+        // One column of slots (the Guide and the side bar): ← → turn to the other section, as they turn the Guide's blades.
+        if (saveStatesColumns == 1 && dx != 0 && dy == 0) {
+            showSaveStatesSection(if (dx > 0) SaveStatesSection.LOAD else SaveStatesSection.SAVE)
             return
         }
         saveStatesState.value = cur.moveGrid(dx, dy, saveStatesColumns)
@@ -5544,32 +5605,35 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
             return true
         }
         if (event.repeatCount > 0) return true
-        if (cur.isConfirmingDelete) {
+        if (cur.isConfirming) {
             when (xendroid.compose.gamepad.MenuButtons.intentOf(keyCode, swapConfirm)) {
                 xendroid.compose.gamepad.MenuButtons.Intent.CONFIRM -> {
-                    if (cur.confirmDeleteButton == 1) confirmDeleteSaveState()
-                    else saveStatesState.value = cur.cancelDelete()
+                    if (cur.confirmButton == 1) confirmSaveStatesQuestion()
+                    else saveStatesState.value = cur.cancelConfirm()
                 }
                 xendroid.compose.gamepad.MenuButtons.Intent.CANCEL -> {
-                    saveStatesState.value = cur.cancelDelete()
+                    saveStatesState.value = cur.cancelConfirm()
                 }
                 else -> Unit
             }
             return true
         }
         when (keyCode) {
-            KeyEvent.KEYCODE_BUTTON_X -> if (cur.canSaveSelected) saveToSelectedSlot()
-            KeyEvent.KEYCODE_BUTTON_Y -> if (cur.canUndoNow) undoLastSaveStateLoad()
+            // LB / RB turn to the other section (Save states, Load states).
             KeyEvent.KEYCODE_BUTTON_L1,
-            KeyEvent.KEYCODE_BUTTON_R1,
+            KeyEvent.KEYCODE_BUTTON_R1 ->
+                showSaveStatesSection(if (cur.section == SaveStatesSection.SAVE) SaveStatesSection.LOAD else SaveStatesSection.SAVE)
+            // X (or the keyboard's Delete) deletes the chosen state, after a question; only where states are saved.
+            KeyEvent.KEYCODE_BUTTON_X,
             KeyEvent.KEYCODE_DEL,
             KeyEvent.KEYCODE_FORWARD_DEL -> {
-                if (cur.canDeleteSelected) saveStatesState.value = cur.askDeleteSelected()
+                if (cur.section == SaveStatesSection.SAVE && cur.canDeleteSelected) saveStatesState.value = cur.askDeleteSelected()
             }
             else -> when (xendroid.compose.gamepad.MenuButtons.intentOf(keyCode, swapConfirm)) {
+                // A saves where states are saved (after a question over a state that is there) and loads where they are loaded.
                 xendroid.compose.gamepad.MenuButtons.Intent.CONFIRM -> {
-                    if (cur.canLoadSelected) loadSelectedSlot()
-                    else if (cur.canSaveSelected) saveToSelectedSlot()
+                    if (cur.section == SaveStatesSection.SAVE) requestSaveToSelectedSlot()
+                    else if (cur.canLoadSelected) loadSelectedSlot()
                 }
                 xendroid.compose.gamepad.MenuButtons.Intent.CANCEL -> closeSaveStates(resumeGame = false)
                 else -> Unit

@@ -15,6 +15,7 @@
     <string name="xd_hint_back">Voltar</string>
     <string name="xd_hint_sections">Seções</string>
     <string name="xd_hint_menu">Menu</string>
+    <string name="xd_hint_start">Start</string>
     <string name="xd_guide_no_profile">Sem perfil</string>
     <string name="xd_guide_active">Ativo · P1</string>
     <string name="xd_guide_library">Biblioteca</string>

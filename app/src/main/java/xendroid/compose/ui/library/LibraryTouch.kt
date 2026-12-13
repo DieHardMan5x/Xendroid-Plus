@@ -55,6 +55,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import xendroid.compose.ui.design.xdBackdrop
 import xendroid.compose.R
 import xendroid.compose.data.Game
 import xendroid.compose.ui.design.BBottomBar
@@ -82,6 +83,7 @@ import xendroid.compose.ui.design.XdStatusPill
 import xendroid.compose.ui.design.XdText
 import xendroid.compose.ui.design.padButtonOf
 import xendroid.compose.ui.design.part
+import xendroid.compose.ui.design.xdRound
 import xendroid.compose.ui.design.verticalScrollFade
 
 /** One library card's art: the cover file (or icon) and whether only the 64 px icon exists. */
@@ -119,7 +121,7 @@ fun LibraryTouch(
     val pickedCover = remember { FocusRequester() }
     // The key of the chosen game's card while it is composed (it carries pickedCover).
     var pickedKey by remember { mutableStateOf<String?>(null) }
-    BoxWithConstraints(Modifier.fillMaxSize().background(c.bg).firstFocusTo {
+    BoxWithConstraints(Modifier.fillMaxSize().xdBackdrop(c).firstFocusTo {
         val key = pickedKey
         when {
             key != null && gridState.layoutInfo.visibleItemsInfo.any { it.key == key } -> pickedCover
@@ -268,7 +270,7 @@ private fun LibraryCard(
 ) {
     val c = Xd.colors
     var focused by remember { mutableStateOf(false) }
-    val radius = RoundedCornerShape(c.coverRadius)
+    val radius = xdRound(c.coverRadius)
     Column(
         modifier
             .onFocusChanged { focused = it.isFocused; if (it.isFocused) onFocused() }

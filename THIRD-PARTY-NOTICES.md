@@ -27,6 +27,7 @@ upstream BSD/MIT files.
 | DXBC translator subset | Same Bannerlator revision, derived from DXVK | `third_party/lsfg-dxbc/LICENSE.md` (zlib-style license) |
 | Barlow, Barlow Semi Condensed (app fonts) | google/fonts `ofl/barlow`, `ofl/barlowsemicondensed` (v1.408) | SIL Open Font License 1.1, `app/src/main/assets/font-licenses/Barlow-OFL.txt` |
 | JetBrains Mono (app font, IDs and config keys) | google/fonts `ofl/jetbrainsmono` (variable) | SIL Open Font License 1.1, `app/src/main/assets/font-licenses/JetBrainsMono-OFL.txt` |
+| Open Sans (Xbox 360 Experience dashboard font) | `@fontsource/open-sans` 5.3.0, weights 300/400/600, latin and latin-ext subsets merged to `res/font/x360_open_sans_*.ttf` | SIL Open Font License 1.1, `app/src/main/assets/font-licenses/OpenSans-OFL.txt` |
 | Snapdragon Game Super Resolution 1 | SnapdragonStudios/snapdragon-gsr `d926f074bcb9d714e179f1ce0fcb9ee2eeb5074e` (`sgsr/v1/include/glsl/sgsr1_shader_mobile.frag`) | `third_party/sgsr/LICENSE` (BSD-3-Clause); ported to XESL as `xenia/src/xenia/ui/shaders/guest_output_sgsr.xesli` with the notice kept |
 
 Paths above are relative to `emulator-core/src/main/cpp` unless fully qualified.
