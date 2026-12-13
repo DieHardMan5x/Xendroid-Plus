@@ -1,7 +1,6 @@
 package xendroid.compose.ui.design
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -30,7 +29,17 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.SpanStyle
@@ -63,7 +72,7 @@ fun XdCard(
             .then(if (XdSkin.x360) Modifier.shadow(3.dp, RectangleShape) else Modifier)
             .clip(shape)
             .background(c.s1)
-            .then(if (XdSkin.x360) Modifier else Modifier.border(1.dp, c.line, shape))
+            .then(if (XdSkin.x360) Modifier else Modifier.outlineBorder(1.dp, c.line, shape))
             .padding(horizontal = if (tight || XdSkin.x360) 12.dp else 16.dp, vertical = when {
                 XdSkin.x360 -> 8.dp
                 tight -> 10.dp
@@ -333,7 +342,7 @@ fun XdToml(text: String, modifier: Modifier = Modifier) {
     val shape = xdRound(XdRadius.md)
     SelectionContainer(modifier) {
         Text(styled, style = XdText.mono.copy(fontSize = 12.5.sp, lineHeight = 20.sp), color = c.codeFg,
-            modifier = Modifier.fillMaxWidth().clip(shape).background(c.codeBg).border(1.dp, c.line, shape)
+            modifier = Modifier.fillMaxWidth().clip(shape).background(c.codeBg).outlineBorder(1.dp, c.line, shape)
                 .padding(horizontal = 16.dp, vertical = 14.dp))
     }
 }
@@ -366,3 +375,43 @@ fun XdTwoColumns(
 
 /** Width limit for running text, as the prototype's 66–70ch. */
 fun Modifier.readable(): Modifier = this.widthIn(max = 620.dp)
+
+/**
+ * Draws an inner border along [shape] directly on the canvas without Compose Foundation's
+ * generic-outline offscreen bitmap cache, avoiding RecordingCanvas bitmap size crashes on tall cards.
+ */
+internal fun Modifier.outlineBorder(width: Dp, color: Color, shape: Shape): Modifier =
+    outlineBorder(width, SolidColor(color), shape)
+
+internal fun Modifier.outlineBorder(width: Dp, brush: Brush, shape: Shape): Modifier =
+    drawWithCache {
+        val strokePx = width.toPx().coerceAtLeast(1f)
+        val outline = shape.createOutline(size, layoutDirection, this)
+        val genericOrRoundedPath = when (outline) {
+            is Outline.Generic -> outline.path
+            is Outline.Rounded -> Path().apply { addRoundRect(outline.roundRect) }
+            is Outline.Rectangle -> null
+        }
+        onDrawWithContent {
+            drawContent()
+            when (outline) {
+                is Outline.Rectangle -> {
+                    drawRect(
+                        brush = brush,
+                        topLeft = Offset(strokePx / 2f, strokePx / 2f),
+                        size = Size(
+                            (size.width - strokePx).coerceAtLeast(0f),
+                            (size.height - strokePx).coerceAtLeast(0f),
+                        ),
+                        style = Stroke(strokePx),
+                    )
+                }
+                is Outline.Rounded, is Outline.Generic -> {
+                    val path = genericOrRoundedPath ?: return@onDrawWithContent
+                    clipPath(path) {
+                        drawPath(path, brush, style = Stroke(strokePx * 2f))
+                    }
+                }
+            }
+        }
+    }
