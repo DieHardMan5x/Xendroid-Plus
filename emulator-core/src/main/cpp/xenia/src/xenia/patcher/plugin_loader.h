@@ -28,9 +28,10 @@ struct PluginInfoEntry {
   std::string name;
   std::string file;
   std::vector<uint64_t> hashes;
-  uint32_t title_id;
+  bool any_hash = false;
+  uint32_t title_id = 0;
   std::string desc;
-  bool is_enabled;
+  bool is_enabled = false;
 };
 
 class PluginLoader {

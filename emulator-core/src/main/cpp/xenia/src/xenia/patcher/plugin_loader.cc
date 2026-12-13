@@ -174,9 +174,21 @@ void PluginLoader::LoadTitleConfig(const uint32_t title_id) {
       continue;
     }
 
-    entry.hashes = GetHashes(table->get("hash"));
+    entry.hashes.clear();
+    entry.any_hash = false;
+    if (const auto* hash_node = table->get("hash")) {
+      if (const auto* s = hash_node->as_string();
+          s && xe::string_util::trim(s->get()) == "*") {
+        entry.any_hash = true;
+      } else {
+        entry.hashes = GetHashes(hash_node);
+      }
+    } else {
+      // UI-imported .xex plugins may omit hash when the module hash is unknown.
+      entry.any_hash = true;
+    }
 
-    if (!table->contains("hash") || entry.hashes.empty()) {
+    if (!entry.any_hash && entry.hashes.empty()) {
       const std::string file =
           fmt::format("plugins/{:08X}/plugins.toml", title_id);
 
@@ -197,7 +209,11 @@ std::vector<uint64_t> PluginLoader::GetHashes(
   }
 
   if (toml_entry->is_value()) {
-    const std::string hash = toml_entry->as_string()->get();
+    const auto* str = toml_entry->as_string();
+    if (!str) {
+      return hashes;
+    }
+    const std::string hash = str->get();
 
     if (hash.empty()) {
       return hashes;
@@ -208,12 +224,13 @@ std::vector<uint64_t> PluginLoader::GetHashes(
 
   if (toml_entry->is_array()) {
     for (const auto& hash_entry : *toml_entry->as_array()) {
-      if (hash_entry.as_string()->get().empty()) {
+      const auto* str = hash_entry.as_string();
+      if (!str || str->get().empty()) {
         continue;
       }
 
-      hashes.push_back(xe::string_util::from_string<uint64_t>(
-          hash_entry.as_string()->get(), true));
+      hashes.push_back(
+          xe::string_util::from_string<uint64_t>(str->get(), true));
     }
   }
   return hashes;
@@ -224,7 +241,8 @@ bool PluginLoader::IsAnyPluginForTitleAvailable(
   const auto result = std::find_if(
       plugin_configs_.cbegin(), plugin_configs_.cend(),
       [title_id, module_hash](const PluginInfoEntry& entry) {
-        const auto hash_exists =
+        const bool hash_exists =
+            entry.any_hash ||
             std::find(entry.hashes.cbegin(), entry.hashes.cend(),
                       module_hash) != entry.hashes.cend();
 
@@ -241,7 +259,8 @@ void PluginLoader::LoadTitlePlugins(const uint32_t title_id,
   std::copy_if(plugin_configs_.cbegin(), plugin_configs_.cend(),
                std::back_inserter(title_plugins),
                [title_id, module_hash](const PluginInfoEntry& entry) {
-                 const auto hash_exists =
+                 const bool hash_exists =
+                     entry.any_hash ||
                      std::find(entry.hashes.cbegin(), entry.hashes.cend(),
                                module_hash) != entry.hashes.cend();
                  return entry.is_enabled && entry.title_id == title_id &&

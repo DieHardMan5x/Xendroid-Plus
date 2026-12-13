@@ -111,6 +111,8 @@ class GameCards(
     private val onSection: (String) -> Unit,
     private val quick: @Composable () -> Unit,
     private val changedCount: Int,
+    private val globalAllowPlugins: Boolean? = null,
+    private val onAllowPluginsChanged: ((Boolean) -> Unit)? = null,
 ) {
     private val run: SessionRun? get() = info?.lastRun
     private val perf: RunPerformance? get() = run?.performance?.takeIf { it.sampledSeconds > 0 }
@@ -604,8 +606,8 @@ class GameCards(
         var pluginState by remember(titleId) { mutableStateOf<PluginListState?>(null) }
         var importError by remember(titleId) { mutableStateOf<String?>(null) }
 
-        LaunchedEffect(titleId) {
-            allowPlugins = withContext(Dispatchers.IO) {
+        LaunchedEffect(titleId, globalAllowPlugins) {
+            allowPlugins = globalAllowPlugins ?: withContext(Dispatchers.IO) {
                 runCatching {
                     val handle = configStore.openLiveSnapshot()
                     try {
@@ -667,8 +669,13 @@ class GameCards(
                     checked = allowPlugins,
                     onCheckedChange = { enabled ->
                         allowPlugins = enabled
-                        scope.launch(Dispatchers.IO) {
-                            runCatching { configStore.editLiveConfig { it.putBool("General", "allow_plugins", enabled) } }
+                        val external = onAllowPluginsChanged
+                        if (external != null) {
+                            external(enabled)
+                        } else {
+                            scope.launch(Dispatchers.IO) {
+                                runCatching { configStore.editLiveConfig { it.putBool("General", "allow_plugins", enabled) } }
+                            }
                         }
                     },
                     contentDescription = stringResource(R.string.xd_plugins_master_title),

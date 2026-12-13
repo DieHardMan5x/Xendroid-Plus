@@ -275,8 +275,20 @@ fun GameScreen(
         val e = gameEditing
         if (e == null) NoSettings(settings == null) else XdQuickSettings(e, pinned, onOpenDrivers = links.onDrivers)
     }
+    val allowPluginsSetting = remember { xendroid.compose.settings.SettingsSchema.byKey["General|allow_plugins"] as? xendroid.compose.settings.Setting.Bool }
+    val globalAllowPlugins = if (global != null && globalReady && allowPluginsSetting != null) {
+        xendroid.compose.settings.ConfigValueShape.parseBool(globalValues[allowPluginsSetting.key]?.raw, allowPluginsSetting.default)
+    } else null
     val cards = GameCards(game, data, info, art, actions, library, patches, patchState, links, activeProfile,
-        onSection = { section = it }, quick = quick, changedCount = overrides.size)
+        onSection = { section = it }, quick = quick, changedCount = overrides.size,
+        globalAllowPlugins = globalAllowPlugins,
+        onAllowPluginsChanged = if (global != null && globalReady && allowPluginsSetting != null) {
+            { enabled ->
+                global.onBoolChanged(allowPluginsSetting, enabled)
+                global.flush()
+                settings?.reloadInherited()
+            }
+        } else null)
 
     val subtitle = listOfNotNull(game.titleId, game.mediaId?.let { stringResource(R.string.xd_game_media, it) }, formatLabel(game.format))
         .joinToString(" · ")

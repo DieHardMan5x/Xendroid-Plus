@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -113,8 +114,23 @@ struct State {
   std::string relay_room;
   socket_t relay_ctrl_sock = INVALID_SOCKET;
   std::atomic<bool> relay_stop{false};
+  std::thread relay_thread;
+  std::mutex relay_cv_mutex;
+  std::condition_variable relay_cv;
   std::mutex relay_sockets_mutex;
   std::map<uint64_t, uint16_t> relay_sockets;
+
+  ~State() {
+    relay_stop.store(true);
+    relay_cv.notify_all();
+    if (relay_thread.joinable()) {
+      relay_thread.join();
+    }
+    if (relay_ctrl_sock != INVALID_SOCKET) {
+      close_socket(relay_ctrl_sock);
+      relay_ctrl_sock = INVALID_SOCKET;
+    }
+  }
 
   std::mutex mutex;
   std::vector<Remote> remotes;
@@ -249,6 +265,16 @@ void InitRelay(State& s) {
     return;
   }
 
+  if (s.relay_thread.joinable()) {
+    s.relay_stop.store(true);
+    s.relay_cv.notify_all();
+    s.relay_thread.join();
+  }
+  if (s.relay_ctrl_sock != INVALID_SOCKET) {
+    close_socket(s.relay_ctrl_sock);
+    s.relay_ctrl_sock = INVALID_SOCKET;
+  }
+
   s.local = ack.virtual_ip;
   s.mask = relay::kSubnetMask;
   s.broadcast = relay::kSubnetBroadcast;
@@ -262,10 +288,12 @@ void InitRelay(State& s) {
   XELOGI("System link: relay connected to {}:{} room {} as {} ({} peer(s))",
          host, port, room, AddressText(s.local), ack.peer_count);
 
-  std::thread([&s]() {
+  s.relay_thread = std::thread([&s]() {
     while (!s.relay_stop.load()) {
-      for (int i = 0; i < 25 && !s.relay_stop.load(); ++i) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+      {
+        std::unique_lock<std::mutex> cv_lock(s.relay_cv_mutex);
+        s.relay_cv.wait_for(cv_lock, std::chrono::seconds(5),
+                            [&s]() { return s.relay_stop.load(); });
       }
       if (s.relay_stop.load()) {
         break;
@@ -274,22 +302,15 @@ void InitRelay(State& s) {
           relay::EncodeJoin(s.relay_room, s.mac, 0);
       SendRelayPacket(s.relay_ctrl_sock, s.relay_ip, s.relay_port, ctrl_join);
 
-      std::vector<std::pair<uint64_t, uint16_t>> snapshot;
-      {
-        std::lock_guard<std::mutex> lock(s.relay_sockets_mutex);
-        snapshot.reserve(s.relay_sockets.size());
-        for (const auto& kv : s.relay_sockets) {
-          snapshot.push_back(kv);
-        }
-      }
-      for (const auto& kv : snapshot) {
+      std::lock_guard<std::mutex> lock(s.relay_sockets_mutex);
+      for (const auto& kv : s.relay_sockets) {
         const std::vector<uint8_t> sock_join =
             relay::EncodeJoin(s.relay_room, s.mac, kv.second);
         SendRelayPacket(static_cast<socket_t>(kv.first), s.relay_ip,
                         s.relay_port, sock_join);
       }
     }
-  }).detach();
+  });
 }
 
 // The interface to play on: the one with systemlink_address, else the first
@@ -747,11 +768,20 @@ void Shutdown() {
   }
   if (state_initialized.load()) {
     State& s = Get();
+    s.relay_stop.store(true);
+    s.relay_cv.notify_all();
+    if (s.relay_thread.joinable()) {
+      s.relay_thread.join();
+    }
     if (s.relay_active) {
-      s.relay_stop.store(true);
       const std::vector<uint8_t> leave_pkt =
           relay::EncodeLeave(s.relay_room, s.mac);
       SendRelayPacket(s.relay_ctrl_sock, s.relay_ip, s.relay_port, leave_pkt);
+      s.relay_active = false;
+    }
+    if (s.relay_ctrl_sock != INVALID_SOCKET) {
+      close_socket(s.relay_ctrl_sock);
+      s.relay_ctrl_sock = INVALID_SOCKET;
     }
   }
 }
