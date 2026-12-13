@@ -88,6 +88,8 @@ fun GamepadOverlay(
     onDragEnd: (ControlId) -> Unit = {},
     /** Round 2: dark glass buttons (modern, the default) or the coloured ones (classic). */
     style: ControlStyle = ControlStyle.MODERN,
+    /** Button glyph labels: Xbox (A/B/X/Y, default) or PlayStation (✕/○/□/△). */
+    glyphStyle: ButtonGlyphStyle = ButtonGlyphStyle.XBOX,
 ) {
     // Create the emitter ONCE. The host's onKeyEvent lambda is unstable (captures the
     // Activity), so remember(onKeyEvent) would recreate the emitter on every touch (poke
@@ -334,6 +336,7 @@ fun GamepadOverlay(
                 activePos = activePos(c.id),
                 centerOverride = stickOrigins[c.id],
                 style = style,
+                glyphStyle = glyphStyle,
             )
             if (editMode && c.id == selectedId) drawSelection(c, sizePx, density)
         }
@@ -520,6 +523,11 @@ private val XBOX_GREEN = Color(0xFF5EAE3A)
 private val XBOX_RED = Color(0xFFC23B3B)
 private val XBOX_BLUE = Color(0xFF3E78C2)
 private val XBOX_YELLOW = Color(0xFFD8A21E)
+// PlayStation face-button colours (Cross blue, Circle red, Square pink, Triangle green).
+private val PS_CROSS = Color(0xFF4F7FE0)
+private val PS_CIRCLE = Color(0xFFD6514C)
+private val PS_SQUARE = Color(0xFFD166A3)
+private val PS_TRIANGLE = Color(0xFF3FA885)
 private val PILL_IDS = setOf(ControlId.LB, ControlId.RB)
 private val TRIGGER_IDS = setOf(ControlId.LT, ControlId.RT)
 
@@ -645,6 +653,7 @@ private fun DrawScope.drawControl(
     pressed: Boolean, dpadDirs: Set<Int>, activePos: Offset?,
     centerOverride: Offset? = null,
     style: ControlStyle = ControlStyle.CLASSIC,
+    glyphStyle: ButtonGlyphStyle = ButtonGlyphStyle.XBOX,
 ) {
     val center = centerOverride ?: controlCenterPx(c, size)
     val radius = with(density) { c.baseSizeDp.dp.toPx() } / 2f * c.scale
@@ -652,7 +661,7 @@ private fun DrawScope.drawControl(
     if (style == ControlStyle.MODERN) {
         val rim = with(density) { 1.5.dp.toPx() }
         when (c) {
-            is OnScreenControl.Button -> drawGlassButton(c, center, radius, rim, opacity, pressed, cache)
+            is OnScreenControl.Button -> drawGlassButton(c, center, radius, rim, opacity, pressed, cache, glyphStyle)
             is OnScreenControl.Dpad -> drawGlassDpad(center, radius, rim, opacity, dpadDirs, cache)
             is OnScreenControl.AnalogStick -> drawGlassStick(center, radius, rim, opacity, activePos)
         }
@@ -661,7 +670,7 @@ private fun DrawScope.drawControl(
     // Coloured face buttons keep their face colour; only their light accents follow the ink.
     val ink = lerp(Color.White, OVERLAY_INK_BRIGHT, contrast)
     when (c) {
-        is OnScreenControl.Button -> drawButton(c, center, radius, strokeW, opacity, pressed, ink, cache)
+        is OnScreenControl.Button -> drawButton(c, center, radius, strokeW, opacity, pressed, ink, cache, glyphStyle)
         is OnScreenControl.Dpad -> drawDpad(center, radius, strokeW, opacity, dpadDirs, ink, cache)
         is OnScreenControl.AnalogStick -> drawStick(center, radius, strokeW, opacity, activePos, ink, cache)
     }
@@ -670,13 +679,22 @@ private fun DrawScope.drawControl(
 private fun DrawScope.drawButton(
     c: OnScreenControl.Button, center: Offset, radius: Float, strokeW: Float,
     opacity: Float, pressed: Boolean, ink: Color, cache: GamepadDrawCache,
+    glyphStyle: ButtonGlyphStyle = ButtonGlyphStyle.XBOX,
 ) {
     fun white(a: Float) = ink.copy(alpha = a * opacity)
-    val labelText = c.displayLabel()
-    val face = when (c.id) {
-        ControlId.A -> XBOX_GREEN; ControlId.B -> XBOX_RED
-        ControlId.X -> XBOX_BLUE; ControlId.Y -> XBOX_YELLOW
-        else -> null
+    val labelText = ButtonGlyphs.controlLabel(c, glyphStyle)
+    val face = if (glyphStyle == ButtonGlyphStyle.PLAYSTATION) {
+        when (c.id) {
+            ControlId.A -> PS_CROSS; ControlId.B -> PS_CIRCLE
+            ControlId.X -> PS_SQUARE; ControlId.Y -> PS_TRIANGLE
+            else -> null
+        }
+    } else {
+        when (c.id) {
+            ControlId.A -> XBOX_GREEN; ControlId.B -> XBOX_RED
+            ControlId.X -> XBOX_BLUE; ControlId.Y -> XBOX_YELLOW
+            else -> null
+        }
     }
     when {
         face != null -> {                                   // glossy convex colour face button + letter
@@ -802,6 +820,10 @@ private val LETTER_A = Color(0xFF7BDA55)
 private val LETTER_B = Color(0xFFFF6A5F)
 private val LETTER_X = Color(0xFF5DA9FF)
 private val LETTER_Y = Color(0xFFFFD447)
+private val PS_LETTER_CROSS = Color(0xFF7CA7FF)
+private val PS_LETTER_CIRCLE = Color(0xFFFF726B)
+private val PS_LETTER_SQUARE = Color(0xFFF08EC4)
+private val PS_LETTER_TRIANGLE = Color(0xFF5CE0B3)
 
 private fun DrawScope.glassDisc(center: Offset, radius: Float, rim: Float, opacity: Float, pressed: Boolean, rimColor: Color = Color.White) {
     drawCircle((if (pressed) GLASS_PRESSED else GLASS).copy(alpha = (if (pressed) 0.72f else 0.46f) * opacity), radius, center)
@@ -810,12 +832,21 @@ private fun DrawScope.glassDisc(center: Offset, radius: Float, rim: Float, opaci
 
 private fun DrawScope.drawGlassButton(
     c: OnScreenControl.Button, center: Offset, radius: Float, rim: Float, opacity: Float, pressed: Boolean, cache: GamepadDrawCache,
+    glyphStyle: ButtonGlyphStyle = ButtonGlyphStyle.XBOX,
 ) {
-    val labelText = c.displayLabel()
-    val letter = when (c.id) {
-        ControlId.A -> LETTER_A; ControlId.B -> LETTER_B
-        ControlId.X -> LETTER_X; ControlId.Y -> LETTER_Y
-        else -> null
+    val labelText = ButtonGlyphs.controlLabel(c, glyphStyle)
+    val letter = if (glyphStyle == ButtonGlyphStyle.PLAYSTATION) {
+        when (c.id) {
+            ControlId.A -> PS_LETTER_CROSS; ControlId.B -> PS_LETTER_CIRCLE
+            ControlId.X -> PS_LETTER_SQUARE; ControlId.Y -> PS_LETTER_TRIANGLE
+            else -> null
+        }
+    } else {
+        when (c.id) {
+            ControlId.A -> LETTER_A; ControlId.B -> LETTER_B
+            ControlId.X -> LETTER_X; ControlId.Y -> LETTER_Y
+            else -> null
+        }
     }
     val isMacroPill = c.id.isMacro && labelText.length > 2
     when {

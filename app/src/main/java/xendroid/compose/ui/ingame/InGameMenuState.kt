@@ -85,6 +85,10 @@ enum class InGameAction(val kind: RowKind) {
     TOUCH_CONTROLS(RowKind.TOGGLE),
     /** Round 2: the touch controls' look: modern (dark glass) or classic (coloured buttons). */
     CONTROL_STYLE(RowKind.CHOICE),
+    /** Touch button label family: Xbox (A/B/X/Y) or PlayStation (✕/○/□/△). */
+    BUTTON_GLYPHS(RowKind.CYCLE),
+    /** Saved touch layout preset applied to the active title. */
+    TOUCH_PRESET(RowKind.CYCLE),
     ADAPTIVE_STICKS(RowKind.TOGGLE),
     /** U07: the free right side of the screen as a touchpad for the right stick. */
     TOUCH_CAMERA(RowKind.TOGGLE),
@@ -150,7 +154,8 @@ val inGamePageGroups: Map<InGamePage, List<MenuGroup>> = mapOf(
             InGameAction.HUD_OPACITY, InGameAction.HUD_COLORS)),
     ),
     InGamePage.CONTROLS to listOf(
-        MenuGroup(R.string.menu_group_touch, listOf(InGameAction.TOUCH_CONTROLS, InGameAction.CONTROL_STYLE, InGameAction.ADAPTIVE_STICKS,
+        MenuGroup(R.string.menu_group_touch, listOf(InGameAction.TOUCH_CONTROLS, InGameAction.CONTROL_STYLE,
+            InGameAction.BUTTON_GLYPHS, InGameAction.TOUCH_PRESET, InGameAction.ADAPTIVE_STICKS,
             InGameAction.TOUCH_CAMERA, InGameAction.EDIT_TOUCH_LAYOUT, InGameAction.SPLIT_SCREEN)),
         MenuGroup(R.string.menu_group_controllers, listOf(InGameAction.CONTROLLER_RUMBLE, InGameAction.KEY_MAPPING,
             InGameAction.PHONE_CONTROLLERS, InGameAction.UNBUFFERED_INPUT)),

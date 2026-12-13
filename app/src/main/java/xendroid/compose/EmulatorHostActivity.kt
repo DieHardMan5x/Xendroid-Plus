@@ -123,6 +123,7 @@ import xendroid.compose.gamepad.GamepadController
 import xendroid.compose.gamepad.GamepadEditorScreen
 import xendroid.compose.gamepad.GamepadOverlay
 import xendroid.compose.gamepad.Kc
+import xendroid.compose.gamepad.layoutFor
 import xendroid.compose.gamepad.rememberAutoHide
 import xendroid.compose.data.GameButtons
 import xendroid.compose.data.KeymapStore
@@ -287,11 +288,11 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
             getSharedPreferences(xendroid.compose.gamepad.RumbleSettings.DEVICES_PREFS, MODE_PRIVATE)
                 .getString(xendroid.compose.gamepad.RumbleSettings.DEVICES_KEY, null)))
     }
-    private val rumbleAmplitudes = mutableMapOf<Int, Int>()
+    private val rumbleEnvelopes = mutableMapOf<Int, xendroid.compose.gamepad.RumbleEnvelope.Channel>()
     /** System motor used only as P1 fallback (separate from [vibrator] used for touch haptics). */
     private val systemVibrator by lazy { xendroid.compose.ui.controls.InputDevices.systemVibrator(applicationContext) }
     private var deviceVibratorFallback = true
-    private var systemRumbleAmplitude = 0
+    private val systemRumbleEnvelope = xendroid.compose.gamepad.RumbleEnvelope.Channel()
 
     /**
      * I06–I09: other phones on the LAN as P2–P4. Off at every boot; the in-game menu turns it
@@ -368,75 +369,54 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
                 xendroid.compose.gamepad.VibratorSource.SYSTEM_FALLBACK -> sysVibrator
                 xendroid.compose.gamepad.VibratorSource.NONE -> null
             }
-            val previousAmplitude = when (source) {
-                xendroid.compose.gamepad.VibratorSource.SYSTEM_FALLBACK -> systemRumbleAmplitude
-                else -> rumbleAmplitudes[deviceId] ?: 0
-            }
             val hasAmplitudeControl = targetVibrator?.let { runCatching { it.hasAmplitudeControl() }.getOrDefault(false) } ?: false
-            val dispatch = xendroid.compose.gamepad.planRumbleShot(
-                source = source,
-                rawMotors = state.getOrElse(slot) { 0L },
-                intensity = rumbleSettings.value.forDevice(key),
-                previousAmplitude = previousAmplitude,
-                hasAmplitudeControl = hasAmplitudeControl,
-            )
+            val rawMotors = state.getOrElse(slot) { 0L }
+            val intensity = rumbleSettings.value.forDevice(key)
             when (source) {
                 xendroid.compose.gamepad.VibratorSource.CONTROLLER -> {
-                    when (dispatch.action) {
-                        xendroid.compose.gamepad.RumbleAction.VIBRATE -> {
-                            if (targetVibrator != null) {
-                                // Short overlapping shots: stops by itself if this loop does.
-                                xendroid.compose.ui.controls.InputDevices.vibrateEffect(targetVibrator, 100L, dispatch.effectAmplitude)
-                            }
-                        }
-                        xendroid.compose.gamepad.RumbleAction.CANCEL -> runCatching { targetVibrator?.cancel() }
-                        xendroid.compose.gamepad.RumbleAction.NONE -> Unit
+                    val channel = rumbleEnvelopes.getOrPut(deviceId) { xendroid.compose.gamepad.RumbleEnvelope.Channel() }
+                    val plan = channel.step(rawMotors, intensity, hasAmplitudeControl)
+                    if (targetVibrator != null) {
+                        xendroid.compose.gamepad.RumbleEnvelope.play(targetVibrator, plan, hasAmplitudeControl)
                     }
-                    rumbleAmplitudes[deviceId] = dispatch.trackedAmplitude
                 }
                 xendroid.compose.gamepad.VibratorSource.SYSTEM_FALLBACK -> {
                     systemDriven = true
-                    rumbleAmplitudes.remove(deviceId)
-                    when (dispatch.action) {
-                        xendroid.compose.gamepad.RumbleAction.VIBRATE -> {
-                            if (targetVibrator != null) {
-                                // Short overlapping shots: stops by itself if this loop does.
-                                xendroid.compose.ui.controls.InputDevices.vibrateEffect(targetVibrator, 100L, dispatch.effectAmplitude)
-                            }
-                        }
-                        xendroid.compose.gamepad.RumbleAction.CANCEL -> runCatching { targetVibrator?.cancel() }
-                        xendroid.compose.gamepad.RumbleAction.NONE -> Unit
+                    rumbleEnvelopes.remove(deviceId)
+                    val plan = systemRumbleEnvelope.step(rawMotors, intensity, hasAmplitudeControl)
+                    if (targetVibrator != null) {
+                        xendroid.compose.gamepad.RumbleEnvelope.play(targetVibrator, plan, hasAmplitudeControl)
                     }
-                    systemRumbleAmplitude = dispatch.trackedAmplitude
                 }
                 xendroid.compose.gamepad.VibratorSource.NONE -> {
-                    if (dispatch.action == xendroid.compose.gamepad.RumbleAction.CANCEL) {
+                    val channel = rumbleEnvelopes[deviceId]
+                    if ((channel?.currentAmplitude ?: 0) > 0) {
                         runCatching { padVibrator?.cancel() }
                     }
-                    rumbleAmplitudes[deviceId] = 0
+                    channel?.reset()
                 }
             }
         }
-        rumbleAmplitudes.keys.toList().forEach { id ->
+        rumbleEnvelopes.keys.toList().forEach { id ->
             if (id !in activeDeviceIds) {
-                if ((rumbleAmplitudes[id] ?: 0) > 0) runCatching { controllerVibrator(id)?.cancel() }
-                rumbleAmplitudes.remove(id)
+                if ((rumbleEnvelopes[id]?.currentAmplitude ?: 0) > 0) runCatching { controllerVibrator(id)?.cancel() }
+                rumbleEnvelopes.remove(id)
             }
         }
-        if (!systemDriven && systemRumbleAmplitude > 0) {
+        if (!systemDriven && systemRumbleEnvelope.currentAmplitude > 0) {
             runCatching { sysVibrator?.cancel() }
-            systemRumbleAmplitude = 0
+            systemRumbleEnvelope.reset()
         }
     }
 
     private fun stopRumble() {
-        rumbleAmplitudes.keys.toList().forEach { id ->
-            if ((rumbleAmplitudes[id] ?: 0) > 0) runCatching { controllerVibrator(id)?.cancel() }
+        rumbleEnvelopes.forEach { (id, channel) ->
+            if (channel.currentAmplitude > 0) runCatching { controllerVibrator(id)?.cancel() }
         }
-        rumbleAmplitudes.clear()
-        if (systemRumbleAmplitude > 0) {
+        rumbleEnvelopes.clear()
+        if (systemRumbleEnvelope.currentAmplitude > 0) {
             runCatching { systemVibrator?.cancel() }
-            systemRumbleAmplitude = 0
+            systemRumbleEnvelope.reset()
         }
     }
 
@@ -450,7 +430,10 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
         override fun onInputDeviceAdded(deviceId: Int) = noteController(deviceId, "connected")
         override fun onInputDeviceRemoved(deviceId: Int) {
             triggerKeys.deviceRemoved(deviceId)
-            rumbleAmplitudes.remove(deviceId)
+            xendroid.compose.gamepad.SonyPadLayout.invalidateDevice(deviceId)
+            if ((rumbleEnvelopes.remove(deviceId)?.currentAmplitude ?: 0) > 0) {
+                runCatching { controllerVibrator(deviceId)?.cancel() }
+            }
             controllers.remove(deviceId)?.let { recordEvent("controller", "disconnected ($it)", flush = true) }
             if (deviceId == touchHiddenBy) touchControlsBack("the controller disconnected")
             // Release only what the lost controller held (I04); its player slot frees up.
@@ -469,6 +452,7 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
         }
         override fun onInputDeviceChanged(deviceId: Int) {
             triggerKeys.deviceRemoved(deviceId)
+            xendroid.compose.gamepad.SonyPadLayout.invalidateDevice(deviceId)
         }
     }
     /** Set when the launch failed visibly, so the run is recorded as FAILED. */
@@ -574,6 +558,10 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
     private val liveBefore = mutableMapOf<String, Any?>()
     /** Round 2: the touch controls' look (the layout file's globals, mirrored for the menu's actions). */
     private val controlStyle = mutableStateOf(xendroid.compose.gamepad.ControlStyle.MODERN)
+    private val buttonGlyphStyle = mutableStateOf(xendroid.compose.gamepad.ButtonGlyphStyle.XBOX)
+    private val touchPresetName = mutableStateOf<String?>(null)
+    private val launchFailureCacheBytes = mutableStateOf(0L)
+    private var launchFailureTitleId: String? = null
 
     // Fullscreen stretch:
     // false = preserve aspect ratio / black bars
@@ -776,6 +764,7 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         uiScale = xendroid.compose.ui.theme.UiScaleStore.read(this)
+        buttonGlyphStyle.value = xendroid.compose.gamepad.ButtonGlyphs.read(this)
         // The in-game menu takes the Xbox 360 Experience's look too; read once per game process.
         xendroid.compose.ui.design.XdSkin.x360 = xendroid.compose.ui.x360.X360ExperienceStore.enabled(this)
         // L02: the interface mode chosen in the library; read once per game process.
@@ -1298,7 +1287,7 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
     }
 
     private fun playsMotion(event: MotionEvent): Boolean {
-        val axes = xendroid.compose.gamepad.AnalogTriggers.readPadAxes(event)
+        val axes = xendroid.compose.gamepad.SonyPadLayout.readPadAxes(event)
         return xendroid.compose.gamepad.PadPlay.plays(
             axes.lx, axes.ly, axes.rx, axes.ry, axes.lt, axes.rt, axes.hatX, axes.hatY)
     }
@@ -1427,6 +1416,20 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
             val customDriver = driverFromConfig && withContext(Dispatchers.IO) {
                 runCatching { inGameConfig.driverPath(activeTitleState.value) }.getOrNull()?.isNotBlank() == true
             }
+            val (resolvedTitleId, cacheBytes) = withContext(Dispatchers.IO) {
+                val tid = activeTitleState.value?.let(ProfileBootGuard::normalizeTitleId)
+                    ?: bootGuardTitleId
+                    ?: ProfileBootGuard.normalizeTitleId(intent?.getStringExtra(EXTRA_TITLE_ID))
+                    ?: launchedGame?.let(::resolveBootTitleId)
+                val bytes = if (tid != null) {
+                    runCatching {
+                        xendroid.compose.core.ShaderCaches.files(resolveShaderCacheRoot(), tid).sumOf { it.length() }
+                    }.getOrDefault(0L)
+                } else 0L
+                tid to bytes
+            }
+            launchFailureTitleId = resolvedTitleId
+            launchFailureCacheBytes.value = cacheBytes
             val shownKind = if (kind == xendroid.compose.ui.ingame.LaunchFailure.Kind.CORE && customDriver)
                 xendroid.compose.ui.ingame.LaunchFailure.Kind.DRIVER else kind
             launchFailureState.value = xendroid.compose.ui.ingame.LaunchFailure(shown, shownKind, log)
@@ -1440,9 +1443,29 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
                             androidx.compose.runtime.CompositionLocalProvider(
                                 xendroid.compose.ui.design.LocalSwapConfirm provides swapConfirm,
                             ) {
-                                xendroid.compose.ui.ingame.LaunchFailureScreen(failure, loadingArt.value,
-                                    onBack = ::leave, onRetry = { tryAgain() }, onShareLogs = { shareSessionLogs(null) },
-                                    onRetrySystemDriver = { tryAgain(systemDriver = true) })
+                                val cacheBytesNow = launchFailureCacheBytes.value
+                                val cacheTitleIdNow = launchFailureTitleId
+                                xendroid.compose.ui.ingame.LaunchFailureScreen(
+                                    failure,
+                                    loadingArt.value,
+                                    onBack = ::leave,
+                                    onRetry = { tryAgain() },
+                                    onShareLogs = { shareSessionLogs(null) },
+                                    onRetrySystemDriver = { tryAgain(systemDriver = true) },
+                                    shaderCacheBytes = cacheBytesNow,
+                                    onClearShaderCacheAndRetry = if (cacheBytesNow > 0L && cacheTitleIdNow != null) {
+                                        {
+                                            lifecycleScope.launch {
+                                                withContext(Dispatchers.IO) {
+                                                    runCatching {
+                                                        xendroid.compose.core.ShaderCaches.clear(resolveShaderCacheRoot(), cacheTitleIdNow)
+                                                    }
+                                                }
+                                                tryAgain()
+                                            }
+                                        }
+                                    } else null,
+                                )
                             }
                         }
                     }
@@ -2059,6 +2082,7 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
                             ) {
                                 GamepadOverlay(
                                     style = xendroid.compose.gamepad.ControlStyle.parse(cfg.globals.style),
+                                    glyphStyle = buttonGlyphStyle.value,
                                     controls =
                                         controls,
                                     adaptiveSticks = adaptiveSticks.value,
@@ -3033,7 +3057,8 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
     // Public platform input callback; only the inherited AndroidX implementation
     // class is library-restricted. Keep the restriction exception local to this override.
     @SuppressLint("RestrictedApi")
-    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+    override fun dispatchKeyEvent(rawEvent: KeyEvent): Boolean {
+        val event = xendroid.compose.gamepad.SonyPadLayout.remapKeyEvent(rawEvent)
         if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0 && isControllerEvent(event) &&
             event.keyCode != KeyEvent.KEYCODE_BACK) {
             claimPlayer(event.deviceId)
@@ -3294,7 +3319,7 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
 
     override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
         if (event.source and InputDevice.SOURCE_JOYSTICK == InputDevice.SOURCE_JOYSTICK) {
-            val axes = xendroid.compose.gamepad.AnalogTriggers.readPadAxes(event)
+            val axes = xendroid.compose.gamepad.SonyPadLayout.readPadAxes(event)
             if (xendroid.compose.gamepad.PadPlay.plays(
                     axes.lx, axes.ly, axes.rx, axes.ry, axes.lt, axes.rt, axes.hatX, axes.hatY)) {
                 claimPlayer(event.deviceId)
@@ -3317,7 +3342,7 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
     ): Boolean {
         val isJoystick = event.source and InputDevice.SOURCE_JOYSTICK == InputDevice.SOURCE_JOYSTICK
         val axes = if (isJoystick) {
-            xendroid.compose.gamepad.AnalogTriggers.readPadAxes(event).also {
+            xendroid.compose.gamepad.SonyPadLayout.readPadAxes(event).also {
                 noteAnalogTriggers(event.deviceId, it)
             }
         } else null
@@ -3971,6 +3996,25 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
             InGameAction.TOUCH_CONTROLS to MenuValue(on = showTouchOverlay.value == true && !overlayHiddenByController.value, own = TOUCH_KEY in own),
             InGameAction.CONTROL_STYLE to MenuValue(options = listOf(stringResource(R.string.menu_opt_modern), stringResource(R.string.menu_opt_classic)),
                 selected = xendroid.compose.gamepad.ControlStyle.parse(cfg.globals.style).ordinal),
+            InGameAction.BUTTON_GLYPHS to MenuValue(text = stringResource(
+                if (buttonGlyphStyle.value == xendroid.compose.gamepad.ButtonGlyphStyle.PLAYSTATION)
+                    R.string.menu_glyphs_playstation else R.string.menu_glyphs_xbox)),
+            InGameAction.TOUCH_PRESET to run {
+                val landscapeNow = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+                val currentLayout = cfg.layoutFor(activeTitleState.value, landscapeNow)
+                val matchedPreset = cfg.presets.firstOrNull { preset ->
+                    val orientationLayout = if (landscapeNow) preset.landscape else preset.portrait
+                    orientationLayout != null && orientationLayout == currentLayout
+                }?.name
+                val presetLabel = when {
+                    cfg.presets.isEmpty() -> stringResource(R.string.menu_touch_preset_none)
+                    touchPresetName.value != null && cfg.presets.any { it.name == touchPresetName.value } &&
+                        matchedPreset == touchPresetName.value -> touchPresetName.value!!
+                    matchedPreset != null -> matchedPreset
+                    else -> stringResource(R.string.menu_touch_preset_custom)
+                }
+                MenuValue(text = presetLabel, enabled = cfg.presets.isNotEmpty())
+            },
             InGameAction.ADAPTIVE_STICKS to MenuValue(on = adaptiveSticks.value, enabled = activeTitleState.value != null, own = true),
             InGameAction.TOUCH_CAMERA to MenuValue(on = touchCamera.value, text = stringResource(R.string.menu_t_touch_camera_note)),
             InGameAction.EDIT_TOUCH_LAYOUT to MenuValue(text = stringResource(R.string.menu_t_edit_layout_note)),
@@ -4399,6 +4443,39 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
                 saveControlOptions { it.copy(rumble = rumble) }
                 stopRumble()
                 wakeFastTick()
+            }
+            InGameAction.BUTTON_GLYPHS -> {
+                val next = buttonGlyphStyle.value.next()
+                buttonGlyphStyle.value = next
+                xendroid.compose.gamepad.ButtonGlyphs.write(this, next)
+            }
+            InGameAction.TOUCH_PRESET -> {
+                val title = activeTitleState.value
+                val landscapeNow = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+                lifecycleScope.launch {
+                    runCatching {
+                        gamepad.update { cfg ->
+                            val candidates = cfg.presets.filter {
+                                (if (landscapeNow) it.landscape else it.portrait) != null
+                            }.ifEmpty { cfg.presets }
+                            if (candidates.isEmpty()) return@update cfg
+                            val currentLayout = cfg.layoutFor(title, landscapeNow)
+                            val currentIdx = candidates.indexOfFirst { preset ->
+                                val targetName = touchPresetName.value
+                                if (targetName != null) preset.name == targetName
+                                else (if (landscapeNow) preset.landscape else preset.portrait) == currentLayout
+                            }
+                            val nextIdx = if (currentIdx < 0) {
+                                if (step < 0) candidates.lastIndex else 0
+                            } else {
+                                Math.floorMod(currentIdx + step, candidates.size)
+                            }
+                            val chosen = candidates[nextIdx]
+                            touchPresetName.value = chosen.name
+                            xendroid.compose.gamepad.LayoutPresets.apply(cfg, chosen, title)
+                        }
+                    }.onFailure { Log.w(TAG, "Applying touch layout preset failed", it) }
+                }
             }
             InGameAction.SPLIT_SCREEN -> lifecycleScope.launch {
                 // Saved with the touch controls (as the editor's "Split screen"): off, at a fold, always.

@@ -1338,6 +1338,8 @@ internal fun InGameAction.title(): String = stringResource(
         InGameAction.HUD_COLORS -> R.string.menu_t_hud_colors
         InGameAction.TOUCH_CONTROLS -> R.string.menu_t_touch
         InGameAction.CONTROL_STYLE -> R.string.menu_t_control_style
+        InGameAction.BUTTON_GLYPHS -> R.string.menu_t_button_glyphs
+        InGameAction.TOUCH_PRESET -> R.string.menu_t_touch_preset
         InGameAction.ADAPTIVE_STICKS -> R.string.menu_t_adaptive
         InGameAction.TOUCH_CAMERA -> R.string.menu_t_touch_camera
         InGameAction.EDIT_TOUCH_LAYOUT -> R.string.menu_t_edit_layout

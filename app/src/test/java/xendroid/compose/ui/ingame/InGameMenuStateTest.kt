@@ -45,6 +45,7 @@ class InGameMenuStateTest {
         assertTrue(inGamePageActions.getValue(InGamePage.HUD).containsAll(listOf(InGameAction.PERFORMANCE_HUD, InGameAction.HUD_LAYOUT,
             InGameAction.HUD_METRICS, InGameAction.HUD_OPACITY, InGameAction.HUD_COLORS)))
         assertTrue(inGamePageActions.getValue(InGamePage.CONTROLS).containsAll(listOf(InGameAction.CONTROL_STYLE,
+            InGameAction.BUTTON_GLYPHS, InGameAction.TOUCH_PRESET,
             InGameAction.EDIT_TOUCH_LAYOUT, InGameAction.KEY_MAPPING, InGameAction.PHONE_CONTROLLERS, InGameAction.GYRO_CAMERA)))
         assertTrue(inGamePageActions.getValue(InGamePage.SESSION).containsAll(listOf(InGameAction.SAVE_STATES,
             InGameAction.PAUSE_ON_OPEN, InGameAction.AUTO_SAVE, InGameAction.UNDO_SESSION,
@@ -137,7 +138,10 @@ class InGameMenuStateTest {
         val adjustable = setOf(RowKind.CHOICE, RowKind.MULTI, RowKind.CYCLE, RowKind.TOGGLE, RowKind.SLIDER)
         // The options a player tunes the most are changed in place by ←→, not by a list of rows.
         listOf(InGameAction.DISPLAY_MODE, InGameAction.FPS_LIMIT, InGameAction.SCALING_EFFECT, InGameAction.VOLUME,
-            InGameAction.HUD_LAYOUT, InGameAction.CONTROL_STYLE, InGameAction.PAUSE_ON_OPEN).forEach { assertTrue("$it", it.kind in adjustable) }
+            InGameAction.HUD_LAYOUT, InGameAction.CONTROL_STYLE, InGameAction.BUTTON_GLYPHS, InGameAction.TOUCH_PRESET,
+            InGameAction.PAUSE_ON_OPEN).forEach { assertTrue("$it", it.kind in adjustable) }
+        assertEquals(RowKind.CYCLE, InGameAction.BUTTON_GLYPHS.kind)
+        assertEquals(RowKind.CYCLE, InGameAction.TOUCH_PRESET.kind)
         assertEquals(RowKind.BUTTON, InGameAction.QUIT.kind)
         assertEquals(RowKind.INFO, InGameAction.DRIVER_INFO.kind)
     }
