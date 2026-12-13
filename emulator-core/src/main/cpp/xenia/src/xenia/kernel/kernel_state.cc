@@ -1899,6 +1899,13 @@ void KernelState::PrepareForRestore() {
     dpcs.event.reset();
   }
 
+  if (xam_state_) {
+    xam_state_->is_xam_dialog_present_.store(false);
+    if (xam_state_->content_manager()) {
+      xam_state_->content_manager()->CloseSavedGamePackagesForRestore();
+    }
+  }
+
   object_table_.Reset();
 }
 

@@ -1001,6 +1001,7 @@ class VulkanPipelineCache : public GuestSpirvShaderCache::Host {
   std::atomic<bool> vk_pipeline_cache_active_{false};
   std::atomic<bool> vk_pipeline_cache_dirty_{false};
   std::atomic<bool> vk_pipeline_cache_saved_since_init_{false};
+  std::atomic<bool> vk_pipeline_cache_capped_{false};
   uint64_t vk_pipeline_cache_last_save_ms_ = 0;
 };
 

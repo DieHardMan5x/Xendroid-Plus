@@ -452,4 +452,15 @@ if (Test-Path $RelaySrc) {
   $Passed++
 }
 
+# XSAV restore guards: CloseOpenedFilesFromContent, CloseSavedGamePackagesForRestore, PrepareForRestore, xboxkrnl_io_info.cc.
+$XsavGuardSrc = Join-Path $TestDir "xsav_content_xfile_guard_test.cc"
+if (Test-Path $XsavGuardSrc) {
+  $XsavGuardExe = Join-Path $BuildDir "xsav_content_xfile_guard_test.exe"
+  & $Compiler @CommonFlags "-Werror" $XsavGuardSrc -o $XsavGuardExe
+  if ($LASTEXITCODE -ne 0) { throw "Compile failed for xsav_content_xfile_guard_test" }
+  & $XsavGuardExe $Cpp
+  if ($LASTEXITCODE -ne 0) { throw "Test failed: xsav_content_xfile_guard_test" }
+  $Passed++
+}
+
 Write-Output "test-native-logic.ps1: PASS ($Passed suite(s) passed on Windows host via $Compiler)"
