@@ -195,6 +195,7 @@ fun ManagedGameFoldersScreen(viewModel: GameLibraryViewModel, onBack: () -> Unit
     val storageRoots = rememberStorageRoots()
     var adding by rememberSaveable { mutableStateOf(false) }
     var changing by rememberSaveable { mutableStateOf<String?>(null) }
+    val runWithStorageAccess = rememberStorageAccessRunner()
 
     LaunchedEffect(Unit) { viewModel.loadFolders() }
 
@@ -230,8 +231,7 @@ fun ManagedGameFoldersScreen(viewModel: GameLibraryViewModel, onBack: () -> Unit
     }
 
     val createStandard: (() -> Unit)? = if (!AllFilesAccess.isSupported) null else ({
-        if (!AllFilesAccess.isGranted()) AllFilesAccess.requestAccess(context)
-        else {
+        runWithStorageAccess {
             val gamesName = context.getString(R.string.xd_fd_std_games)
             val made = StandardFolders.create(Environment.getExternalStorageDirectory(), gamesName)
             if (made == null) toast.show(context.getString(R.string.xd_fd_std_failed))
@@ -250,12 +250,10 @@ fun ManagedGameFoldersScreen(viewModel: GameLibraryViewModel, onBack: () -> Unit
         games = (state as? LibraryUiState.Loaded)?.games.orEmpty(),
         scanning = scanProgress != null || isRefreshing,
         onAdd = {
-            if (AllFilesAccess.isGranted()) adding = true
-            else AllFilesAccess.requestAccess(context)
+            runWithStorageAccess { adding = true }
         },
         onChange = { folder ->
-            if (AllFilesAccess.isGranted()) changing = folder
-            else AllFilesAccess.requestAccess(context)
+            runWithStorageAccess { changing = folder }
         },
         onCreateStandard = createStandard,
         standardGames = remember {

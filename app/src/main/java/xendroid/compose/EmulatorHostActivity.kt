@@ -24,6 +24,7 @@ import androidx.core.content.FileProvider
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import xendroid.compose.core.AllFilesAccess
 import xendroid.compose.core.EmuProcessLink
 import xendroid.compose.core.EmulatorRuntime
 import xendroid.compose.core.FrontendLaunch
@@ -876,10 +877,7 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
                     }
                 )
 
-            if (
-                Build.VERSION.SDK_INT < Build.VERSION_CODES.R ||
-                !Environment.isExternalStorageManager()
-            ) {
+            if (!AllFilesAccess.isGranted(this@EmulatorHostActivity)) {
                 Toast.makeText(
                     this@EmulatorHostActivity,
                     getString(R.string.host_no_files_access),

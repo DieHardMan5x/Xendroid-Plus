@@ -339,7 +339,10 @@ object SettingsSchema {
         )),
 
         SettingsCategory("General", listOf(
-            i("General", "time_scalar", "Time scalar", 1, 1, 8),
+            l("General", "time_scalar", "Time scalar", "1.0",
+                "0.25" to "0.25x", "0.5" to "0.5x", "0.75" to "0.75x", "1.0" to "1.0x (normal)",
+                "1.25" to "1.25x", "1.5" to "1.5x", "1.75" to "1.75x", "2.0" to "2.0x",
+                "2.5" to "2.5x", "3.0" to "3.0x", "4.0" to "4.0x", "6.0" to "6.0x", "8.0" to "8.0x"),
             b("General", "allow_plugins", "Allow plugins", false),
             b("General", "apply_patches", "Apply patches", true),
             t("General", "launch_module", "Executable to launch", "", "default.xex"),

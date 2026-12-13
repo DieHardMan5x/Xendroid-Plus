@@ -144,12 +144,12 @@ fun GameLibraryScreen(
     }
     // Lote 6: a missing game's file chosen in the browser: its folder joins the game folders.
     var findingFile by remember { mutableStateOf<xendroid.compose.data.MissingTitle?>(null) }
-    var allFilesGranted by remember { mutableStateOf(AllFilesAccess.isGranted()) }
-    // Not-yet-granted sends the user to Settings; the grant returns no result, so it is
-    // observed on the next ON_START.
+    var allFilesGranted by remember { mutableStateOf(AllFilesAccess.isGranted(context)) }
+    val runWithStorageAccess = rememberStorageAccessRunner { allFilesGranted = it }
+    // Not-yet-granted sends the user to Settings (or prompts runtime storage permissions on API 29);
+    // Settings grants return no result, so they are observed on the next ON_START.
     val startRealPathMode: () -> Unit = {
-        if (AllFilesAccess.isGranted()) showBrowser = true
-        else AllFilesAccess.requestAccess(context)
+        runWithStorageAccess { showBrowser = true }
     }
 
     // Re-scan on return to foreground to pick up games added while backgrounded. The
@@ -159,7 +159,7 @@ fun GameLibraryScreen(
         var firstStart = true
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_START) {
-                allFilesGranted = AllFilesAccess.isGranted()
+                allFilesGranted = AllFilesAccess.isGranted(context)
                 pinned = PinnedSettings.read(context)
                 if (firstStart) firstStart = false else viewModel.refresh()
             }
@@ -173,8 +173,7 @@ fun GameLibraryScreen(
     // Round 2: XenDroid/<Games>, /TU and /DLC made and added in one go (the folders screen and
     // the first-run assistant offer it).
     val createStandard: (() -> Unit)? = if (!AllFilesAccess.isSupported) null else ({
-        if (!AllFilesAccess.isGranted()) AllFilesAccess.requestAccess(context)
-        else {
+        runWithStorageAccess {
             val gamesName = context.getString(R.string.xd_fd_std_games)
             val made = xendroid.compose.data.StandardFolders.create(android.os.Environment.getExternalStorageDirectory(), gamesName)
             if (made == null) toast.show(context.getString(R.string.xd_fd_std_failed))
@@ -272,8 +271,7 @@ fun GameLibraryScreen(
             onChooseFolder = startRealPathMode,
             onCreateStandard = createStandard,
             onChangeFolder = { folder ->
-                if (AllFilesAccess.isGranted()) changingFolder = folder
-                else AllFilesAccess.requestAccess(context)
+                runWithStorageAccess { changingFolder = folder }
             },
             onRemoveFolder = { folder ->
                 val before = folders

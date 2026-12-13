@@ -45,6 +45,7 @@
         android:name="xendroid.compose.Application"
         android:localeConfig="@xml/locales_config"
         android:allowBackup="true"
+        android:requestLegacyExternalStorage="true"
         android:appCategory="game"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"

@@ -38,8 +38,8 @@ class SettingsSchemaTest {
 
     @Test fun counts_by_type_match_verified_inventory() {
         assertEquals(143, all.count { it is Setting.Bool })        // 120 + 18 Plus Ultra + 3 Wave 2 + 1 Wave 4 + 1 Wave 7 Onda 3D bool cvars
-        assertEquals(20, all.count { it is Setting.IntRange })     // 14 + 6 new
-        assertEquals(35, all.count { it is Setting.ListChoice })   // 31 + HID|jit_frame_start + 2 Wave 1 list cvars + zerofg_multiplier
+        assertEquals(19, all.count { it is Setting.IntRange })     // 14 + 6 new - General|time_scalar (now ListChoice)
+        assertEquals(36, all.count { it is Setting.ListChoice })   // 31 + HID|jit_frame_start + 2 Wave 1 list cvars + zerofg_multiplier + General|time_scalar
         assertEquals(2, all.count { it is Setting.Action })
         assertEquals(7, all.count { it is Setting.Text })          // launch_module, cl, systemlink_peers, systemlink_relay, systemlink_room, content_loose_dirs, content_root_secondary
     }
@@ -154,9 +154,6 @@ class SettingsSchemaTest {
         ir("GPU|texture_cache_memory_limit_hard").let {
             assertEquals(512, it.min); assertEquals(4096, it.max); assertEquals(768, it.default)
         }
-        ir("General|time_scalar").let {
-            assertEquals(1, it.min); assertEquals(8, it.max)
-        }
         ir("Console|xmp_default_volume").let {
             assertEquals(0, it.min); assertEquals(100, it.max)
         }
@@ -165,11 +162,21 @@ class SettingsSchemaTest {
         }
     }
 
+    @Test fun time_scalar_offers_fractional_and_integer_multipliers() {
+        val s = SettingsSchema.byKey["General|time_scalar"] as Setting.ListChoice
+        assertEquals("1.0", s.default)
+        val values = s.options.map { it.value }.toSet()
+        listOf("0.5", "1.0", "1.5", "2.0", "8.0").forEach { expected ->
+            assertTrue("missing option $expected in General|time_scalar", expected in values)
+        }
+    }
+
     /** Lists of TOML doubles: the native side stores a value with exactly one '.' as a
      *  double, so every option must have one, or the cvar would be written as an int. */
     @Test fun double_lists_keep_one_dot_in_every_option() {
         listOf("HID|left_stick_deadzone_percentage", "HID|right_stick_deadzone_percentage",
-            "Display|postprocess_ffx_cas_additional_sharpness", "Display|postprocess_ffx_fsr_sharpness_reduction")
+            "Display|postprocess_ffx_cas_additional_sharpness", "Display|postprocess_ffx_fsr_sharpness_reduction",
+            "General|time_scalar")
             .map { SettingsSchema.byKey[it] as Setting.ListChoice }
             .forEach { s -> s.options.forEach { assertEquals("${s.key} ${it.value}", 1, it.value.count { c -> c == '.' }) } }
     }
