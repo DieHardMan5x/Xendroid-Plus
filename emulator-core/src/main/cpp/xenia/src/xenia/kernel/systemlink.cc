@@ -24,6 +24,9 @@
 #include "xenia/base/cvar.h"
 #include "xenia/base/logging.h"
 #include "xenia/base/platform.h"
+#include "xenia/kernel/net/nat_traversal.h"
+#include "xenia/kernel/net/p2p_codec.h"
+#include "xenia/kernel/net/p2p_manager.h"
 #include "xenia/kernel/systemlink_relay_codec.h"
 
 #ifdef XE_PLATFORM_WIN32
@@ -77,6 +80,31 @@ DEFINE_transient_string(systemlink_mac, "",
               "each device (the app keeps one); empty: one made from its IPv4 "
               "address.",
               "Network");
+DEFINE_string(systemlink_mode, "auto",
+              "System link transport mode: auto, lan, relay, or p2p.",
+              "Network");
+DEFINE_bool(systemlink_upnp, true,
+            "Attempt UPnP IGD port mapping when P2P System Link is active.",
+            "Network");
+DEFINE_int32(systemlink_port_offset, 0,
+             "Host UDP/TCP port offset (0..2000) for running multiple "
+             "consoles behind one NAT or host. 0 in pure LAN unless set.",
+             "Network");
+DEFINE_string(systemlink_signaling_url, "",
+              "Optional HTTP signaling server URL for P2P System Link invite "
+              "exchange. Empty: manual invite exchange.",
+              "Network");
+DEFINE_string(systemlink_stun_server, "stun.l.google.com:19302",
+              "STUN server host[:port] for P2P ICE gathering and NAT probe.",
+              "Network");
+DEFINE_transient_string(systemlink_local_addrs, "",
+                        "Comma-separated local IPv4/IPv6 addresses injected as "
+                        "ICE host candidates (set by the app at launch).",
+                        "Network");
+DEFINE_transient_string(systemlink_p2p_invite, "",
+                        "Transient P2P invite token (XDP2O:... or XDP2A:...) "
+                        "applied automatically when System Link initializes.",
+                        "Network");
 
 namespace xe {
 namespace kernel {
@@ -86,9 +114,6 @@ namespace {
 
 constexpr uint32_t kAllOnes = 0xFFFFFFFFu;
 constexpr uint32_t kLoopbackNet = 0x7F000000u;
-// Ports below this need privileges; a bind there takes port + kPortShift.
-constexpr uint16_t kPrivilegedPorts = 1024;
-constexpr uint16_t kPortShift = 10000;
 // Consoles heard from outside the local network: how many, and how long one
 // stays without a word.
 constexpr size_t kRemotesMax = 16;
@@ -153,6 +178,56 @@ std::string Trim(const std::string& s) {
     return {};
   }
   return s.substr(begin, s.find_last_not_of(" \t") - begin + 1);
+}
+
+std::string LowerTrim(const std::string& s) {
+  std::string out = Trim(s);
+  for (char& c : out) {
+    if (c >= 'A' && c <= 'Z') {
+      c = static_cast<char>(c - 'A' + 'a');
+    }
+  }
+  return out;
+}
+
+bool InitP2p(State& s) {
+  const std::string invite = Trim(cvars::systemlink_p2p_invite);
+  const std::string mode = LowerTrim(cvars::systemlink_mode);
+  if (!cvars::systemlink || mode == "lan" || mode == "relay") {
+    return false;
+  }
+  const uint16_t offset = p2p::ClampPortOffset(cvars::systemlink_port_offset);
+  auto& p2p_mgr = net::P2pManager::Instance();
+  p2p_mgr.SetPortOffset(offset);
+  if (!invite.empty()) {
+    if (invite.rfind(p2p::kOfferPrefix, 0) == 0) {
+      const std::string answer = p2p_mgr.AcceptHostOffer(
+          invite, cvars::systemlink_stun_server, cvars::systemlink_local_addrs,
+          offset);
+      if (!answer.empty()) {
+        s.local = p2p_mgr.LocalVirtualIp();
+        s.mask = p2p::kSubnetMask;
+        s.broadcast = p2p::kSubnetBroadcast;
+        return true;
+      }
+    } else if (invite.rfind(p2p::kAnswerPrefix, 0) == 0) {
+      if (p2p_mgr.ApplyPeerAnswer(invite)) {
+        s.local = p2p_mgr.LocalVirtualIp();
+        s.mask = p2p::kSubnetMask;
+        s.broadcast = p2p::kSubnetBroadcast;
+        return true;
+      }
+    }
+  } else if (mode == "p2p") {
+    if (p2p_mgr.StartHost(cvars::systemlink_stun_server,
+                          cvars::systemlink_local_addrs, offset)) {
+      s.local = p2p_mgr.LocalVirtualIp();
+      s.mask = p2p::kSubnetMask;
+      s.broadcast = p2p::kSubnetBroadcast;
+      return true;
+    }
+  }
+  return false;
 }
 
 uint32_t PrefixMask(unsigned bits) {
@@ -425,7 +500,17 @@ State& Get() {
       s.mac[5] = static_cast<uint8_t>(s.local);
     }
 
-    InitRelay(s);
+    net::NatTraversalService::Instance().SetPortOffset(
+        cvars::systemlink_port_offset);
+    net::P2pManager::Instance().SetPortOffset(
+        p2p::ClampPortOffset(cvars::systemlink_port_offset));
+
+    const std::string mode = LowerTrim(cvars::systemlink_mode);
+    if (mode != "lan") {
+      if (!InitP2p(s) && mode != "p2p") {
+        InitRelay(s);
+      }
+    }
     state_initialized.store(true);
 
     if (cvars::systemlink) {
@@ -449,18 +534,28 @@ bool InLocalNetwork(const State& s, uint32_t address) {
 
 bool Enabled() { return cvars::systemlink; }
 
-uint32_t LocalAddress() { return Get().local; }
+uint32_t LocalAddress() {
+  if (P2pActive()) {
+    return net::P2pManager::Instance().LocalVirtualIp();
+  }
+  return Get().local;
+}
 
-uint32_t BroadcastAddress() { return Get().broadcast; }
+uint32_t BroadcastAddress() {
+  if (P2pActive()) {
+    return p2p::kSubnetBroadcast;
+  }
+  return Get().broadcast;
+}
 
 bool IsBroadcast(uint32_t address) {
-  return address == kAllOnes || address == Get().broadcast;
+  return address == kAllOnes || address == BroadcastAddress();
 }
 
 bool IsLocalAddress(uint32_t address) {
   // The address broadcasts leave from. Asked of every datagram from a
   // console's port, so no interface listing here.
-  return address == Get().local;
+  return address == LocalAddress();
 }
 
 void MacAddress(uint8_t mac[6]) { std::memcpy(mac, Get().mac, 6); }
@@ -518,7 +613,10 @@ bool IsConsole(uint32_t address) {
     return false;
   }
   State& s = Get();
-  if (IsBroadcast(address) || address == s.local ||
+  if (P2pActive() && p2p::IsP2pSubnet(address)) {
+    return true;
+  }
+  if (IsBroadcast(address) || address == LocalAddress() ||
       InLocalNetwork(s, address) ||
       std::find(s.peers.begin(), s.peers.end(), address) != s.peers.end()) {
     return true;
@@ -532,24 +630,25 @@ bool IsConsole(uint32_t address) {
   return false;
 }
 
+uint16_t EffectivePortOffset() {
+  return p2p::ClampPortOffset(cvars::systemlink_port_offset);
+}
+
 uint16_t HostPort(uint16_t guest_port) {
-  return guest_port != 0 && guest_port < kPrivilegedPorts
-             ? static_cast<uint16_t>(guest_port + kPortShift)
-             : guest_port;
+  return p2p::ApplyPortOffset(guest_port, EffectivePortOffset());
 }
 
 uint16_t GuestPort(uint16_t host_port) {
-  return host_port > kPortShift && host_port < kPortShift + kPrivilegedPorts
-             ? static_cast<uint16_t>(host_port - kPortShift)
-             : host_port;
+  return p2p::ReversePortOffset(host_port, EffectivePortOffset());
 }
 
 std::string Describe(uint32_t address) {
   State& s = Get();
   const char* what =
-      address == s.local                      ? "this console"
+      address == LocalAddress()               ? "this console"
       : IsBroadcast(address)                  ? "broadcast"
       : (address & 0xFF000000u) == kLoopbackNet ? "loopback"
+      : (P2pActive() && p2p::IsP2pSubnet(address)) ? "p2p peer"
       : InLocalNetwork(s, address)            ? "local network"
       : std::find(s.peers.begin(), s.peers.end(), address) != s.peers.end()
           ? "named peer"
@@ -633,19 +732,22 @@ void AnswerProbes() {
   const int one = 1;
   setsockopt(s, SOL_SOCKET, SO_REUSEADDR,
              reinterpret_cast<const char*>(&one), sizeof(one));
+  const uint16_t qos_host_port = HostPort(kQosPort);
   sockaddr_in local = {};
   local.sin_family = AF_INET;
-  local.sin_port = htons(kQosPort);
+  local.sin_port = htons(qos_host_port);
   local.sin_addr.s_addr = htonl(INADDR_ANY);
   if (bind(s, reinterpret_cast<sockaddr*>(&local), sizeof(local)) != 0) {
-    XELOGE("System link: port {} for QoS answers is taken", kQosPort);
+    XELOGE("System link: port {} for QoS answers is taken", qos_host_port);
     close_socket(s);
     return;
   }
-  XELOGI("System link: answering QoS probes on port {}", kQosPort);
+  XELOGI("System link: answering QoS probes on port {} (guest {})",
+         qos_host_port, kQosPort);
   if (RelayActive()) {
-    RelayRegisterSocket(static_cast<uint64_t>(s), kQosPort);
+    RelayRegisterSocket(static_cast<uint64_t>(s), qos_host_port);
   }
+  P2pRegisterSocket(qos_host_port);
   std::vector<uint8_t> in(relay::kDataHeaderSize + kQosHeader + 2 +
                           kQosDataMax);
   std::vector<uint8_t> out;
@@ -662,9 +764,22 @@ void AnswerProbes() {
     const uint8_t* payload = in.data();
     size_t payload_len = static_cast<size_t>(len);
     bool from_relay = false;
+    bool from_p2p = false;
     uint32_t prober = ntohl(from.sin_addr.s_addr);
     uint16_t prober_port = ntohs(from.sin_port);
-    if (RelayActive() && relay::HasMagic(in.data(), payload_len)) {
+    uint32_t p2p_src_ip = 0;
+    uint16_t p2p_src_guest_port = 0;
+    const uint8_t* p2p_payload = nullptr;
+    size_t p2p_payload_len = 0;
+    if (UnwrapP2pLoopbackPacket(prober, prober_port, in.data(), payload_len,
+                                &p2p_src_ip, &p2p_src_guest_port, &p2p_payload,
+                                &p2p_payload_len)) {
+      from_p2p = true;
+      prober = p2p_src_ip;
+      prober_port = p2p_src_guest_port;
+      payload = p2p_payload;
+      payload_len = p2p_payload_len;
+    } else if (RelayActive() && relay::HasMagic(in.data(), payload_len)) {
       if (in[4] == relay::kMsgJoinAck) {
         continue;
       }
@@ -714,7 +829,11 @@ void AnswerProbes() {
       out.push_back(static_cast<uint8_t>(data.size()));
       out.insert(out.end(), data.begin(), data.end());
     }
-    if (from_relay) {
+    if (from_p2p) {
+      net::P2pManager::Instance().SendPacket(prober, kQosPort, prober_port,
+                                             out.data(), out.size(), false,
+                                             true);
+    } else if (from_relay) {
       const std::vector<uint8_t> wrapped = relay::EncodeData(
           RelayRoom(), prober, kQosPort, prober_port, out.data(), out.size());
       SendRelayPacket(s, RelayServerAddress(), RelayServerPort(), wrapped);
@@ -766,6 +885,8 @@ void Shutdown() {
     std::lock_guard<std::mutex> lock(qos_mutex);
     listeners.clear();
   }
+  net::P2pManager::Instance().Shutdown();
+  net::NatTraversalService::Instance().Shutdown();
   if (state_initialized.load()) {
     State& s = Get();
     s.relay_stop.store(true);
@@ -823,6 +944,116 @@ bool RelayShouldWrap(uint32_t dst_ipv4) {
          (IsBroadcast(dst_ipv4) || relay::IsRelaySubnet(dst_ipv4));
 }
 
+bool P2pActive() {
+  return Enabled() && net::P2pManager::Instance().IsActive();
+}
+
+bool P2pShouldWrap(uint32_t dst_ipv4) {
+  return P2pActive() &&
+         (IsBroadcast(dst_ipv4) || p2p::IsP2pSubnet(dst_ipv4));
+}
+
+bool P2pSendTo(uint32_t dst_ipv4, uint16_t src_guest_port,
+               uint16_t dst_guest_port, const uint8_t* data, size_t size) {
+  if (!P2pActive()) {
+    return false;
+  }
+  const bool bcast = IsBroadcast(dst_ipv4);
+  return net::P2pManager::Instance().SendPacket(
+      dst_ipv4, src_guest_port, dst_guest_port, data, size, bcast, false);
+}
+
+void P2pRegisterSocket(uint16_t host_port) {
+  if (!Enabled() || host_port == 0) {
+    return;
+  }
+  net::P2pManager::Instance().RegisterSocket(host_port);
+}
+
+void P2pUnregisterSocket(uint16_t host_port) {
+  if (host_port == 0) {
+    return;
+  }
+  net::P2pManager::Instance().UnregisterSocket(host_port);
+}
+
+uint16_t P2pInjectorPort() { return net::P2pManager::Instance().InjectorPort(); }
+
+bool UnwrapP2pLoopbackPacket(uint32_t src_ipv4, uint16_t src_host_port,
+                             const uint8_t* data, size_t len,
+                             uint32_t* out_src_ipv4,
+                             uint16_t* out_src_guest_port,
+                             const uint8_t** out_payload,
+                             size_t* out_payload_len) {
+  const uint16_t inj_port = P2pInjectorPort();
+  if (inj_port == 0 || src_ipv4 != 0x7F000001u ||
+      src_host_port != inj_port) {
+    return false;
+  }
+  p2p::LoopbackPacket pkt;
+  if (!p2p::DecodeLoopbackPacket(data, len, &pkt)) {
+    return false;
+  }
+  if (out_src_ipv4) {
+    *out_src_ipv4 = pkt.src_ipv4;
+  }
+  if (out_src_guest_port) {
+    *out_src_guest_port = pkt.src_port;
+  }
+  if (out_payload) {
+    *out_payload = pkt.payload;
+  }
+  if (out_payload_len) {
+    *out_payload_len = pkt.payload_len;
+  }
+  return true;
+}
+
+uint32_t RewriteBindAddress(uint32_t bind_ipv4) {
+  if (bind_ipv4 == 0) {
+    return 0;
+  }
+  if (P2pActive() &&
+      (p2p::IsP2pSubnet(bind_ipv4) || bind_ipv4 == LocalAddress())) {
+    return 0;
+  }
+  if (RelayActive() &&
+      (relay::IsRelaySubnet(bind_ipv4) || bind_ipv4 == LocalAddress())) {
+    return 0;
+  }
+  return bind_ipv4;
+}
+
+std::string P2pCreateHostInvite(int gather_timeout_ms) {
+  if (!Enabled()) {
+    return {};
+  }
+  return net::P2pManager::Instance().CreateHostOffer(
+      cvars::systemlink_stun_server, cvars::systemlink_local_addrs,
+      EffectivePortOffset(), gather_timeout_ms);
+}
+
+bool P2pApplyAnswerInvite(const std::string& answer_invite) {
+  if (!Enabled()) {
+    return false;
+  }
+  return net::P2pManager::Instance().ApplyPeerAnswer(answer_invite);
+}
+
+std::string P2pAcceptOfferInvite(const std::string& offer_invite,
+                                 int gather_timeout_ms) {
+  if (!Enabled()) {
+    return {};
+  }
+  return net::P2pManager::Instance().AcceptHostOffer(
+      offer_invite, cvars::systemlink_stun_server,
+      cvars::systemlink_local_addrs, EffectivePortOffset(), gather_timeout_ms);
+}
+
+std::string P2pStatusJson() {
+  return net::P2pManager::Instance().GetStatusJson();
+}
+
 QosResult QosProbe(uint32_t address, const uint8_t kid[8], unsigned probes) {
   QosResult result;
   probes = std::clamp(probes, 1u, kQosProbesMax);
@@ -830,11 +1061,25 @@ QosResult QosProbe(uint32_t address, const uint8_t kid[8], unsigned probes) {
   if (s == INVALID_SOCKET) {
     return result;
   }
-  const bool via_relay = RelayShouldWrap(address);
+  const bool via_p2p = P2pShouldWrap(address);
+  const bool via_relay = !via_p2p && RelayShouldWrap(address);
   uint16_t local_port = 0;
+  uint16_t local_guest_port = 0;
   sockaddr_in to = {};
   to.sin_family = AF_INET;
-  if (via_relay) {
+  if (via_p2p) {
+    sockaddr_in local = {};
+    local.sin_family = AF_INET;
+    local.sin_addr.s_addr = htonl(INADDR_ANY);
+    local.sin_port = 0;
+    bind(s, reinterpret_cast<const sockaddr*>(&local), sizeof(local));
+    socklen_t local_len = sizeof(local);
+    if (getsockname(s, reinterpret_cast<sockaddr*>(&local), &local_len) == 0) {
+      local_port = ntohs(local.sin_port);
+      local_guest_port = GuestPort(local_port);
+    }
+    P2pRegisterSocket(local_port);
+  } else if (via_relay) {
     sockaddr_in local = {};
     local.sin_family = AF_INET;
     local.sin_addr.s_addr = htonl(INADDR_ANY);
@@ -868,7 +1113,11 @@ QosResult QosProbe(uint32_t address, const uint8_t kid[8], unsigned probes) {
   for (unsigned i = 0; i < probes; i++) {
     probe[5] = static_cast<uint8_t>(i);
     sent[i] = Clock::now();
-    if (via_relay) {
+    if (via_p2p) {
+      net::P2pManager::Instance().SendPacket(address, local_guest_port, kQosPort,
+                                             probe.data(), probe.size(), false,
+                                             true);
+    } else if (via_relay) {
       const std::vector<uint8_t> wrapped = relay::EncodeData(
           RelayRoom(), address, local_port, kQosPort, probe.data(),
           probe.size());
@@ -907,7 +1156,20 @@ QosResult QosProbe(uint32_t address, const uint8_t kid[8], unsigned probes) {
       }
       const uint8_t* payload = in.data();
       size_t payload_len = static_cast<size_t>(len);
-      if (via_relay && relay::HasMagic(in.data(), payload_len)) {
+      if (via_p2p) {
+        uint32_t p2p_src_ip = 0;
+        uint16_t p2p_src_port = 0;
+        const uint8_t* p2p_payload = nullptr;
+        size_t p2p_payload_len = 0;
+        if (!UnwrapP2pLoopbackPacket(ntohl(from.sin_addr.s_addr),
+                                     ntohs(from.sin_port), in.data(),
+                                     payload_len, &p2p_src_ip, &p2p_src_port,
+                                     &p2p_payload, &p2p_payload_len)) {
+          continue;
+        }
+        payload = p2p_payload;
+        payload_len = p2p_payload_len;
+      } else if (via_relay && relay::HasMagic(in.data(), payload_len)) {
         if (in[4] == relay::kMsgJoinAck) {
           continue;
         }
@@ -942,6 +1204,9 @@ QosResult QosProbe(uint32_t address, const uint8_t kid[8], unsigned probes) {
         break;
       }
     }
+  }
+  if (via_p2p) {
+    P2pUnregisterSocket(local_port);
   }
   close_socket(s);
 

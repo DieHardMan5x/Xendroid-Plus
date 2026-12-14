@@ -67,6 +67,8 @@ bool IsConsole(uint32_t address);
 // A port the title asked for, as the host has it, and back.
 uint16_t HostPort(uint16_t guest_port);
 uint16_t GuestPort(uint16_t host_port);
+// Configured port offset (clamped 0..2000; 0 in pure LAN unless set).
+uint16_t EffectivePortOffset();
 
 // An address for the log, without the address itself (shared logs hide
 // addresses): what it is to this console, and its last byte.
@@ -100,6 +102,28 @@ std::string RelayRoom();
 void RelayRegisterSocket(uint64_t native_fd, uint16_t bind_port);
 void RelayUnregisterSocket(uint64_t native_fd);
 bool RelayShouldWrap(uint32_t dst_ipv4);
+
+// Direct P2P ICE (libjuice / XDP2 / XDL2) transport state and socket hooks.
+bool P2pActive();
+bool P2pShouldWrap(uint32_t dst_ipv4);
+bool P2pSendTo(uint32_t dst_ipv4, uint16_t src_guest_port,
+               uint16_t dst_guest_port, const uint8_t* data, size_t size);
+void P2pRegisterSocket(uint16_t host_port);
+void P2pUnregisterSocket(uint16_t host_port);
+uint16_t P2pInjectorPort();
+bool UnwrapP2pLoopbackPacket(uint32_t src_ipv4, uint16_t src_host_port,
+                             const uint8_t* data, size_t len,
+                             uint32_t* out_src_ipv4,
+                             uint16_t* out_src_guest_port,
+                             const uint8_t** out_payload,
+                             size_t* out_payload_len);
+uint32_t RewriteBindAddress(uint32_t bind_ipv4);
+
+std::string P2pCreateHostInvite(int gather_timeout_ms = 3000);
+bool P2pApplyAnswerInvite(const std::string& answer_invite);
+std::string P2pAcceptOfferInvite(const std::string& offer_invite,
+                                 int gather_timeout_ms = 3000);
+std::string P2pStatusJson();
 
 struct QosResult {
   bool contacted = false;
