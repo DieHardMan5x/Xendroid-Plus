@@ -773,13 +773,19 @@ bool ProfileManager::UpdateAccount(const uint64_t xuid,
   accounts_.insert_or_assign(xuid, updated);
 
   if (profile) {
+    const bool effective_live = UserProfile::EffectiveLiveSignin();
     const bool live_changed =
         profile->IsLiveEnabled() !=
-        ResolveAccountLiveEnabled(updated, cvars::live_signin);
+            ResolveAccountLiveEnabled(updated, effective_live) ||
+        profile->GetOnlineXUID() !=
+            ResolveAccountOnlineXuid(xuid, updated, effective_live);
     profile->account_info_ = updated;
     // Turning Live on or off moves the user between signed in locally and
     // signed in to Live.
     if (live_changed) {
+      if (user_tracker_) {
+        user_tracker_->RefreshGamerPuid();
+      }
       kernel_state_->BroadcastNotification(kXNotificationSystemSignInChanged,
                                            GetUsedUserSlots().to_ulong());
     }

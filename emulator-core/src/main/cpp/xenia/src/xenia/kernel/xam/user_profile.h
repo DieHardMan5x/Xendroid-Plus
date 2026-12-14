@@ -25,9 +25,6 @@
 #include "xenia/kernel/xam/xam.h"
 #include "xenia/kernel/xnet.h"
 #include "xenia/kernel/xsession.h"
-
-DECLARE_bool(live_signin);
-DECLARE_int32(network_mode);
 #include "xenia/kernel/xam/xdbf/gpd_info_profile.h"
 #include "xenia/kernel/xam/xdbf/gpd_info_title.h"
 #include "xenia/kernel/xam/xdbf/xdbf_io.h"
@@ -115,11 +112,13 @@ class UserProfile {
 
   void LoadFriends();
 
+  static bool EffectiveLiveSignin();
+
   bool IsSignedInToLive() const;
 
   uint64_t xuid() const { return xuid_; }
   uint64_t GetOnlineXUID() const {
-    return ResolveAccountOnlineXuid(xuid_, account_info_, cvars::live_signin);
+    return ResolveAccountOnlineXuid(xuid_, account_info_, EffectiveLiveSignin());
   }
   // Titles know a user signed in to Live by the online XUID.
   uint64_t GetLogonXUID() const {
@@ -130,19 +129,20 @@ class UserProfile {
   X_USER_SIGNIN_STATE signin_state() const;
 
   uint32_t GetReservedFlags() const {
-    return ResolveAccountReservedFlags(account_info_, cvars::live_signin);
+    return ResolveAccountReservedFlags(account_info_, EffectiveLiveSignin());
   }
   uint32_t GetCachedFlags() const {
-    return ResolveAccountCachedFlags(account_info_, cvars::live_signin);
+    return ResolveAccountCachedFlags(account_info_, EffectiveLiveSignin());
   }
   uint32_t GetUserFlags() const {
-    return ResolveAccountUserFlags(account_info_, cvars::live_signin);
+    return ResolveAccountUserFlags(account_info_, EffectiveLiveSignin());
   }
   uint32_t GetCountry() const {
     return static_cast<uint32_t>(account_info_.GetCountry());
   }
   uint32_t GetSubscriptionTier() const {
-    return ResolveAccountSubscriptionTier(account_info_, cvars::live_signin);
+    return ResolveAccountSubscriptionTier(account_info_,
+                                          EffectiveLiveSignin());
   }
   uint32_t GetLanguage() const {
     return static_cast<uint32_t>(account_info_.GetLanguage());
@@ -152,7 +152,7 @@ class UserProfile {
     return account_info_.IsParentalControlled();
   }
   bool IsLiveEnabled() const {
-    return ResolveAccountLiveEnabled(account_info_, cvars::live_signin);
+    return ResolveAccountLiveEnabled(account_info_, EffectiveLiveSignin());
   }
 
   void ClearProfileIcon(XTileType icon_type) {

@@ -236,8 +236,9 @@ void XamState::LoadSpaInfo(const SpaInfo* info) {
     }
   }
 
-  spa_info_ = std::make_unique<SpaInfo>(*info);
-  spa_info_->Load();
+  auto new_spa = std::make_unique<SpaInfo>(*info);
+  new_spa->Load();
+  spa_info_ = std::move(new_spa);
   user_tracker_->UpdateSpaInfo(spa_info_.get());
 }
 

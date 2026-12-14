@@ -11,8 +11,10 @@
 #define XENIA_KERNEL_XAM_USER_TRACKER_H_
 
 #include <chrono>
+#include <mutex>
 #include <set>
 #include <span>
+#include <vector>
 
 #include "xenia/xbox.h"
 
@@ -102,6 +104,7 @@ class UserTracker {
   std::u16string GetPropertyDescription(uint32_t id) const;
   void ClearProperties();
   void AddDefaultProperties();
+  void RefreshGamerPuid();
 
   // Settings
   void UpsertSetting(uint64_t xuid, uint32_t title_id,
@@ -177,9 +180,11 @@ class UserTracker {
   void UpdateMissingAchievemntsIcons();
 
   void FlushUserData(const uint64_t xuid);
+  std::vector<uint64_t> SnapshotTrackedXuids() const;
 
   SpaInfo* spa_data_ = nullptr;
 
+  mutable std::mutex tracked_xuids_mutex_;
   std::set<uint64_t> tracked_xuids_;
 
   const std::chrono::seconds periodic_maintenance_interval_ = 5s;
