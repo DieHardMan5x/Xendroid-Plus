@@ -408,12 +408,6 @@ dword_result_t XamReadString_entry(dword_t title_id, qword_t id,
 }
 DECLARE_XAM_EXPORT1(XamReadString, kNone, kImplemented);
 
-dword_result_t XamXStudioRequest_entry(dword_t unk1, lpdword_t unk2) {
-  // uses xstudio.xex function with an ordinal of 1
-  return X_E_FAIL;
-}
-DECLARE_XAM_EXPORT1(XamXStudioRequest, kNone, kStub);
-
 dword_result_t XamGetSystemVersion_entry() {
   return kernel_state()->GetKernelVersion()->GetPackedVersion();
 }
