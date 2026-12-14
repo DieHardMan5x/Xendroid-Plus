@@ -58,9 +58,13 @@ aparelhos reais.
   vibração dual-motor, suporte a jogadores P2–P4, fallback de vibração para portáteis
   via `VibratorManager` com teste de controle e saída em tela externa.
 - **Multiplayer Online & P2P Sem Relay** (aba **Multiplayer** na barra de navegação):
-  - **Xbox Live (Netplay)** com `Xenia-WebServices` (URLs editáveis para servidores
-    comunitários), **Lobby Browser** com contagem de jogadores/sessões por Title ID
-    e convites por deep-link (`xendroid://join`).
+  - **Xbox Live (Netplay)** com **login pronto para uso (out-of-the-box)** para
+    perfis locais já existentes e recém-criados (XUID online determinístico,
+    assinatura Gold e `XPROPERTY_GAMER_PUID` em memória — sem precisar editar o
+    `.toml`, preservando arquivos `Account` em disco, o XUID offline dos saves e o
+    login local nos modos Offline e System Link), integrado ao `Xenia-WebServices`
+    (URLs editáveis para servidores comunitários), **Lobby Browser** com contagem
+    de jogadores/sessões por Title ID e convites por deep-link (`xendroid://join`).
   - **System Link P2P (sem relay)** com ICE dual-stack IPv6+IPv4 (`libjuice`),
     mapeamento UPnP IGD automático, **diagnóstico STUN/NAT** em 1 toque, sinalização
     opcional via Cloudflare Worker, overlay P2P em jogo, guarda de desync e **Port
@@ -169,6 +173,9 @@ As medições, os métodos e os planos de otimização estão em
    editá-la depois nas Configurações), junto com as pastas de atualizações e DLC.
 3. Escolha um jogo na biblioteca. Durante o jogo, abra o menu pela alça na tela, ou com
    Back/Guide no controle.
+4. *(Opcional)* Abra a aba **Multiplayer** para jogar online pronto para uso via
+   **Xbox Live (Netplay)**, **System Link P2P** (sem relay) ou **LAN / Hotspot / VPN**,
+   e use **Testar Rede & NAT** para diagnóstico STUN/UPnP em 1 toque.
 
 ## Compilando
 

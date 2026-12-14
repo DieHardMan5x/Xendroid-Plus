@@ -58,9 +58,13 @@ and performance and accuracy work measured frame by frame on real hardware.
   testing, and external display output.
 - **Online Multiplayer & Zero-Relay P2P** (**Multiplayer** hub in the navigation
   bar):
-  - **Xbox Live (Netplay)** powered by `Xenia-WebServices` (configurable server
-    URLs), live **Lobby Browser** with active session/player counts per Title ID,
-    and clickable `xendroid://join` invite deep-links.
+  - **Xbox Live (Netplay)** with **out-of-the-box sign-in** for existing and newly
+    created local profiles (automatic in-memory online XUID, Gold tier, and
+    `XPROPERTY_GAMER_PUID` — no `.toml` edits needed, preserving on-disk `Account`
+    files, offline save XUIDs, and pure local sign-in in Offline / System Link
+    modes), powered by `Xenia-WebServices` (configurable server URLs), live
+    **Lobby Browser** with active session/player counts per Title ID, and clickable
+    `xendroid://join` invite deep-links.
   - **System Link P2P (no relay required)** using dual-stack IPv6+IPv4 ICE
     (`libjuice`), automatic UPnP IGD port mapping, 1-tap **STUN/NAT diagnostics**,
     optional Cloudflare Worker signaling, in-game P2P overlay, compatibility/desync
@@ -168,6 +172,9 @@ The measurements, methods and optimization plans are in
    folders later in Settings), along with folders for title updates and DLC.
 3. Choose a game in the library. While playing, open the in-game menu from the touch
    handle, or with Back/Guide on a controller.
+4. *(Optional)* Open the **Multiplayer** tab to play online out-of-the-box via
+   **Xbox Live (Netplay)**, **System Link P2P** (no relay), or **LAN / Hotspot / VPN**,
+   and use **Test Network & NAT** for 1-tap STUN/UPnP diagnostics.
 
 ## Building from source
 
