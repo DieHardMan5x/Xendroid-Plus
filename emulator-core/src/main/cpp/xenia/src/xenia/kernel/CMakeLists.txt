@@ -1,5 +1,13 @@
 add_library(xenia-kernel STATIC)
 xe_platform_sources(xenia-kernel ${CMAKE_CURRENT_SOURCE_DIR} RECURSIVE)
+if(ANDROID)
+  target_sources(xenia-kernel PRIVATE
+    util/http_client_android.h
+    util/http_client_android.cc
+    util/network_adapter_manager_android.h
+    util/network_adapter_manager_android.cc
+  )
+endif()
 target_compile_definitions(xenia-kernel PRIVATE WITH_GZFILEOP)
 if(XE_TARGET_X86_64)
   target_compile_definitions(xenia-kernel PRIVATE
@@ -17,8 +25,9 @@ if(XE_TARGET_X86_64)
   )
 endif()
 target_link_libraries(xenia-kernel PUBLIC
-  asio fmt mbedtls zlib-ng pugixml xenia-apu xenia-base xenia-cpu
-  xenia-hid xenia-vfs
+  asio fmt mbedtls mspack zlib-ng pugixml
+  LibJuice::LibJuiceStatic libminiupnpc-static
+  xenia-apu xenia-base xenia-cpu xenia-hid xenia-vfs
 )
 xe_target_defaults(xenia-kernel)
 

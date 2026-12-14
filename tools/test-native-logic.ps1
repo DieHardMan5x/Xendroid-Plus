@@ -34,6 +34,7 @@ $PureTests = @(
   "presentation_runtime_test",
   "pipeline_cache_file_test",
   "vblank_pacer_test",
+  "smart_frame_pacer_test",
   "changed_settings_test",
   "frame_stats_test",
   "audio_buffer_tuner_test",
@@ -427,6 +428,103 @@ if (Test-Path $FiberTlsSrc) {
   if ($LASTEXITCODE -ne 0) { throw "Compile failed for fiber_tls_migration_test" }
   & $FiberTlsExe $Cpp
   if ($LASTEXITCODE -ne 0) { throw "Test failed: fiber_tls_migration_test" }
+  $Passed++
+}
+
+# v0.5.2 PR #193: ZPD slot report handle index.
+$ZpdSlotSrc = Join-Path $TestDir "zpd_slot_index_test.cc"
+if (Test-Path $ZpdSlotSrc) {
+  $ZpdSlotExe = Join-Path $BuildDir "zpd_slot_index_test.exe"
+  & $Compiler @CommonFlags "-Werror" $ZpdSlotSrc -o $ZpdSlotExe
+  if ($LASTEXITCODE -ne 0) { throw "Compile failed for zpd_slot_index_test" }
+  & $ZpdSlotExe $Cpp
+  if ($LASTEXITCODE -ne 0) { throw "Test failed: zpd_slot_index_test" }
+  $Passed++
+}
+
+# v0.5.1 #181: System Link UDP room-code relay (XDR1 codec & transport wiring).
+$RelaySrc = Join-Path $TestDir "systemlink_relay_test.cc"
+if (Test-Path $RelaySrc) {
+  $RelayExe = Join-Path $BuildDir "systemlink_relay_test.exe"
+  & $Compiler @CommonFlags "-Werror" $RelaySrc -o $RelayExe
+  if ($LASTEXITCODE -ne 0) { throw "Compile failed for systemlink_relay_test" }
+  & $RelayExe $Cpp
+  if ($LASTEXITCODE -ne 0) { throw "Test failed: systemlink_relay_test" }
+  $Passed++
+}
+
+# XSAV restore guards: CloseOpenedFilesFromContent, CloseSavedGamePackagesForRestore, PrepareForRestore, xboxkrnl_io_info.cc.
+$XsavGuardSrc = Join-Path $TestDir "xsav_content_xfile_guard_test.cc"
+if (Test-Path $XsavGuardSrc) {
+  $XsavGuardExe = Join-Path $BuildDir "xsav_content_xfile_guard_test.exe"
+  & $Compiler @CommonFlags "-Werror" $XsavGuardSrc -o $XsavGuardExe
+  if ($LASTEXITCODE -ne 0) { throw "Compile failed for xsav_content_xfile_guard_test" }
+  & $XsavGuardExe $Cpp
+  if ($LASTEXITCODE -ne 0) { throw "Test failed: xsav_content_xfile_guard_test" }
+  $Passed++
+}
+
+# v0.5.2 Stage 4A: upstream ecosystem ports & AAudio persistent backlog drain.
+$V052UpstreamSrc = Join-Path $TestDir "v052_upstream_ecosystem_test.cc"
+if (Test-Path $V052UpstreamSrc) {
+  $V052UpstreamExe = Join-Path $BuildDir "v052_upstream_ecosystem_test.exe"
+  & $Compiler @CommonFlags "-Werror" $V052UpstreamSrc -o $V052UpstreamExe
+  if ($LASTEXITCODE -ne 0) { throw "Compile failed for v052_upstream_ecosystem_test" }
+  & $V052UpstreamExe $Cpp
+  if ($LASTEXITCODE -ne 0) { throw "Test failed: v052_upstream_ecosystem_test" }
+  $Passed++
+}
+
+# v0.5.2 Phase 1A: RFC 5389 STUN probe & NAT classification.
+$StunProbeSrc = Join-Path $TestDir "stun_probe_codec_test.cc"
+if (Test-Path $StunProbeSrc) {
+  $StunProbeExe = Join-Path $BuildDir "stun_probe_codec_test.exe"
+  & $Compiler @CommonFlags "-Werror" "-pthread" `
+    $StunProbeSrc `
+    (Join-Path $XeniaSrc "xenia\kernel\net\stun_probe.cc") `
+    "-lws2_32" -o $StunProbeExe
+  if ($LASTEXITCODE -ne 0) { throw "Compile failed for stun_probe_codec_test" }
+  & $StunProbeExe
+  if ($LASTEXITCODE -ne 0) { throw "Test failed: stun_probe_codec_test" }
+  $Passed++
+}
+
+# v0.5.2 Phase 1A: Direct P2P (XDP2/XDL2) codec, invite tokens & loopback guard.
+$P2pCodecSrc = Join-Path $TestDir "systemlink_p2p_codec_test.cc"
+if (Test-Path $P2pCodecSrc) {
+  $P2pCodecExe = Join-Path $BuildDir "systemlink_p2p_codec_test.exe"
+  & $Compiler @CommonFlags "-Werror" $P2pCodecSrc "-lws2_32" -o $P2pCodecExe
+  if ($LASTEXITCODE -ne 0) { throw "Compile failed for systemlink_p2p_codec_test" }
+  & $P2pCodecExe $Cpp
+  if ($LASTEXITCODE -ne 0) { throw "Test failed: systemlink_p2p_codec_test" }
+  $Passed++
+}
+
+# v0.5.2 Phase 1B: Netplay RFC 3986 URL utils, XLiveAPI JSON helpers, CSV & NAT mapping.
+$NetplaySrc = Join-Path $TestDir "netplay_url_xlive_test.cc"
+if (Test-Path $NetplaySrc) {
+  $NetplayExe = Join-Path $BuildDir "netplay_url_xlive_test.exe"
+  & $Compiler @CommonFlags "-Werror" "-pthread" `
+    $NetplaySrc `
+    (Join-Path $XeniaSrc "xenia\kernel\util\url_utils.cc") `
+    (Join-Path $XeniaSrc "xenia\kernel\json\base_object_json.cc") `
+    (Join-Path $XeniaSrc "xenia\kernel\json\http_response_object_json.cc") `
+    (Join-Path $XeniaSrc "xenia\kernel\net\stun_probe.cc") `
+    "-lws2_32" -o $NetplayExe
+  if ($LASTEXITCODE -ne 0) { throw "Compile failed for netplay_url_xlive_test" }
+  & $NetplayExe $Cpp
+  if ($LASTEXITCODE -ne 0) { throw "Test failed: netplay_url_xlive_test" }
+  $Passed++
+}
+
+# v0.5.2 pre-merge: XLiveAPI async init/cancel/shutdown controller & API address normalization.
+$XliveInitSrc = Join-Path $TestDir "xlive_init_controller_test.cc"
+if (Test-Path $XliveInitSrc) {
+  $XliveInitExe = Join-Path $BuildDir "xlive_init_controller_test.exe"
+  & $Compiler @CommonFlags "-Werror" "-pthread" $XliveInitSrc -o $XliveInitExe
+  if ($LASTEXITCODE -ne 0) { throw "Compile failed for xlive_init_controller_test" }
+  & $XliveInitExe
+  if ($LASTEXITCODE -ne 0) { throw "Test failed: xlive_init_controller_test" }
   $Passed++
 }
 

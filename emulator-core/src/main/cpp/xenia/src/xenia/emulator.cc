@@ -62,11 +62,14 @@
 #include "xenia/gpu/graphics_system.h"
 #include "xenia/hid/input_driver.h"
 #include "xenia/hid/input_system.h"
+#include "xenia/kernel/XLiveAPI.h"
 #include "xenia/kernel/guest_scheduler.h"
 #include "xenia/kernel/hle_census.h"
 #include "xenia/kernel/kernel_state.h"
+#include "xenia/kernel/net/nat_traversal.h"
 #include "xenia/kernel/title_id_utils.h"
 #include "xenia/kernel/user_module.h"
+#include "xenia/kernel/util/network_adapter_manager_android.h"
 #include "xenia/kernel/xam/achievement_manager.h"
 #include "xenia/kernel/xam/ui/disc_swap_ui.h"
 #include "xenia/kernel/xam/xam_module.h"
@@ -404,7 +407,23 @@ void Emulator::Shutdown() {
   audio_system_.reset();
   audio_media_player_.reset();
 
+  if (xbox_live_api_) {
+    xbox_live_api_->Shutdown();
+  }
+  if (kernel_state_ && kernel_state_->xam_state()) {
+    kernel_state_->xam_state()->StopPeriodicMaintenance();
+  }
+  if (xbox_live_api_) {
+    xbox_live_api_->DeleteAllSessionsByMac();
+  }
+  if (kernel_state_ && kernel_state_->xam_state()) {
+    kernel_state_->xam_state()->OnTitleTerminated();
+  }
+  kernel::net::NatTraversalService::Instance().Shutdown();
+
   kernel_state_.reset();
+  network_adapter_manager_.reset();
+  xbox_live_api_.reset();
   kernel::ShutdownHleCensus();
   file_system_.reset();
   patcher_.reset();
@@ -549,6 +568,9 @@ X_STATUS Emulator::Setup(
   patcher_ = std::make_unique<xe::patcher::Patcher>(storage_root_ / "patches");
 
   XELOGI("{}: Initializing Kernel...", __func__);
+  xbox_live_api_ = std::make_unique<kernel::XLiveAPI>();
+  network_adapter_manager_ =
+      std::make_unique<kernel::NetworkAdapterManager>();
   // Shared kernel state.
   kernel_state_ = std::make_unique<xe::kernel::KernelState>(this);
 #define LOAD_KERNEL_MODULE(t) \
@@ -4293,6 +4315,11 @@ X_STATUS Emulator::CompleteLaunch(const std::filesystem::path& path,
   // Arm the .jprof JIT profile filter and warmup worker before resuming the
   // guest main thread so cold-boot resolutions are never missed.
   StartJitProfileSession(module.get());
+
+  if (kernel_state_) {
+    kernel_state_->GetXboxLiveAPI()->InitAsync();
+    kernel_state_->xam_state()->StartPeriodicMaintenance();
+  }
 
   // Resume the main thread now.
   // If the debugger has requested a suspend this will just decrement the
