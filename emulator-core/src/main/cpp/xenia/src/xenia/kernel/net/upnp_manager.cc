@@ -10,8 +10,11 @@
 #include "xenia/kernel/net/upnp_manager.h"
 
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
+#include "igd_desc_parse.h"
+#include "miniupnpc.h"
 #include "upnpcommands.h"
 #include "upnperrors.h"
 #include "xenia/base/logging.h"
@@ -50,6 +53,14 @@ const char* IgdStatusName(IgdStatus status) {
   }
 }
 
+struct UpnpManager::IgdState {
+  UPNPUrls urls = {};
+  IGDdatas data = {};
+  bool urls_initialized = false;
+};
+
+UpnpManager::UpnpManager() : igd_(std::make_unique<IgdState>()) {}
+
 UpnpManager::~UpnpManager() { Shutdown(); }
 
 void UpnpManager::SetLocalIpv6(const std::string& local_v6) {
@@ -58,12 +69,12 @@ void UpnpManager::SetLocalIpv6(const std::string& local_v6) {
 }
 
 void UpnpManager::ResetIgdLocked() {
-  if (urls_initialized_) {
-    FreeUPNPUrls(&urls_);
-    urls_initialized_ = false;
+  if (igd_->urls_initialized) {
+    FreeUPNPUrls(&igd_->urls);
+    igd_->urls_initialized = false;
   }
-  std::memset(&urls_, 0, sizeof(urls_));
-  std::memset(&data_, 0, sizeof(data_));
+  std::memset(&igd_->urls, 0, sizeof(igd_->urls));
+  std::memset(&igd_->data, 0, sizeof(igd_->data));
   lan_addr_.clear();
   wan_addr_.clear();
 }
@@ -90,17 +101,17 @@ bool UpnpManager::Discover(const std::string& local_v4, int delay_ms) {
   char lanaddr[64] = {};
 #if MINIUPNPC_API_VERSION >= 18
   char wanaddr[64] = {};
-  const int igd_res =
-      UPNP_GetValidIGD(devlist, &urls_, &data_, lanaddr, sizeof(lanaddr),
-                       wanaddr, sizeof(wanaddr));
+  const int igd_res = UPNP_GetValidIGD(devlist, &igd_->urls, &igd_->data,
+                                       lanaddr, sizeof(lanaddr), wanaddr,
+                                       sizeof(wanaddr));
 #else
-  const int igd_res =
-      UPNP_GetValidIGD(devlist, &urls_, &data_, lanaddr, sizeof(lanaddr));
+  const int igd_res = UPNP_GetValidIGD(devlist, &igd_->urls, &igd_->data,
+                                       lanaddr, sizeof(lanaddr));
 #endif
   freeUPNPDevlist(devlist);
 
   if (igd_res != UPNP_NO_IGD) {
-    urls_initialized_ = true;
+    igd_->urls_initialized = true;
   }
 
   lan_addr_ = lanaddr;
@@ -128,9 +139,11 @@ bool UpnpManager::Discover(const std::string& local_v4, int delay_ms) {
   }
 
   if ((status_ == IgdStatus::Connected || status_ == IgdStatus::PrivateIpIgd) &&
-      wan_addr_.empty() && urls_.controlURL && urls_.controlURL[0] != '\0') {
+      wan_addr_.empty() && igd_->urls.controlURL &&
+      igd_->urls.controlURL[0] != '\0') {
     char ext_ip[40] = {};
-    if (UPNP_GetExternalIPAddress(urls_.controlURL, data_.first.servicetype,
+    if (UPNP_GetExternalIPAddress(igd_->urls.controlURL,
+                                  igd_->data.first.servicetype,
                                   ext_ip) == UPNPCOMMAND_SUCCESS) {
       wan_addr_ = ext_ip;
     }
@@ -139,11 +152,13 @@ bool UpnpManager::Discover(const std::string& local_v4, int delay_ms) {
   XELOGI("UPnP: IGD status={} lan={} wan={} 6fc={}", IgdStatusName(status_),
          lan_addr_.empty() ? "<none>" : lan_addr_,
          wan_addr_.empty() ? "<none>" : wan_addr_,
-         (urls_.controlURL_6FC && urls_.controlURL_6FC[0] != '\0') ? "yes"
-                                                                   : "no");
+         (igd_->urls.controlURL_6FC && igd_->urls.controlURL_6FC[0] != '\0')
+             ? "yes"
+             : "no");
 
   if (status_ != IgdStatus::Connected && status_ != IgdStatus::PrivateIpIgd) {
     last_error_ = std::string("IGD unavailable: ") + IgdStatusName(status_);
+    XELOGI("UPnP: {}", last_error_);
     return false;
   }
   return true;
@@ -160,15 +175,16 @@ bool UpnpManager::AddPortMappingInternalLocked(uint16_t internal_port,
   std::snprintf(int_port_str, sizeof(int_port_str), "%u", internal_port);
 
   int ret = UPNP_AddPortMapping(
-      urls_.controlURL, data_.first.servicetype, ext_port_str, int_port_str,
-      lan_addr_.c_str(), description.c_str(), protocol.c_str(), nullptr,
-      kDefaultLeaseSeconds);
+      igd_->urls.controlURL, igd_->data.first.servicetype, ext_port_str,
+      int_port_str, lan_addr_.c_str(), description.c_str(), protocol.c_str(),
+      nullptr, kDefaultLeaseSeconds);
 
   if (ret == kUpnpErrOnlyPermanentLeases) {
     XELOGW("UPnP: IGD rejected timed lease (725), retrying permanent lease 0");
     ret = UPNP_AddPortMapping(
-        urls_.controlURL, data_.first.servicetype, ext_port_str, int_port_str,
-        lan_addr_.c_str(), description.c_str(), protocol.c_str(), nullptr, "0");
+        igd_->urls.controlURL, igd_->data.first.servicetype, ext_port_str,
+        int_port_str, lan_addr_.c_str(), description.c_str(), protocol.c_str(),
+        nullptr, "0");
   }
 
   if (upnp_err_out) {
@@ -186,8 +202,8 @@ bool UpnpManager::AddPortMapping(uint16_t internal_port,
     return false;
   }
   std::lock_guard<std::mutex> lock(mutex_);
-  if (!urls_initialized_ || !urls_.controlURL || urls_.controlURL[0] == '\0' ||
-      lan_addr_.empty() ||
+  if (!igd_->urls_initialized || !igd_->urls.controlURL ||
+      igd_->urls.controlURL[0] == '\0' || lan_addr_.empty() ||
       (status_ != IgdStatus::Connected && status_ != IgdStatus::PrivateIpIgd)) {
     last_error_ = "UPnP IGD not ready";
     return false;
@@ -211,7 +227,7 @@ bool UpnpManager::AddPortMapping(uint16_t internal_port,
     char cur_enabled[8] = {};
     char cur_lease[16] = {};
     if (UPNP_GetSpecificPortMappingEntry(
-            urls_.controlURL, data_.first.servicetype, cur_ext,
+            igd_->urls.controlURL, igd_->data.first.servicetype, cur_ext,
             protocol.c_str(), nullptr, cur_client, cur_int_port, cur_desc,
             cur_enabled, cur_lease) == UPNPCOMMAND_SUCCESS &&
         lan_addr_ == cur_client &&
@@ -252,14 +268,14 @@ bool UpnpManager::AddPortMapping(uint16_t internal_port,
   entry.active = true;
 
   // Optional IPv6 pinhole when WANIPv6FirewallControl is exposed by the IGD.
-  if (urls_.controlURL_6FC && urls_.controlURL_6FC[0] != '\0' &&
+  if (igd_->urls.controlURL_6FC && igd_->urls.controlURL_6FC[0] != '\0' &&
       !local_v6_.empty()) {
     char int_port_str[16];
     std::snprintf(int_port_str, sizeof(int_port_str), "%u", internal_port);
     const char* proto_num = (protocol == "TCP") ? "6" : "17";
     char unique_id[16] = {};
     const int p6_ret = UPNP_AddPinhole(
-        urls_.controlURL_6FC, data_.IPv6FC.servicetype, "", "0",
+        igd_->urls.controlURL_6FC, igd_->data.IPv6FC.servicetype, "", "0",
         local_v6_.c_str(), int_port_str, proto_num, kDefaultLeaseSeconds,
         unique_id);
     if (p6_ret == UPNPCOMMAND_SUCCESS) {
@@ -297,20 +313,22 @@ bool UpnpManager::AddPortMapping(uint16_t internal_port,
 bool UpnpManager::RemovePortMapping(uint16_t external_port,
                                     const std::string& protocol) {
   std::lock_guard<std::mutex> lock(mutex_);
-  if (!urls_initialized_ || !urls_.controlURL || urls_.controlURL[0] == '\0') {
+  if (!igd_->urls_initialized || !igd_->urls.controlURL ||
+      igd_->urls.controlURL[0] == '\0') {
     return false;
   }
   char ext_port_str[16];
   std::snprintf(ext_port_str, sizeof(ext_port_str), "%u", external_port);
   const int ret = UPNP_DeletePortMapping(
-      urls_.controlURL, data_.first.servicetype, ext_port_str,
+      igd_->urls.controlURL, igd_->data.first.servicetype, ext_port_str,
       protocol.c_str(), nullptr);
 
   for (auto it = mappings_.begin(); it != mappings_.end();) {
     if (it->external_port == external_port && it->protocol == protocol) {
-      if (!it->ipv6_pinhole_id.empty() && urls_.controlURL_6FC &&
-          urls_.controlURL_6FC[0] != '\0') {
-        UPNP_DeletePinhole(urls_.controlURL_6FC, data_.IPv6FC.servicetype,
+      if (!it->ipv6_pinhole_id.empty() && igd_->urls.controlURL_6FC &&
+          igd_->urls.controlURL_6FC[0] != '\0') {
+        UPNP_DeletePinhole(igd_->urls.controlURL_6FC,
+                           igd_->data.IPv6FC.servicetype,
                            it->ipv6_pinhole_id.c_str());
       }
       it = mappings_.erase(it);
@@ -323,15 +341,18 @@ bool UpnpManager::RemovePortMapping(uint16_t external_port,
 
 void UpnpManager::Shutdown() {
   std::lock_guard<std::mutex> lock(mutex_);
-  if (urls_initialized_ && urls_.controlURL && urls_.controlURL[0] != '\0') {
+  if (igd_->urls_initialized && igd_->urls.controlURL &&
+      igd_->urls.controlURL[0] != '\0') {
     for (const auto& m : mappings_) {
       char ext_port_str[16];
       std::snprintf(ext_port_str, sizeof(ext_port_str), "%u", m.external_port);
-      UPNP_DeletePortMapping(urls_.controlURL, data_.first.servicetype,
-                             ext_port_str, m.protocol.c_str(), nullptr);
-      if (!m.ipv6_pinhole_id.empty() && urls_.controlURL_6FC &&
-          urls_.controlURL_6FC[0] != '\0') {
-        UPNP_DeletePinhole(urls_.controlURL_6FC, data_.IPv6FC.servicetype,
+      UPNP_DeletePortMapping(igd_->urls.controlURL,
+                             igd_->data.first.servicetype, ext_port_str,
+                             m.protocol.c_str(), nullptr);
+      if (!m.ipv6_pinhole_id.empty() && igd_->urls.controlURL_6FC &&
+          igd_->urls.controlURL_6FC[0] != '\0') {
+        UPNP_DeletePinhole(igd_->urls.controlURL_6FC,
+                           igd_->data.IPv6FC.servicetype,
                            m.ipv6_pinhole_id.c_str());
       }
     }

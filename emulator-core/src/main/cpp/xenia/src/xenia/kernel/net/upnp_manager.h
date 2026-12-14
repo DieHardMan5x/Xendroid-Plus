@@ -11,12 +11,10 @@
 #define XENIA_KERNEL_NET_UPNP_MANAGER_H_
 
 #include <cstdint>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <vector>
-
-#include "igd_desc_parse.h"
-#include "miniupnpc.h"
 
 namespace xe {
 namespace kernel {
@@ -44,7 +42,7 @@ struct UpnpMapping {
 
 class UpnpManager {
  public:
-  UpnpManager() = default;
+  UpnpManager();
   ~UpnpManager();
 
   UpnpManager(const UpnpManager&) = delete;
@@ -83,6 +81,7 @@ class UpnpManager {
   std::vector<UpnpMapping> mappings() const;
 
  private:
+  struct IgdState;
   void ResetIgdLocked();
   bool AddPortMappingInternalLocked(uint16_t internal_port,
                                     uint16_t ext_port,
@@ -91,9 +90,7 @@ class UpnpManager {
                                     int* upnp_err_out);
 
   mutable std::mutex mutex_;
-  UPNPUrls urls_ = {};
-  IGDdatas data_ = {};
-  bool urls_initialized_ = false;
+  std::unique_ptr<IgdState> igd_;
   IgdStatus status_ = IgdStatus::NotSearched;
   std::string lan_addr_;
   std::string wan_addr_;
