@@ -14,6 +14,7 @@
 #include <cstring>
 #include <mutex>
 #include <ranges>
+#include <thread>
 
 #include "xenia/base/byte_stream.h"
 #include "xenia/base/clock.h"
@@ -214,11 +215,15 @@ int XSocket::Close() {
     }
   }
 
-  if (upnp_mapped_ && upnp_mapped_port_ != 0) {
-    net::NatTraversalService::Instance().RemoveUpnpMapping(upnp_mapped_port_,
-                                                           GetUPnPProtocol());
+  if (upnp_mapped_ && upnp_state_) {
+    upnp_state_->cancelled.store(true);
+    const uint16_t ext_port = upnp_state_->port.exchange(0);
+    if (ext_port != 0) {
+      net::NatTraversalService::Instance().RemoveUpnpMappingAsync(
+          ext_port, GetUPnPProtocol());
+    }
     upnp_mapped_ = false;
-    upnp_mapped_port_ = 0;
+    upnp_state_.reset();
   }
 
   int ret = transport_ ? transport_->Close() : 0;
@@ -589,13 +594,27 @@ int XSocket::Bind(const XSOCKADDR_IN* name, int name_len) {
     }
   }
 
-  if (cvars::upnp && host_bound_port_ != 0) {
-    uint16_t mapped_port = 0;
-    if (net::NatTraversalService::Instance().EnsureUpnpMapping(
-            host_bound_port_, "", "", GetUPnPProtocol(), &mapped_port)) {
-      upnp_mapped_ = true;
-      upnp_mapped_port_ = mapped_port ? mapped_port : host_bound_port_;
-    }
+  if ((cvars::upnp || systemlink::UpnpEnabled()) && host_bound_port_ != 0) {
+    const uint16_t bind_port = host_bound_port_;
+    const std::string proto = GetUPnPProtocol();
+    upnp_mapped_ = true;
+    auto state = std::make_shared<AsyncUpnpState>();
+    upnp_state_ = state;
+    net::NatTraversalService::Instance().EnsureUpnpMappingAsync(
+        bind_port, "", "", proto, [bind_port, proto, state](bool ok, uint16_t mapped_port) {
+          if (!ok) {
+            return;
+          }
+          const uint16_t effective_ext = mapped_port ? mapped_port : bind_port;
+          state->port.store(effective_ext);
+          if (state->cancelled.load()) {
+            const uint16_t claim = state->port.exchange(0);
+            if (claim != 0) {
+              net::NatTraversalService::Instance().RemoveUpnpMapping(claim,
+                                                                     proto);
+            }
+          }
+        });
   }
 
   return X_ERROR_SUCCESS;
@@ -783,6 +802,13 @@ bool XSocket::ProcessReceivedDatagram(uint8_t* buf, uint32_t buf_len,
     return true;
   }
 
+  // Drop non-blocking UDP hole-punch keepalives ("XDPN") before guest reads.
+  if (recv_len == 4 && buf[0] == 'X' && buf[1] == 'D' && buf[2] == 'P' &&
+      buf[3] == 'N') {
+    *out_drop = true;
+    return true;
+  }
+
   if (IsOwnBroadcast(sender_ip, sender_port, buf, recv_len)) {
     *out_drop = true;
     return true;
@@ -860,8 +886,8 @@ void XSocket::MaybeSendHolePunch(uint32_t dst_ipv4_host,
     }
   }
   net::NatTraversalService::Instance().SendHolePunchBurst(
-      dst_ipv4_host, dst_host_port, static_cast<intptr_t>(native_handle()), 3,
-      20);
+      dst_ipv4_host, dst_host_port, static_cast<intptr_t>(native_handle()), 2,
+      0);
 }
 
 bool XSocket::TrySendRoutedUdp(const uint8_t* buf, uint32_t buf_len,

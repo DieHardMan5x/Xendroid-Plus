@@ -712,6 +712,7 @@ class GameLibraryViewModel(
         game: Game,
         launchArgs: List<String> = emptyList(),
         consumeStagedInvite: Boolean = true,
+        autoHostP2p: Boolean = false,
     ): Intent =
         Intent(ACTION_LAUNCH_GAME).apply {
             setPackage(appContext.packageName)          // self; host is in this app
@@ -725,12 +726,15 @@ class GameLibraryViewModel(
             game.titleId?.let { putExtra(EXTRA_TITLE_ID, it) }
             // R4: this launch's own options, with the token that tells the host they are ours.
             val stagedInvite = if (consumeStagedInvite) xendroid.compose.core.StagedP2pInviteStore.consume(appContext) else null
-            if (launchArgs.isNotEmpty() || stagedInvite != null) {
+            if (launchArgs.isNotEmpty() || stagedInvite != null || autoHostP2p) {
                 if (launchArgs.isNotEmpty()) {
                     putExtra(xendroid.compose.EmulatorHostActivity.EXTRA_LAUNCH_ARGS, launchArgs.toTypedArray())
                 }
                 if (stagedInvite != null) {
                     putExtra(xendroid.compose.EmulatorHostActivity.EXTRA_P2P_INVITE, stagedInvite)
+                }
+                if (autoHostP2p) {
+                    putExtra(xendroid.compose.EmulatorHostActivity.EXTRA_P2P_AUTO_HOST_OFFER, true)
                 }
                 putExtra(xendroid.compose.EmulatorHostActivity.EXTRA_LAUNCH_TOKEN,
                     xendroid.compose.core.LaunchToken.get(appContext.filesDir))

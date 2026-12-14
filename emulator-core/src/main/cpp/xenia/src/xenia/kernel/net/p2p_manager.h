@@ -70,7 +70,8 @@ class P2pManager {
                               const std::string& local_addrs_csv,
                               uint16_t port_offset,
                               int gather_timeout_ms = 3000,
-                              uint32_t* assigned_peer_ip_out = nullptr);
+                              uint32_t* assigned_peer_ip_out = nullptr,
+                              bool enable_upnp = false);
 
   // Applies a remote peer's Answer (`XDP2A:...`) on the Host.
   bool ApplyPeerAnswer(const std::string& answer_invite);
@@ -81,7 +82,10 @@ class P2pManager {
                               const std::string& stun_server,
                               const std::string& local_addrs_csv,
                               uint16_t port_offset,
-                              int gather_timeout_ms = 3000);
+                              int gather_timeout_ms = 3000,
+                              bool enable_upnp = false);
+
+  std::string LastGeneratedInvite() const;
 
   bool RemovePeer(uint32_t peer_virtual_ip);
   void Shutdown();
@@ -125,7 +129,7 @@ class P2pManager {
 
   std::shared_ptr<PeerSession> CreateAgentSession(
       uint32_t peer_virtual_ip, const std::string& stun_server,
-      uint16_t* chosen_local_port_out);
+      uint16_t* chosen_local_port_out, bool enable_upnp = false);
 
   void InjectLoopback(uint8_t flags, uint32_t src_ipv4, uint16_t src_guest_port,
                       uint16_t dst_guest_port, const uint8_t* payload,
@@ -156,6 +160,7 @@ class P2pManager {
 
   mutable std::mutex peers_mutex_;
   std::vector<std::shared_ptr<PeerSession>> peers_;
+  std::string last_invite_;
   uint32_t next_peer_host_octet_ = 2;
 
   std::mutex destroy_mutex_;

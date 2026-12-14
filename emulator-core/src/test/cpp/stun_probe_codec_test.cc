@@ -215,10 +215,12 @@ void TestParseHostPortAndClassify() {
   pr.primary_v4 = m1;
   pr.ipv4_reachable = true;
   pr.rtt_ms = 23;
+  pr.error = "quote\"slash\\nl\n";
   const std::string json = pr.ToJson();
   assert(json.find("\"nat_type\":\"cone\"") != std::string::npos);
   assert(json.find("\"xbox_nat\":2") != std::string::npos);
   assert(json.find("\"mapped_v4\":\"203.0.113.10\"") != std::string::npos);
+  assert(json.find("quote\\\"slash\\\\nl\\n") != std::string::npos);
 }
 
 test_sock_t BindLoopbackUdp(uint16_t* port_out) {

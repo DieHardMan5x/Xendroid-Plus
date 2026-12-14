@@ -676,6 +676,7 @@ private fun InGameAction.guideIcon(): ImageVector = when (this) {
     InGameAction.VOLUME -> XdIcons.speaker
     InGameAction.MUTE -> XdIcons.mute
     InGameAction.AUTO_SAVE, InGameAction.SAVE_STATES -> XdIcons.save
+    InGameAction.MULTIPLAYER_P2P -> XdIcons.wifi
     InGameAction.UNDO_SESSION -> XdIcons.restart
     InGameAction.MAKE_GLOBAL -> XdIcons.globe
     InGameAction.MARK_SCENE -> XdIcons.flag

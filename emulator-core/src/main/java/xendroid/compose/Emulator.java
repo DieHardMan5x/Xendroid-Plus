@@ -196,6 +196,8 @@ public class Emulator extends xendroid.emulator.Emulator{
 
     // ---- P2P ICE / STUN / UPnP & Netplay status JNI bridge.
     public native String p2p_nat_probe();
+    public native String p2p_probe_nat_config(String stunServer, String localIpv4);
+    public native String p2p_create_offer_preview(String stunServer, String localAddrsCsv, int portOffset);
     public native String p2p_create_peer_offer();
     public native String p2p_accept_peer_offer(String offerInvite);
     public native boolean p2p_apply_remote_signal(String answerInvite);

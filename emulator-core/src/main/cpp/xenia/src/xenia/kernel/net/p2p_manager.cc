@@ -18,6 +18,7 @@
 #include <sstream>
 
 #include "xenia/base/logging.h"
+#include "xenia/kernel/net/nat_traversal.h"
 #include "xenia/kernel/net/stun_probe.h"
 
 #ifdef _WIN32
@@ -171,6 +172,34 @@ uint16_t ProbeFreeUdpPort() {
     p2p_close_socket(s);
   }
   return 0;
+}
+
+std::string EscapeJsonP2p(std::string_view in) {
+  std::string out;
+  out.reserve(in.size() + 8);
+  for (char c : in) {
+    switch (c) {
+      case '"':
+        out += "\\\"";
+        break;
+      case '\\':
+        out += "\\\\";
+        break;
+      case '\n':
+        out += "\\n";
+        break;
+      case '\r':
+        out += "\\r";
+        break;
+      case '\t':
+        out += "\\t";
+        break;
+      default:
+        out.push_back(c);
+        break;
+    }
+  }
+  return out;
 }
 
 std::string FormatVirtualIp(uint32_t ip) {
@@ -403,7 +432,7 @@ void P2pManager::CloseInjectorSocket() {
 
 std::shared_ptr<P2pManager::PeerSession> P2pManager::CreateAgentSession(
     uint32_t peer_virtual_ip, const std::string& stun_server,
-    uint16_t* chosen_local_port_out) {
+    uint16_t* chosen_local_port_out, bool enable_upnp) {
   EnsureReaperThread();
   std::string stun_host;
   uint16_t stun_port = stun::kDefaultPort;
@@ -480,6 +509,10 @@ std::shared_ptr<P2pManager::PeerSession> P2pManager::CreateAgentSession(
   }
 
   session->SetAgent(std::move(agent));
+  if (enable_upnp && session->local_udp_port != 0) {
+    NatTraversalService::Instance().EnsureUpnpMappingAsync(
+        session->local_udp_port, "", "", "UDP");
+  }
   if (chosen_local_port_out) {
     *chosen_local_port_out = session->local_udp_port;
   }
@@ -501,6 +534,7 @@ bool P2pManager::StartHost(const std::string& stun_server,
     {
       std::lock_guard<std::mutex> lock(peers_mutex_);
       old_peers.swap(peers_);
+      last_invite_.clear();
       next_peer_host_octet_ = 2;
       role_.store(P2pRole::Host);
       local_virtual_ip_.store(systemlink::p2p::kHostVirtualIp);
@@ -519,7 +553,8 @@ std::string P2pManager::CreateHostOffer(const std::string& stun_server,
                                         const std::string& local_addrs_csv,
                                         uint16_t port_offset,
                                         int gather_timeout_ms,
-                                        uint32_t* assigned_peer_ip_out) {
+                                        uint32_t* assigned_peer_ip_out,
+                                        bool enable_upnp) {
   if (!StartHost(stun_server, local_addrs_csv, port_offset)) {
     return {};
   }
@@ -535,7 +570,8 @@ std::string P2pManager::CreateHostOffer(const std::string& stun_server,
   }
 
   uint16_t local_port = 0;
-  auto session = CreateAgentSession(assigned_ip, stun_server, &local_port);
+  auto session =
+      CreateAgentSession(assigned_ip, stun_server, &local_port, enable_upnp);
   if (!session) {
     XELOGE("P2P: failed to create Host ICE agent");
     return {};
@@ -588,6 +624,7 @@ std::string P2pManager::CreateHostOffer(const std::string& stun_server,
   {
     std::lock_guard<std::mutex> lock(peers_mutex_);
     peers_.push_back(session);
+    last_invite_ = invite;
   }
   if (assigned_peer_ip_out) {
     *assigned_peer_ip_out = assigned_ip;
@@ -649,7 +686,8 @@ std::string P2pManager::AcceptHostOffer(const std::string& offer_invite,
                                         const std::string& stun_server,
                                         const std::string& local_addrs_csv,
                                         uint16_t port_offset,
-                                        int gather_timeout_ms) {
+                                        int gather_timeout_ms,
+                                        bool enable_upnp) {
   systemlink::p2p::IceDescription remote_desc;
   if (!systemlink::p2p::DecodeInvite(offer_invite, &remote_desc) ||
       remote_desc.is_answer) {
@@ -675,6 +713,7 @@ std::string P2pManager::AcceptHostOffer(const std::string& offer_invite,
     {
       std::lock_guard<std::mutex> lock(peers_mutex_);
       old_peers.swap(peers_);
+      last_invite_.clear();
     }
     for (auto& p : old_peers) {
       p->ResetAgent();
@@ -687,7 +726,7 @@ std::string P2pManager::AcceptHostOffer(const std::string& offer_invite,
 
   uint16_t local_port = 0;
   auto session = CreateAgentSession(systemlink::p2p::kHostVirtualIp,
-                                    stun_server, &local_port);
+                                    stun_server, &local_port, enable_upnp);
   auto agent = session ? session->GetAgent() : nullptr;
   if (!session || !agent) {
     XELOGE("P2P: failed to create Client ICE agent");
@@ -754,10 +793,16 @@ std::string P2pManager::AcceptHostOffer(const std::string& offer_invite,
   {
     std::lock_guard<std::mutex> lock(peers_mutex_);
     peers_.push_back(session);
+    last_invite_ = answer;
   }
   XELOGI("P2P: Client joined as {} ({} local candidate(s))",
          FormatVirtualIp(my_vip), local_desc.candidates.size());
   return answer;
+}
+
+std::string P2pManager::LastGeneratedInvite() const {
+  std::lock_guard<std::mutex> lock(peers_mutex_);
+  return last_invite_;
 }
 
 bool P2pManager::RemovePeer(uint32_t peer_virtual_ip) {
@@ -795,6 +840,7 @@ void P2pManager::Shutdown() {
   {
     std::lock_guard<std::mutex> lock(peers_mutex_);
     to_destroy.swap(peers_);
+    last_invite_.clear();
     next_peer_host_octet_ = 2;
   }
   for (auto& p : to_destroy) {
@@ -1158,6 +1204,7 @@ std::vector<P2pPeerInfo> P2pManager::GetPeers() const {
 
 std::string P2pManager::GetStatusJson() const {
   const auto peers = GetPeers();
+  const std::string last_invite = LastGeneratedInvite();
   std::ostringstream ss;
   ss << "{";
   ss << "\"active\":" << (active_.load() ? "true" : "false") << ",";
@@ -1166,6 +1213,7 @@ std::string P2pManager::GetStatusJson() const {
      << "\",";
   ss << "\"port_offset\":" << port_offset_.load() << ",";
   ss << "\"injector_port\":" << injector_port_.load() << ",";
+  ss << "\"last_invite\":\"" << EscapeJsonP2p(last_invite) << "\",";
   ss << "\"peers\":[";
   for (size_t i = 0; i < peers.size(); ++i) {
     if (i > 0) ss << ",";

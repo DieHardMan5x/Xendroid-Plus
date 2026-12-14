@@ -203,7 +203,7 @@ bool InitP2p(State& s) {
     if (invite.rfind(p2p::kOfferPrefix, 0) == 0) {
       const std::string answer = p2p_mgr.AcceptHostOffer(
           invite, cvars::systemlink_stun_server, cvars::systemlink_local_addrs,
-          offset);
+          offset, 3000, UpnpEnabled());
       if (!answer.empty()) {
         s.local = p2p_mgr.LocalVirtualIp();
         s.mask = p2p::kSubnetMask;
@@ -533,6 +533,8 @@ bool InLocalNetwork(const State& s, uint32_t address) {
 }  // namespace
 
 bool Enabled() { return cvars::systemlink; }
+
+bool UpnpEnabled() { return Enabled() && cvars::systemlink_upnp; }
 
 uint32_t LocalAddress() {
   if (P2pActive()) {
@@ -1030,7 +1032,7 @@ std::string P2pCreateHostInvite(int gather_timeout_ms) {
   }
   return net::P2pManager::Instance().CreateHostOffer(
       cvars::systemlink_stun_server, cvars::systemlink_local_addrs,
-      EffectivePortOffset(), gather_timeout_ms);
+      EffectivePortOffset(), gather_timeout_ms, nullptr, UpnpEnabled());
 }
 
 bool P2pApplyAnswerInvite(const std::string& answer_invite) {
@@ -1047,7 +1049,8 @@ std::string P2pAcceptOfferInvite(const std::string& offer_invite,
   }
   return net::P2pManager::Instance().AcceptHostOffer(
       offer_invite, cvars::systemlink_stun_server,
-      cvars::systemlink_local_addrs, EffectivePortOffset(), gather_timeout_ms);
+      cvars::systemlink_local_addrs, EffectivePortOffset(), gather_timeout_ms,
+      UpnpEnabled());
 }
 
 std::string P2pStatusJson() {

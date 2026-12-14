@@ -16,6 +16,7 @@
 #include <functional>
 #include <future>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <queue>
 #include <set>
@@ -314,8 +315,12 @@ class XSocket : public XObject {
   // Actual host bound port in host byte order (may include +10000 / offset).
   uint16_t host_bound_port_ = 0;
   bool port_shifted_ = false;
+  struct AsyncUpnpState {
+    std::atomic<uint16_t> port{0};
+    std::atomic<bool> cancelled{false};
+  };
   bool upnp_mapped_ = false;
-  uint16_t upnp_mapped_port_ = 0;
+  std::shared_ptr<AsyncUpnpState> upnp_state_;
 
   bool broadcast_socket_ = false;
   bool listening_ = false;

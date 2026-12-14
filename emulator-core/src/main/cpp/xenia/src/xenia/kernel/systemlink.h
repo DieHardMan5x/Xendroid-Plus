@@ -39,6 +39,8 @@ namespace systemlink {
 
 // Whether system link is on (systemlink cvar).
 bool Enabled();
+// Whether automatic UPnP IGD port mapping is enabled for System Link.
+bool UpnpEnabled();
 
 // This console's address on the network ("systemlink_address", else the first
 // Wi-Fi or Ethernet interface's); 0 when there is none.

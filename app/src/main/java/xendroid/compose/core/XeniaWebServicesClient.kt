@@ -5,6 +5,9 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -28,6 +31,13 @@ class XeniaWebServicesClient(
         val hostGamertag: String,
         val players: Int,
         val total: Int,
+        val hostPresence: String = "",
+        val playerGamertags: List<String> = emptyList(),
+    )
+
+    data class WhoamiResult(
+        val address: String,
+        val rttMs: Int,
     )
 
     data class LiveTitleSessions(
@@ -103,6 +113,40 @@ class XeniaWebServicesClient(
                 )
             }
 
+    suspend fun testConnection(
+        apiAddress: String = SystemLink.DEFAULT_API_ADDRESS,
+    ): Result<WhoamiResult> = withContext(Dispatchers.IO) {
+        val base = normalizeBaseUrl(apiAddress)
+        runCatching {
+            val httpUrl = base.toHttpUrlOrNull()
+                ?.newBuilder()
+                ?.addPathSegment("v1")
+                ?.addPathSegment("whoami")
+                ?.build()
+                ?: throw IllegalArgumentException("Invalid API server URL: $apiAddress")
+            val req = Request.Builder()
+                .url(httpUrl)
+                .header("Accept", "application/json")
+                .get()
+                .build()
+            val t0 = System.nanoTime()
+            client.newCall(req).execute().use { resp ->
+                val body = resp.body?.string().orEmpty()
+                val rttMs = ((System.nanoTime() - t0) / 1_000_000L).toInt().coerceAtLeast(1)
+                if (!resp.isSuccessful) {
+                    throw IOException("HTTP ${resp.code}")
+                }
+                val address = runCatching {
+                    cleanGuestText(Json.parseToJsonElement(body).jsonObject.jStr("address"))
+                }.getOrDefault("")
+                if (address.isBlank()) {
+                    throw IOException("Unexpected /v1/whoami response")
+                }
+                WhoamiResult(address = address, rttMs = rttMs)
+            }
+        }
+    }
+
     fun clearCache() {
         cache.clear()
     }
@@ -176,22 +220,31 @@ class XeniaWebServicesClient(
             return out
         }
 
+        internal fun cleanGuestText(raw: String): String =
+            raw.replace("\u0000", "").trim()
+
         private fun parseSessionObject(obj: JsonObject): LiveSessionInfo {
             val sessionId = obj.jStr("id")
                 .ifBlank { obj.jStr("sessionId") }
                 .ifBlank { obj.jStr("sessionID") }
+                .ifBlank { obj.jStr("host_xuid") }
                 .ifBlank { obj.jStr("hostXuid") }
             val mediaId = obj.jStr("mediaId")
                 .ifBlank { obj.jStr("mediaID") }
                 .ifBlank { obj.jStr("media") }
                 .uppercase()
-            val version = obj.jStr("version")
-                .ifBlank { obj.jStr("titleVersion") }
-                .ifBlank { "1.0" }
-            val hostGamertag = obj.jStr("hostGamertag")
-                .ifBlank { obj.jStr("gamertag") }
-                .ifBlank { obj.jStr("host") }
-                .ifBlank { "Xbox 360 Host" }
+            val version = cleanGuestText(
+                obj.jStr("version").ifBlank { obj.jStr("titleVersion") }
+            ).ifBlank { "1.0" }
+            val hostGamertag = cleanGuestText(
+                obj.jStr("host_gamertag")
+                    .ifBlank { obj.jStr("hostGamertag") }
+                    .ifBlank { obj.jStr("gamertag") }
+                    .ifBlank { obj.jStr("host") }
+            ).ifBlank { "Xbox 360 Host" }
+            val hostPresence = cleanGuestText(
+                obj.jStr("host_presence").ifBlank { obj.jStr("hostPresence") }
+            )
 
             val total = when {
                 "total" in obj -> obj.jInt("total", 0)
@@ -201,8 +254,17 @@ class XeniaWebServicesClient(
                 else -> 0
             }.coerceAtLeast(0)
 
+            val playersArray = obj.jArr("players")
+            val playerGamertags = playersArray.orEmpty().mapNotNull { elem ->
+                when (elem) {
+                    is JsonObject -> cleanGuestText(elem.jStr("gamertag")).takeIf { it.isNotEmpty() }
+                    is JsonPrimitive -> cleanGuestText(elem.contentOrNull.orEmpty()).takeIf { it.isNotEmpty() }
+                    else -> null
+                }
+            }
             val members = obj.jArr("SessionMembers")
             val players = when {
+                playersArray != null -> playersArray.size
                 "players" in obj -> obj.jInt("players", 1)
                 "filledPublicSlotsCount" in obj -> obj.jInt("filledPublicSlotsCount", 1)
                 "filledPublicSlots" in obj -> obj.jInt("filledPublicSlots", 1)
@@ -219,6 +281,8 @@ class XeniaWebServicesClient(
                 hostGamertag = hostGamertag,
                 players = players,
                 total = if (total > 0) total else players.coerceAtLeast(1),
+                hostPresence = hostPresence,
+                playerGamertags = playerGamertags,
             )
         }
     }

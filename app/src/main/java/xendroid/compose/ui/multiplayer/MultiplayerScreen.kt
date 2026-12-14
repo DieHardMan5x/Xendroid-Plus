@@ -52,11 +52,14 @@ import xendroid.compose.EmulatorHostActivity
 import xendroid.compose.R
 import xendroid.compose.core.EmulatorRuntime
 import xendroid.compose.core.LaunchToken
+import xendroid.compose.core.LiveP2pBridgeStore
 import xendroid.compose.core.MultiplayerDesyncGuard
 import xendroid.compose.core.NatProbeResult
+import xendroid.compose.core.NativeNetworkStatus
 import xendroid.compose.core.P2pSignalingClient
 import xendroid.compose.core.RelayProbe
 import xendroid.compose.core.StagedP2pInviteStore
+import xendroid.compose.core.StagedP2pWorkerStore
 import xendroid.compose.core.SystemLink
 import xendroid.compose.core.XeniaWebServicesClient
 import xendroid.compose.data.Game
@@ -101,7 +104,7 @@ fun MultiplayerScreen(
     settingsVm: SettingsViewModel,
     games: List<Game>,
     onBack: () -> Unit,
-    onPlayGame: (Game) -> Unit,
+    onPlayGame: (Game, Boolean) -> Unit,
     initialTab: String? = null,
     initialRoom: String? = null,
     initialRelay: String? = null,
@@ -239,9 +242,10 @@ fun MultiplayerScreen(
         if (natProbing) return
         natProbing = true
         natError = null
+        val stunServer = rawOf("Network|systemlink_stun_server").trim().trim('"')
         scope.launch {
             val result = withContext(Dispatchers.IO) {
-                runCatching { EmulatorRuntime.probeNatOffMain() }
+                runCatching { EmulatorRuntime.probeNatOffMain(context, stunServer) }
             }
             natProbing = false
             result.onSuccess { res ->
@@ -277,22 +281,59 @@ fun MultiplayerScreen(
     var workerSinceSeq by remember { mutableLongStateOf(0L) }
     var workerBusy by remember { mutableStateOf(false) }
     var workerPeers by remember { mutableStateOf<List<P2pSignalingClient.PeerSummary>>(emptyList()) }
+    var selectedP2pGameKey by rememberSaveable {
+        mutableStateOf(
+            filterTitleId?.let { tid -> inspectableGames.firstOrNull { it.titleId.equals(tid, true) }?.stableId }
+                ?: inspectableGames.firstOrNull()?.stableId
+        )
+    }
+    val selectedP2pGame = inspectableGames.firstOrNull { it.stableId == selectedP2pGameKey }
+        ?: filterTitleId?.let { gamesByTitle[it] }
+        ?: guardGame
+    var liveBridge by remember { mutableStateOf<LiveP2pBridgeStore.Snapshot?>(null) }
+    var emuRunning by remember { mutableStateOf(false) }
+    var previewOffer by rememberSaveable { mutableStateOf<String?>(null) }
+    var previewGenerating by remember { mutableStateOf(false) }
+    var previewError by remember { mutableStateOf<String?>(null) }
+
+    // Xbox Live connection test state
+    var liveTesting by remember { mutableStateOf(false) }
+    var liveTestStatus by remember { mutableStateOf<Pair<NoteTone, String>?>(null) }
 
     val signalingUrl = rawOf("Network|systemlink_signaling_url").trim().trim('"')
+    LaunchedEffect(section) {
+        if (section != MultiplayerSections.P2P) return@LaunchedEffect
+        while (isActive) {
+            val (running, bridge) = withContext(Dispatchers.IO) {
+                isEmuProcessRunning(context) to LiveP2pBridgeStore.readIfEmuAlive(context)
+            }
+            emuRunning = running
+            liveBridge = bridge
+            delay(2000L)
+        }
+    }
     LaunchedEffect(workerRoomActive, workerPeerToken, signalingUrl) {
         val room = workerRoomActive ?: return@LaunchedEffect
         val token = workerPeerToken ?: return@LaunchedEffect
         if (signalingUrl.isBlank()) return@LaunchedEffect
         while (isActive) {
-            signalingClient.poll(signalingUrl, room, token, workerSinceSeq).onSuccess { poll ->
-                workerSinceSeq = poll.seq
-                workerPeers = poll.peers
-                for (sig in poll.signals) {
-                    if (SystemLink.isValidP2pToken(sig.sdp)) {
-                        tokenInput = sig.sdp
-                        if (isEmuProcessRunning(context)) {
-                            forwardSignalToRunningEmu(context, sig.sdp)
-                        } else {
+            val (runningInEmu, staged) = withContext(Dispatchers.IO) {
+                isEmuProcessRunning(context) to StagedP2pWorkerStore.load(context)
+            }
+            if (staged == null) {
+                workerRoomActive = null
+                workerPeerToken = null
+                workerPeers = emptyList()
+                workerStatus = null
+                break
+            }
+            if (!runningInEmu) {
+                signalingClient.poll(signalingUrl, room, token, workerSinceSeq).onSuccess { poll ->
+                    workerSinceSeq = poll.seq
+                    workerPeers = poll.peers
+                    for (sig in poll.signals) {
+                        if (SystemLink.isValidP2pToken(sig.sdp)) {
+                            tokenInput = sig.sdp
                             StagedP2pInviteStore.stage(context, sig.sdp)
                         }
                     }
@@ -315,6 +356,8 @@ fun MultiplayerScreen(
                 logMaskIps = boolOf("Live|log_mask_ips"),
                 bindInterface = boolOf("Live|bind_interface"),
                 portOffset = intOf("Network|systemlink_port_offset"),
+                liveTesting = liveTesting,
+                liveTestStatus = liveTestStatus,
                 onToggleLive = { on ->
                     setList("Live|network_mode", if (on) "2" else "0")
                     if (on) setBool("Kernel|network_enabled", true)
@@ -324,9 +367,59 @@ fun MultiplayerScreen(
                     setText("Live|api_address", SystemLink.DEFAULT_API_ADDRESS)
                     setList("Live|network_mode", "2")
                     setBool("Kernel|network_enabled", true)
+                    liveTestStatus = null
                     settingsVm.flush()
                 },
-                onApiAddressChange = { setText("Live|api_address", it) },
+                onApiAddressChange = {
+                    setText("Live|api_address", it)
+                    liveTestStatus = null
+                },
+                onSaveApiServer = { candidate ->
+                    val norm = candidate.trim().trim('"')
+                    if (norm.isNotEmpty()) {
+                        val current = rawOf("Live|api_list").split(',')
+                            .map { it.trim().trim('"') }
+                            .filter { it.isNotEmpty() }
+                            .toMutableList()
+                        if (current.none { it.equals(norm, ignoreCase = true) }) {
+                            current.add(norm)
+                            setText("Live|api_list", current.joinToString(","))
+                            settingsVm.flush()
+                        }
+                    }
+                },
+                onRemoveApiServer = { candidate ->
+                    val norm = candidate.trim().trim('"')
+                    if (!norm.equals(SystemLink.DEFAULT_API_ADDRESS, ignoreCase = true)) {
+                        val updated = rawOf("Live|api_list").split(',')
+                            .map { it.trim().trim('"') }
+                            .filter { it.isNotEmpty() && !it.equals(norm, ignoreCase = true) }
+                        val nextList = if (updated.isEmpty()) listOf(SystemLink.DEFAULT_API_ADDRESS) else updated
+                        setText("Live|api_list", nextList.joinToString(","))
+                        if (apiAddress.equals(norm, ignoreCase = true)) {
+                            setText("Live|api_address", nextList.first())
+                        }
+                        settingsVm.flush()
+                    }
+                },
+                onTestConnection = { targetUrl ->
+                    if (!liveTesting) {
+                        liveTesting = true
+                        liveTestStatus = null
+                        scope.launch {
+                            val res = webServicesClient.testConnection(targetUrl)
+                            liveTesting = false
+                            liveTestStatus = res.fold(
+                                onSuccess = { ok ->
+                                    NoteTone.OK to context.getString(R.string.mp_live_test_ok, ok.address.ifBlank { "OK" }, ok.rttMs)
+                                },
+                                onFailure = { err ->
+                                    NoteTone.WARN to context.getString(R.string.mp_live_test_err, err.message ?: "error")
+                                },
+                            )
+                        }
+                    }
+                },
                 onUpnpChange = { setBool("Live|upnp", it) },
                 onXhttpChange = { setBool("Live|xhttp", it) },
                 onXstorageChange = { setBool("Live|xstorage_backend", it) },
@@ -348,7 +441,14 @@ fun MultiplayerScreen(
                 workerBusy = workerBusy,
                 workerStatus = workerStatus,
                 workerPeers = workerPeers,
-                matchedGame = filterTitleId?.let { gamesByTitle[it] } ?: guardGame,
+                emuRunning = emuRunning,
+                liveBridge = liveBridge,
+                previewOffer = previewOffer,
+                previewGenerating = previewGenerating,
+                previewError = previewError,
+                inspectableGames = inspectableGames,
+                selectedGame = selectedP2pGame,
+                onSelectGame = { g -> selectedP2pGameKey = g.stableId },
                 onEnableChange = { on ->
                     setBool("Network|systemlink", on)
                     if (on) {
@@ -363,6 +463,39 @@ fun MultiplayerScreen(
                 onSignalingUrlChange = { setText("Network|systemlink_signaling_url", it.trim()) },
                 onRoomCodeChange = { setText("Network|systemlink_room", SystemLink.normalizeRoomCode(it)) },
                 onTokenInputChange = { tokenInput = it },
+                onGenerateLiveOrHostOffer = {
+                    setBool("Kernel|network_enabled", true)
+                    setBool("Network|systemlink", true)
+                    setList("Network|systemlink_mode", "p2p")
+                    settingsVm.flush()
+                    if (isEmuProcessRunning(context)) {
+                        forwardCreateOfferToRunningEmu(context)
+                    } else if (selectedP2pGame != null) {
+                        onPlayGame(selectedP2pGame, true)
+                    }
+                },
+                onGeneratePreviewOffer = {
+                    if (!previewGenerating) {
+                        previewGenerating = true
+                        previewError = null
+                        val stun = rawOf("Network|systemlink_stun_server").trim().trim('"')
+                        val offset = intOf("Network|systemlink_port_offset")
+                        scope.launch {
+                            val offer = withContext(Dispatchers.IO) {
+                                runCatching {
+                                    EmulatorRuntime.createP2pOfferPreviewOffMain(stun, null, offset)
+                                }.getOrNull()
+                            }
+                            previewGenerating = false
+                            if (!offer.isNullOrBlank()) {
+                                previewOffer = offer
+                                copyToClipboard(context, "XenDroid P2P Preview", offer)
+                            } else {
+                                previewError = context.getString(R.string.mp_p2p_invalid_token)
+                            }
+                        }
+                    }
+                },
                 onCreateWorkerRoom = {
                     if (signalingUrl.isBlank()) {
                         workerStatus = NoteTone.WARN to context.getString(R.string.mp_p2p_worker_missing_url)
@@ -376,7 +509,7 @@ fun MultiplayerScreen(
                             val res = signalingClient.createRoom(
                                 baseUrl = signalingUrl,
                                 mac = mac,
-                                titleId = filterTitleId,
+                                titleId = filterTitleId ?: selectedP2pGame?.titleId,
                                 natType = natResult?.natType ?: "unknown",
                                 hasIpv6 = hasV6,
                             )
@@ -385,6 +518,17 @@ fun MultiplayerScreen(
                                 workerRoomActive = created.room
                                 workerPeerToken = created.token
                                 workerSinceSeq = 0L
+                                StagedP2pWorkerStore.save(
+                                    context,
+                                    StagedP2pWorkerStore.WorkerSession(
+                                        baseUrl = signalingUrl,
+                                        room = created.room,
+                                        peerId = created.peerId,
+                                        token = created.token,
+                                        virtualIp = created.virtualIp,
+                                        isHost = true,
+                                    ),
+                                )
                                 setBool("Kernel|network_enabled", true)
                                 setBool("Network|systemlink", true)
                                 setList("Network|systemlink_mode", "p2p")
@@ -421,7 +565,7 @@ fun MultiplayerScreen(
                                 baseUrl = signalingUrl,
                                 roomCode = normRoom,
                                 mac = mac,
-                                titleId = filterTitleId,
+                                titleId = filterTitleId ?: selectedP2pGame?.titleId,
                                 natType = natResult?.natType ?: "unknown",
                                 hasIpv6 = hasV6,
                             )
@@ -431,6 +575,17 @@ fun MultiplayerScreen(
                                 workerPeerToken = joined.token
                                 workerSinceSeq = 0L
                                 workerPeers = joined.peers
+                                StagedP2pWorkerStore.save(
+                                    context,
+                                    StagedP2pWorkerStore.WorkerSession(
+                                        baseUrl = signalingUrl,
+                                        room = normRoom,
+                                        peerId = joined.peerId,
+                                        token = joined.token,
+                                        virtualIp = joined.virtualIp,
+                                        isHost = false,
+                                    ),
+                                )
                                 setBool("Kernel|network_enabled", true)
                                 setBool("Network|systemlink", true)
                                 setList("Network|systemlink_mode", "p2p")
@@ -447,6 +602,20 @@ fun MultiplayerScreen(
                                     err.message ?: "error",
                                 )
                             }
+                        }
+                    }
+                },
+                onLeaveWorkerRoom = {
+                    val room = workerRoomActive
+                    val token = workerPeerToken
+                    workerRoomActive = null
+                    workerPeerToken = null
+                    workerPeers = emptyList()
+                    workerStatus = null
+                    StagedP2pWorkerStore.clear(context)
+                    if (!room.isNullOrBlank() && !token.isNullOrBlank() && signalingUrl.isNotBlank()) {
+                        scope.launch {
+                            signalingClient.leaveRoom(signalingUrl, room, token)
                         }
                     }
                 },
@@ -507,19 +676,23 @@ fun MultiplayerScreen(
                         else -> toast.show(context.getString(R.string.mp_p2p_invalid_token))
                     }
                 },
-                onCopyDeepLink = {
-                    val parsed = SystemLink.parseJoinInput(tokenInput)
+                onCopyCode = { rawToken ->
+                    copyToClipboard(context, "XenDroid P2P Code", rawToken)
+                    toast.show(context.getString(R.string.mp_invite_copied))
+                },
+                onCopyDeepLink = { rawToken ->
+                    val parsed = SystemLink.parseJoinInput(rawToken.ifBlank { tokenInput })
                     val inviteObj = when {
                         parsed != null -> parsed
                         !workerRoomActive.isNullOrBlank() -> SystemLink.JoinInvite.WorkerRoom(
                             room = workerRoomActive!!,
                             signalingUrl = signalingUrl.ifBlank { null },
-                            titleId = filterTitleId,
+                            titleId = filterTitleId ?: selectedP2pGame?.titleId,
                         )
                         rawOf("Network|systemlink_room").isNotBlank() -> SystemLink.JoinInvite.WorkerRoom(
                             room = rawOf("Network|systemlink_room"),
                             signalingUrl = signalingUrl.ifBlank { null },
-                            titleId = filterTitleId,
+                            titleId = filterTitleId ?: selectedP2pGame?.titleId,
                         )
                         else -> null
                     }
@@ -531,12 +704,21 @@ fun MultiplayerScreen(
                         toast.show(context.getString(R.string.mp_p2p_invalid_token))
                     }
                 },
+                onShareToken = { rawToken ->
+                    val parsed = SystemLink.parseJoinInput(rawToken)
+                    val body = if (parsed != null) {
+                        "$rawToken\n\n${SystemLink.buildJoinUri(parsed)}"
+                    } else {
+                        rawToken
+                    }
+                    shareText(context, context.getString(R.string.mp_p2p_share_code), body)
+                },
                 onLaunchGame = { g ->
                     setBool("Kernel|network_enabled", true)
                     setBool("Network|systemlink", true)
                     setList("Network|systemlink_mode", "p2p")
                     settingsVm.flush()
-                    onPlayGame(g)
+                    onPlayGame(g, false)
                 },
             )
         },
@@ -559,7 +741,7 @@ fun MultiplayerScreen(
                     setBool("Kernel|network_enabled", true)
                     setList("Live|network_mode", "2")
                     settingsVm.flush()
-                    onPlayGame(game)
+                    onPlayGame(game, false)
                 },
             )
         },
@@ -628,9 +810,14 @@ private fun XboxLiveBody(
     logMaskIps: Boolean,
     bindInterface: Boolean,
     portOffset: Int,
+    liveTesting: Boolean,
+    liveTestStatus: Pair<NoteTone, String>?,
     onToggleLive: (Boolean) -> Unit,
     onUsePublicServer: () -> Unit,
     onApiAddressChange: (String) -> Unit,
+    onSaveApiServer: (String) -> Unit,
+    onRemoveApiServer: (String) -> Unit,
+    onTestConnection: (String) -> Unit,
     onUpnpChange: (Boolean) -> Unit,
     onXhttpChange: (Boolean) -> Unit,
     onXstorageChange: (Boolean) -> Unit,
@@ -643,6 +830,11 @@ private fun XboxLiveBody(
     val isCleartextHttp = apiInput.trim().lowercase().startsWith("http://")
     val presets = remember(apiList) {
         apiList.split(',').map { it.trim().trim('"') }.filter { it.isNotEmpty() }.distinct()
+    }
+    val canRemoveSelected = apiInput.trim().let { cur ->
+        cur.isNotBlank() &&
+            !cur.equals(SystemLink.DEFAULT_API_ADDRESS, ignoreCase = true) &&
+            presets.any { it.equals(cur, ignoreCase = true) }
     }
 
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -670,6 +862,17 @@ private fun XboxLiveBody(
                         onUsePublicServer()
                     },
                 )
+                XdButton(
+                    text = stringResource(if (liveTesting) R.string.mp_live_testing else R.string.mp_live_test_btn),
+                    icon = XdIcons.refresh,
+                    kind = XdButtonKind.SECONDARY,
+                    size = XdButtonSize.SM,
+                    enabled = !liveTesting && apiInput.isNotBlank(),
+                    onClick = { onTestConnection(apiInput.trim()) },
+                )
+            }
+            liveTestStatus?.let { (tone, msg) ->
+                XdNote(msg, tone = tone)
             }
             Text(stringResource(R.string.mp_live_api_label), style = XdText.small, color = Xd.colors.fg2)
             XdTextInput(
@@ -682,7 +885,28 @@ private fun XboxLiveBody(
                 modifier = Modifier.fillMaxWidth(),
                 width = 520.dp,
             )
-            if (presets.size > 1) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                XdButton(
+                    text = stringResource(R.string.mp_live_save_server),
+                    icon = XdIcons.plus,
+                    kind = XdButtonKind.SECONDARY,
+                    size = XdButtonSize.SM,
+                    enabled = apiInput.isNotBlank() && presets.none { it.equals(apiInput.trim(), ignoreCase = true) },
+                    onClick = { onSaveApiServer(apiInput) },
+                )
+                XdButton(
+                    text = stringResource(R.string.mp_live_remove_server),
+                    icon = XdIcons.trash,
+                    kind = XdButtonKind.GHOST,
+                    size = XdButtonSize.SM,
+                    enabled = canRemoveSelected,
+                    onClick = { onRemoveApiServer(apiInput) },
+                )
+            }
+            if (presets.isNotEmpty()) {
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -760,7 +984,14 @@ private fun SystemLinkP2pBody(
     workerBusy: Boolean,
     workerStatus: Pair<NoteTone, String>?,
     workerPeers: List<P2pSignalingClient.PeerSummary>,
-    matchedGame: Game?,
+    emuRunning: Boolean,
+    liveBridge: LiveP2pBridgeStore.Snapshot?,
+    previewOffer: String?,
+    previewGenerating: Boolean,
+    previewError: String?,
+    inspectableGames: List<Game>,
+    selectedGame: Game?,
+    onSelectGame: (Game) -> Unit,
     onEnableChange: (Boolean) -> Unit,
     onModeChange: (String) -> Unit,
     onUpnpChange: (Boolean) -> Unit,
@@ -768,17 +999,77 @@ private fun SystemLinkP2pBody(
     onSignalingUrlChange: (String) -> Unit,
     onRoomCodeChange: (String) -> Unit,
     onTokenInputChange: (String) -> Unit,
+    onGenerateLiveOrHostOffer: () -> Unit,
+    onGeneratePreviewOffer: () -> Unit,
     onCreateWorkerRoom: () -> Unit,
     onJoinWorkerRoom: () -> Unit,
+    onLeaveWorkerRoom: () -> Unit,
     onPasteFriendCode: () -> Unit,
     onConnectP2p: () -> Unit,
-    onCopyDeepLink: () -> Unit,
+    onCopyCode: (String) -> Unit,
+    onCopyDeepLink: (String) -> Unit,
+    onShareToken: (String) -> Unit,
     onLaunchGame: (Game) -> Unit,
 ) {
     var sigInput by remember(signalingUrl) { mutableStateOf(signalingUrl) }
     var roomInput by remember(roomCode) { mutableStateOf(roomCode) }
 
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        XdCard(title = stringResource(R.string.mp_p2p_status_title), icon = XdIcons.bolt) {
+            if (liveBridge == null) {
+                XdNote(stringResource(R.string.mp_p2p_status_idle), tone = NoteTone.INFO)
+            } else {
+                val summary = NativeNetworkStatus.formatCompactSummary(liveBridge.p2p, liveBridge.netplay)
+                    ?: stringResource(R.string.mp_p2p_no_peers)
+                XdNote(summary, tone = NoteTone.OK)
+                if (liveBridge.workerStatus.isNotBlank()) {
+                    XdNote(liveBridge.workerStatus, tone = NoteTone.INFO)
+                }
+                val liveInvite = liveBridge.lastInvite.trim()
+                if (liveInvite.isNotBlank()) {
+                    Text(
+                        text = liveInvite,
+                        style = XdText.monoSm,
+                        color = Xd.colors.fg2,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        XdButton(
+                            text = stringResource(R.string.mp_p2p_copy_code),
+                            icon = XdIcons.copy,
+                            kind = XdButtonKind.SECONDARY,
+                            size = XdButtonSize.SM,
+                            onClick = { onCopyCode(liveInvite) },
+                        )
+                        XdButton(
+                            text = stringResource(R.string.mp_p2p_copy_link),
+                            icon = XdIcons.link,
+                            kind = XdButtonKind.SECONDARY,
+                            size = XdButtonSize.SM,
+                            onClick = { onCopyDeepLink(liveInvite) },
+                        )
+                        XdButton(
+                            text = stringResource(R.string.mp_p2p_share_code),
+                            icon = XdIcons.share,
+                            kind = XdButtonKind.GHOST,
+                            size = XdButtonSize.SM,
+                            onClick = { onShareToken(liveInvite) },
+                        )
+                    }
+                }
+                val livePeers = liveBridge.p2p?.peers.orEmpty()
+                if (livePeers.isNotEmpty()) {
+                    XdKv(
+                        listOf(stringResource(R.string.mp_p2p_peers_count, livePeers.size) to livePeers.joinToString(", ") { "${it.virtualIp} (${it.state})" }),
+                    )
+                }
+            }
+        }
+
         XdCard(title = stringResource(R.string.mp_p2p_card), icon = XdIcons.wifi) {
             Text(stringResource(R.string.mp_p2p_desc), style = XdText.small, color = Xd.colors.fg2)
             XdListRow(
@@ -814,6 +1105,90 @@ private fun SystemLinkP2pBody(
                     )
                 },
             )
+            if (inspectableGames.isNotEmpty()) {
+                Text(stringResource(R.string.mp_p2p_select_game), style = XdText.small, color = Xd.colors.fg2)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    for (game in inspectableGames.take(12)) {
+                        XdChip(
+                            text = game.name,
+                            selected = selectedGame?.stableId == game.stableId,
+                            onClick = { onSelectGame(game) },
+                        )
+                    }
+                }
+            }
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (emuRunning) {
+                    XdButton(
+                        text = stringResource(R.string.mp_p2p_generate_offer),
+                        icon = XdIcons.plus,
+                        kind = XdButtonKind.PRIMARY,
+                        size = XdButtonSize.SM,
+                        onClick = onGenerateLiveOrHostOffer,
+                    )
+                } else if (selectedGame != null) {
+                    XdButton(
+                        text = stringResource(R.string.mp_p2p_generate_host),
+                        icon = XdIcons.play,
+                        kind = XdButtonKind.PRIMARY,
+                        size = XdButtonSize.SM,
+                        onClick = onGenerateLiveOrHostOffer,
+                    )
+                }
+                XdButton(
+                    text = stringResource(if (previewGenerating) R.string.mp_p2p_generating else R.string.mp_p2p_preview_offer),
+                    icon = XdIcons.bolt,
+                    kind = XdButtonKind.SECONDARY,
+                    size = XdButtonSize.SM,
+                    enabled = !previewGenerating,
+                    onClick = onGeneratePreviewOffer,
+                )
+            }
+            if (previewError != null) {
+                XdNote(previewError, tone = NoteTone.WARN)
+            }
+            if (!previewOffer.isNullOrBlank()) {
+                XdNote(stringResource(R.string.mp_p2p_preview_note), tone = NoteTone.INFO)
+                Text(
+                    text = previewOffer,
+                    style = XdText.monoSm,
+                    color = Xd.colors.fg2,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    XdButton(
+                        text = stringResource(R.string.mp_p2p_copy_code),
+                        icon = XdIcons.copy,
+                        kind = XdButtonKind.SECONDARY,
+                        size = XdButtonSize.SM,
+                        onClick = { onCopyCode(previewOffer) },
+                    )
+                    XdButton(
+                        text = stringResource(R.string.mp_p2p_copy_link),
+                        icon = XdIcons.link,
+                        kind = XdButtonKind.SECONDARY,
+                        size = XdButtonSize.SM,
+                        onClick = { onCopyDeepLink(previewOffer) },
+                    )
+                    XdButton(
+                        text = stringResource(R.string.mp_p2p_share_code),
+                        icon = XdIcons.share,
+                        kind = XdButtonKind.GHOST,
+                        size = XdButtonSize.SM,
+                        onClick = { onShareToken(previewOffer) },
+                    )
+                }
+            }
         }
 
         XdCard(title = stringResource(R.string.mp_p2p_code_label), icon = XdIcons.link) {
@@ -844,24 +1219,39 @@ private fun SystemLinkP2pBody(
                     onClick = onConnectP2p,
                 )
                 XdButton(
+                    text = stringResource(R.string.mp_p2p_copy_code),
+                    icon = XdIcons.copy,
+                    kind = XdButtonKind.GHOST,
+                    size = XdButtonSize.SM,
+                    enabled = tokenInput.isNotBlank(),
+                    onClick = { onCopyCode(tokenInput.trim()) },
+                )
+                XdButton(
                     text = stringResource(R.string.mp_p2p_copy_link),
-                    icon = XdIcons.share,
+                    icon = XdIcons.link,
                     kind = XdButtonKind.GHOST,
                     size = XdButtonSize.SM,
                     enabled = tokenInput.isNotBlank() || !workerRoomActive.isNullOrBlank() || roomInput.isNotBlank(),
-                    onClick = onCopyDeepLink,
+                    onClick = { onCopyDeepLink(tokenInput.trim()) },
                 )
-                if (matchedGame != null) {
+                XdButton(
+                    text = stringResource(R.string.mp_p2p_share_code),
+                    icon = XdIcons.share,
+                    kind = XdButtonKind.GHOST,
+                    size = XdButtonSize.SM,
+                    enabled = tokenInput.isNotBlank(),
+                    onClick = { onShareToken(tokenInput.trim()) },
+                )
+                if (selectedGame != null) {
                     XdButton(
-                        text = stringResource(R.string.lib_play) + " · ${matchedGame.name}",
+                        text = stringResource(R.string.lib_play) + " · ${selectedGame.name}",
                         icon = XdIcons.play,
                         kind = XdButtonKind.PRIMARY,
                         size = XdButtonSize.SM,
-                        onClick = { onLaunchGame(matchedGame) },
+                        onClick = { onLaunchGame(selectedGame) },
                     )
                 }
             }
-            XdNote(stringResource(R.string.mp_p2p_status_idle), tone = NoteTone.INFO)
         }
 
         XdCard(title = stringResource(R.string.mp_p2p_worker_card), icon = XdIcons.cloud) {
@@ -908,6 +1298,16 @@ private fun SystemLinkP2pBody(
                     enabled = !workerBusy,
                     onClick = onJoinWorkerRoom,
                 )
+                if (!workerRoomActive.isNullOrBlank()) {
+                    XdButton(
+                        text = stringResource(R.string.mp_p2p_worker_leave),
+                        icon = XdIcons.x,
+                        kind = XdButtonKind.DANGER,
+                        size = XdButtonSize.SM,
+                        enabled = !workerBusy,
+                        onClick = onLeaveWorkerRoom,
+                    )
+                }
             }
             workerStatus?.let { (tone, msg) -> XdNote(msg, tone = tone) }
             if (workerPeers.isNotEmpty()) {
@@ -969,6 +1369,7 @@ private fun LobbyBrowserBody(
                 trailing = "${title.lobbyCount} · ${title.activePlayers}",
             ) {
                 for ((idx, session) in title.sessions.withIndex()) {
+                    val presenceSuffix = session.hostPresence.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
                     XdListRow(
                         title = stringResource(R.string.mp_lobbies_host, session.hostGamertag),
                         subtitle = stringResource(
@@ -976,7 +1377,7 @@ private fun LobbyBrowserBody(
                             title.titleId,
                             session.mediaId.ifBlank { "—" },
                             session.version,
-                        ) + " · " + stringResource(R.string.mp_lobbies_players, session.players, session.total),
+                        ) + " · " + stringResource(R.string.mp_lobbies_players, session.players, session.total) + presenceSuffix,
                         divider = idx < title.sessions.lastIndex,
                         actions = {
                             if (matched != null) {
@@ -1187,10 +1588,19 @@ private fun NatAndGuardBody(
                     else -> stringResource(R.string.mp_nat_blocked) to NoteTone.WARN
                 }
                 XdNote(summary, tone = tone)
+                val upnpLabel = when {
+                    natResult.upnpAvailable && !natResult.upnpDoubleNat ->
+                        stringResource(R.string.mp_nat_upnp_ok, natResult.upnpWanIp.ifBlank { natResult.upnpStatus })
+                    natResult.upnpDoubleNat ->
+                        stringResource(R.string.mp_nat_upnp_double, natResult.upnpWanIp.ifBlank { natResult.upnpStatus })
+                    else ->
+                        stringResource(R.string.mp_nat_upnp_none, natResult.upnpError.ifBlank { natResult.upnpStatus })
+                }
                 XdKv(listOfNotNull(
                     stringResource(R.string.mp_nat_rtt, natResult.rttMs) to if (natResult.ipv4Reachable) "${natResult.mappedV4}:${natResult.mappedV4Port}" else "—",
                     (if (natResult.ipv6Reachable) stringResource(R.string.mp_nat_ipv6_ok, natResult.mappedV6.ifBlank { natResult.localV6 })
                     else stringResource(R.string.mp_nat_ipv6_no)) to (if (natResult.ipv6Reachable) "OK" else "IPv4"),
+                    upnpLabel to (if (natResult.upnpAvailable) "UPnP" else natResult.upnpStatus),
                 ))
             }
         }
@@ -1253,6 +1663,26 @@ private fun forwardSignalToRunningEmu(context: Context, signal: String) {
         addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_NEW_TASK)
     }
     runCatching { context.startActivity(intent) }
+}
+
+private fun forwardCreateOfferToRunningEmu(context: Context) {
+    val intent = Intent(context, EmulatorHostActivity::class.java).apply {
+        action = EmulatorHostActivity.ACTION_CREATE_P2P_OFFER
+        putExtra(EmulatorHostActivity.EXTRA_LAUNCH_TOKEN, LaunchToken.get(context.filesDir))
+        addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    runCatching { context.startActivity(intent) }
+}
+
+private fun shareText(context: Context, title: String, body: String) {
+    val send = Intent(Intent.ACTION_SEND).apply {
+        type = "text/plain"
+        putExtra(Intent.EXTRA_TEXT, body)
+    }
+    val chooser = Intent.createChooser(send, title).apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    runCatching { context.startActivity(chooser) }
 }
 
 private fun copyToClipboard(context: Context, label: String, text: String) {

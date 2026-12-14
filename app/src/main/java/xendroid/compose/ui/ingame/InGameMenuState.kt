@@ -106,6 +106,8 @@ enum class InGameAction(val kind: RowKind) {
     // Session
     /** XSAV v3 per-game save states overlay (6 slots with thumbnails and undo). */
     SAVE_STATES(RowKind.BUTTON),
+    /** In-game P2P / Netplay status, offer generation, and remote invite panel. */
+    MULTIPLAYER_P2P(RowKind.BUTTON),
     VOLUME(RowKind.SLIDER), MUTE(RowKind.TOGGLE),
     /** Round 2: whether opening the menu pauses the game (every game). */
     PAUSE_ON_OPEN(RowKind.TOGGLE),
@@ -164,6 +166,7 @@ val inGamePageGroups: Map<InGamePage, List<MenuGroup>> = mapOf(
     ),
     InGamePage.SESSION to listOf(
         MenuGroup(R.string.menu_group_save_states, listOf(InGameAction.SAVE_STATES)),
+        MenuGroup(R.string.mp_hub_title, listOf(InGameAction.MULTIPLAYER_P2P)),
         MenuGroup(R.string.menu_group_sound, listOf(InGameAction.VOLUME, InGameAction.MUTE)),
         MenuGroup(R.string.menu_group_game_changes, listOf(InGameAction.AUTO_SAVE, InGameAction.UNDO_SESSION, InGameAction.MAKE_GLOBAL)),
         MenuGroup(R.string.menu_group_menu, listOf(InGameAction.PAUSE_ON_OPEN)),

@@ -1,5 +1,6 @@
 package xendroid.compose.core
 
+import android.content.Context
 import android.util.Log
 import xendroid.compose.Application
 import xendroid.compose.Emulator
@@ -54,10 +55,43 @@ object EmulatorRuntime {
     /** The native singleton once loaded; null before ensureLoaded() on delay devices. */
     val emulator: Emulator? get() = Emulator.get
 
-    /** Runs native STUN + UPnP NAT probe off the main thread without requiring a booted game. */
-    fun probeNatOffMain(): NatProbeResult? {
+    /**
+     * Runs native STUN + UPnP IGD NAT probe off the main thread without requiring a booted game.
+     * Acquires a temporary Wi-Fi MulticastLock when [context] is provided so SSDP UPnP discovery works.
+     */
+    fun probeNatOffMain(context: Context? = null, stunServer: String = ""): NatProbeResult? {
         ensureLoaded()
-        val raw = emulator?.p2p_nat_probe() ?: return null
-        return NativeNetworkStatus.parseNatProbe(raw)
+        val emu = emulator ?: return null
+        val lock = context?.let { runCatching { SystemLink.multicastLock(it) }.getOrNull() }
+        val acquired = lock?.let { runCatching { it.acquire(); true }.getOrDefault(false) } ?: false
+        return try {
+            val raw = if (context != null || stunServer.isNotBlank()) {
+                val localV4 = SystemLink.collectLocalInterfaceAddresses()
+                    .firstOrNull { !it.isIpv6 }?.ip.orEmpty()
+                emu.p2p_probe_nat_config(stunServer, localV4)
+            } else {
+                emu.p2p_nat_probe()
+            }
+            NativeNetworkStatus.parseNatProbe(raw)
+        } finally {
+            if (acquired) {
+                runCatching { lock?.release() }
+            }
+        }
+    }
+
+    /**
+     * Gathers a preview `XDP2O:...` ICE offer off the main thread in `:main` and immediately
+     * tears down the preview agent so no background sockets or threads leak.
+     */
+    fun createP2pOfferPreviewOffMain(
+        stunServer: String = "",
+        localAddrsCsv: String? = null,
+        portOffset: Int = 0,
+    ): String? {
+        ensureLoaded()
+        val csv = localAddrsCsv ?: SystemLink.collectLocalAddrsCsv()
+        return emulator?.p2p_create_offer_preview(stunServer, csv, portOffset.coerceIn(0, 2000))
+            ?.takeIf { SystemLink.isValidP2pToken(it) }
     }
 }

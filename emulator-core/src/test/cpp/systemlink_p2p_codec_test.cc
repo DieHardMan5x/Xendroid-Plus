@@ -291,6 +291,7 @@ void TestSourceWiring(const std::string& cpp_root) {
          std::string::npos);
   assert(sl.find("P2pActive()") != std::string::npos);
   assert(sl.find("UnwrapP2pLoopbackPacket") != std::string::npos);
+  assert(sl.find("UpnpEnabled()") != std::string::npos);
 
   const std::string upnp =
       ReadFile(cpp_root + "/xenia/src/xenia/kernel/net/upnp_manager.cc");
@@ -302,6 +303,24 @@ void TestSourceWiring(const std::string& cpp_root) {
       ReadFile(cpp_root + "/xenia/src/xenia/kernel/net/p2p_manager.cc");
   assert(p2p_mgr.find("JUICE_CONCURRENCY_MODE_POLL") != std::string::npos);
   assert(p2p_mgr.find("EnqueueDestroy") != std::string::npos);
+  assert(p2p_mgr.find("LastGeneratedInvite") != std::string::npos);
+  assert(p2p_mgr.find("\\\"last_invite\\\"") != std::string::npos);
+  assert(p2p_mgr.find("EnsureUpnpMapping") != std::string::npos);
+
+  const std::string nat_tr =
+      ReadFile(cpp_root + "/xenia/src/xenia/kernel/net/nat_traversal.cc");
+  assert(nat_tr.find("ProbeNatWithUpnpJson") != std::string::npos);
+  assert(nat_tr.find("\\\"upnp_status\\\"") != std::string::npos);
+  assert(nat_tr.find("\\\"upnp_available\\\"") != std::string::npos);
+  assert(nat_tr.find("\\\"upnp_double_nat\\\"") != std::string::npos);
+  assert(nat_tr.find("\\\"upnp_wan_ip\\\"") != std::string::npos);
+
+  const std::string xsock =
+      ReadFile(cpp_root + "/xenia/src/xenia/kernel/xsocket.cc");
+  assert(xsock.find("buf[0] == 'X' && buf[1] == 'D' && buf[2] == 'P'") !=
+         std::string::npos);
+  assert(xsock.find("UpnpEnabled()") != std::string::npos);
+  assert(xsock.find("AsyncUpnpState") != std::string::npos);
 }
 
 }  // namespace

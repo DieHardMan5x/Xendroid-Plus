@@ -53,6 +53,12 @@
     <string name="mp_live_xhttp_sub">Necessário em alguns títulos para notícias, playlists ou dados dinâmicos.</string>
     <string name="mp_live_port_offset">Port Offset (0–2000)</string>
     <string name="mp_live_port_offset_sub">Evita conflitos de porta quando dois aparelhos dividem o mesmo roteador.</string>
+    <string name="mp_live_test_btn">Testar Conexão</string>
+    <string name="mp_live_testing">Testando conexão…</string>
+    <string name="mp_live_test_ok">Conectado · IP público %1$s (%2$d ms)</string>
+    <string name="mp_live_test_err">Falha na conexão (%1$s)</string>
+    <string name="mp_live_save_server">Salvar na Lista</string>
+    <string name="mp_live_remove_server">Remover Selecionado</string>
 
     <string name="mp_p2p_card">System Link P2P (Sem Relay)</string>
     <string name="mp_p2p_desc">Túnel UDP direto ponto-a-ponto ICE/STUN em 10.251.0.0/24 sem servidor relay de pacotes de jogo.</string>
@@ -78,6 +84,20 @@
     <string name="mp_p2p_invalid_token">Informe um token XDP2O:, XDP2A: ou link xendroid://join válido.</string>
     <string name="mp_p2p_status_title">Status P2P &amp; Netplay ao Vivo</string>
     <string name="mp_p2p_status_idle">Nenhuma sessão de jogo ativa. Convites P2P gerados ficam prontos para o próximo lançamento.</string>
+    <string name="mp_p2p_generate_host">Gerar Código P2P (Iniciar Host)</string>
+    <string name="mp_p2p_preview_offer">Pré-Gerar Código ICE</string>
+    <string name="mp_p2p_preview_note">Código de teste ICE gerado. Para partida real, gere com o jogo aberto.</string>
+    <string name="mp_p2p_generating">Coletando candidatos ICE…</string>
+    <string name="mp_p2p_select_game">Jogo para Iniciar</string>
+    <string name="mp_p2p_share_code">Compartilhar</string>
+    <string name="mp_p2p_copy_code">Copiar Código</string>
+    <string name="mp_p2p_answer_generated_label">Resposta Gerada para o Host (XDP2A:)</string>
+    <string name="mp_p2p_worker_leave">Sair da Sala</string>
+    <string name="mp_p2p_worker_auto_active">Worker %1$s automático ativo · %2$d pares</string>
+    <string name="mp_p2p_peers_count">Pares (%1$d)</string>
+    <string name="mp_p2p_disconnect_peer">Desconectar</string>
+    <string name="mp_p2p_reset">Reiniciar P2P</string>
+    <string name="mp_p2p_no_peers">Nenhum par P2P remoto conectado ainda.</string>
 
     <string name="mp_lobbies_card">Salas Abertas (Xenia-WebServices)</string>
     <string name="mp_lobbies_refresh">Atualizar Salas</string>
@@ -108,6 +128,10 @@
     <string name="mp_nat_ipv6_ok">IPv6 P2P acessível (%1$s)</string>
     <string name="mp_nat_ipv6_no">IPv6 P2P indisponível (somente IPv4)</string>
     <string name="mp_nat_rtt">Latência STUN: %1$d ms</string>
+    <string name="mp_nat_upnp_ok">UPnP IGD disponível (%1$s)</string>
+    <string name="mp_nat_upnp_double">UPnP IGD atrás de Duplo NAT (%1$s)</string>
+    <string name="mp_nat_upnp_none">UPnP IGD indisponível (%1$s)</string>
+    <string name="mp_settings_summary">Modo atual: %1$s</string>
 
     <string name="mp_guard_card">Guarda de Compatibilidade &amp; Desync</string>
     <string name="mp_guard_desc">Verifica patches, plugins, Media ID e Title Update antes de entrar em partidas multiplayer.</string>

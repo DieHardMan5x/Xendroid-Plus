@@ -174,8 +174,10 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
         const val ACTION_RELAUNCH_GAME = "xendroid.intent.action.RELAUNCH_GAME"
         /** Live P2P invite/answer injection from deep-links or Multiplayer Hub into running :emu. */
         const val ACTION_APPLY_P2P_SIGNAL = "xendroid.intent.action.APPLY_P2P_SIGNAL"
+        const val ACTION_CREATE_P2P_OFFER = "xendroid.intent.action.CREATE_P2P_OFFER"
         const val EXTRA_P2P_SIGNAL = "p2p_signal"
         const val EXTRA_P2P_INVITE = "p2p_invite"
+        const val EXTRA_P2P_AUTO_HOST_OFFER = "p2p_auto_host_offer"
         /** R4 "Start with…": command-line cvars for this launch only, honoured with this app's
          *  [xendroid.compose.core.LaunchToken] and after [xendroid.compose.core.LaunchOptions.sanitize]. */
         const val EXTRA_LAUNCH_ARGS = "launch_args"
@@ -606,6 +608,18 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
     private val hostKeymapVm by lazy { xendroid.compose.ui.keymap.KeymapViewModel(KeymapStore(applicationContext)) }
     private val menuLogSessions = mutableStateOf<List<SessionLogs.Session>>(emptyList())
     private val menuNetworkSummary = mutableStateOf<String?>(null)
+    private val multiplayerOverlayOpen = mutableStateOf(false)
+    private val liveP2pStatus = mutableStateOf<xendroid.compose.core.P2pStatusSnapshot?>(null)
+    private val liveNetplayStatus = mutableStateOf<xendroid.compose.core.NetplayStatusSnapshot?>(null)
+    private val liveGeneratedInvite = mutableStateOf<String?>(null)
+    private val liveWorkerSummary = mutableStateOf<String?>(null)
+    private val liveWorkerRoom = mutableStateOf("")
+    private val multiplayerOverlayBusy = mutableStateOf(false)
+    private val multiplayerOverlayFeedback = mutableStateOf<Pair<String, Boolean>?>(null)
+    private val workerStop = java.util.concurrent.atomic.AtomicBoolean(false)
+    private var workerJob: kotlinx.coroutines.Job? = null
+    private var bridgeJob: kotlinx.coroutines.Job? = null
+    @Volatile private var workerCoordinator: xendroid.compose.core.P2pWorkerCoordinator? = null
     private val presentationState = mutableStateOf(PresentationState())
     private val fgGovernor = xendroid.compose.core.FrameGenerationGovernor()
     private val fgBudgetLabel = mutableStateOf<String?>(null)
@@ -1089,6 +1103,15 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
      *  instead of silently showing the running one. */
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        if (intent.action == ACTION_CREATE_P2P_OFFER) {
+            val tokenOk = xendroid.compose.core.LaunchToken.matches(filesDir, intent.getStringExtra(EXTRA_LAUNCH_TOKEN))
+            if (tokenOk && bootedState.value) {
+                lifecycleScope.launch(Dispatchers.IO) {
+                    createLiveP2pOffer(openOverlay = true)
+                }
+            }
+            return
+        }
         if (intent.action == ACTION_APPLY_P2P_SIGNAL) {
             val tokenOk = xendroid.compose.core.LaunchToken.matches(filesDir, intent.getStringExtra(EXTRA_LAUNCH_TOKEN))
             val signal = intent.getStringExtra(EXTRA_P2P_SIGNAL)?.trim().orEmpty()
@@ -1106,26 +1129,189 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
         }
     }
 
-    private suspend fun handleLiveP2pSignal(signal: String) {
+    private fun copyTextToClipboard(label: String, value: String) {
+        val cm = getSystemService(CLIPBOARD_SERVICE) as? android.content.ClipboardManager ?: return
+        cm.setPrimaryClip(ClipData.newPlainText(label, value))
+    }
+
+    private suspend fun refreshLiveNetworkStatus(writeBridge: Boolean = true) {
+        if (!bootedState.value) return
+        val p2pRaw = runCatching { session.p2pStatusJson() }.getOrNull()
+        val netRaw = runCatching { session.netplayStatusJson() }.getOrNull()
+        val p2p = xendroid.compose.core.NativeNetworkStatus.parseP2pStatus(p2pRaw)
+        val netplay = xendroid.compose.core.NativeNetworkStatus.parseNetplayStatus(netRaw)
+        val summary = xendroid.compose.core.NativeNetworkStatus.formatCompactSummary(p2p, netplay)
+        val effectiveInvite = liveGeneratedInvite.value?.takeIf { it.isNotBlank() }
+            ?: p2p?.lastInvite?.takeIf { it.isNotBlank() }.orEmpty()
+        withContext(Dispatchers.Main) {
+            liveP2pStatus.value = p2p
+            liveNetplayStatus.value = netplay
+            menuNetworkSummary.value = summary
+            if (liveGeneratedInvite.value.isNullOrBlank() && effectiveInvite.isNotBlank()) {
+                liveGeneratedInvite.value = effectiveInvite
+            }
+        }
+        if (writeBridge) {
+            xendroid.compose.core.LiveP2pBridgeStore.write(
+                context = applicationContext,
+                pid = android.os.Process.myPid(),
+                p2pJson = p2pRaw,
+                netplayJson = netRaw,
+                lastInvite = effectiveInvite,
+                workerRoom = liveWorkerRoom.value,
+                workerStatus = liveWorkerSummary.value.orEmpty(),
+            )
+        }
+    }
+
+    private fun openMultiplayerOverlay() {
+        multiplayerOverlayFeedback.value = null
+        multiplayerOverlayOpen.value = true
+        lifecycleScope.launch(Dispatchers.IO) {
+            refreshLiveNetworkStatus()
+        }
+    }
+
+    private suspend fun createLiveP2pOffer(openOverlay: Boolean) {
+        withContext(Dispatchers.Main) {
+            multiplayerOverlayBusy.value = true
+            multiplayerOverlayFeedback.value = null
+        }
+        val offer = runCatching { session.createPeerOffer() }.getOrNull()
+        withContext(Dispatchers.Main) {
+            multiplayerOverlayBusy.value = false
+            if (!offer.isNullOrBlank()) {
+                liveGeneratedInvite.value = offer
+                copyTextToClipboard("XenDroid P2P Offer", offer)
+                val msg = getString(R.string.mp_p2p_offer_ready)
+                multiplayerOverlayFeedback.value = msg to false
+                if (openOverlay) multiplayerOverlayOpen.value = true
+                Toast.makeText(this@EmulatorHostActivity, msg, Toast.LENGTH_LONG).show()
+            } else {
+                val err = getString(R.string.mp_p2p_invalid_token)
+                multiplayerOverlayFeedback.value = err to true
+                if (openOverlay) multiplayerOverlayOpen.value = true
+                Toast.makeText(this@EmulatorHostActivity, err, Toast.LENGTH_LONG).show()
+            }
+        }
+        refreshLiveNetworkStatus()
+    }
+
+    private suspend fun handleLiveP2pSignal(rawSignal: String) {
+        val parsed = xendroid.compose.core.SystemLink.parseJoinInput(rawSignal)
+        val signal = when (parsed) {
+            is xendroid.compose.core.SystemLink.JoinInvite.P2pOffer -> parsed.invite
+            is xendroid.compose.core.SystemLink.JoinInvite.P2pAnswer -> parsed.invite
+            else -> rawSignal.trim()
+        }
+        withContext(Dispatchers.Main) {
+            multiplayerOverlayBusy.value = true
+            multiplayerOverlayFeedback.value = null
+        }
         if (signal.startsWith(xendroid.compose.core.SystemLink.P2P_ANSWER_PREFIX)) {
             val ok = runCatching { session.applyRemoteSignal(signal) }.getOrDefault(false)
             withContext(Dispatchers.Main) {
-                Toast.makeText(
-                    this@EmulatorHostActivity,
-                    getString(if (ok) R.string.mp_p2p_connected_ok else R.string.mp_p2p_invalid_token),
-                    Toast.LENGTH_LONG,
-                ).show()
+                multiplayerOverlayBusy.value = false
+                val msg = getString(if (ok) R.string.mp_p2p_connected_ok else R.string.mp_p2p_invalid_token)
+                multiplayerOverlayFeedback.value = msg to !ok
+                Toast.makeText(this@EmulatorHostActivity, msg, Toast.LENGTH_LONG).show()
             }
         } else if (signal.startsWith(xendroid.compose.core.SystemLink.P2P_OFFER_PREFIX)) {
             val answer = runCatching { session.acceptPeerOffer(signal) }.getOrNull()
             withContext(Dispatchers.Main) {
+                multiplayerOverlayBusy.value = false
                 if (!answer.isNullOrBlank()) {
-                    val cm = getSystemService(CLIPBOARD_SERVICE) as? android.content.ClipboardManager
-                    cm?.setPrimaryClip(ClipData.newPlainText("Xendroid P2P Answer", answer))
-                    Toast.makeText(this@EmulatorHostActivity, getString(R.string.mp_p2p_answer_ready), Toast.LENGTH_LONG).show()
+                    liveGeneratedInvite.value = answer
+                    copyTextToClipboard("Xendroid P2P Answer", answer)
+                    val msg = getString(R.string.mp_p2p_answer_ready)
+                    multiplayerOverlayFeedback.value = msg to false
+                    multiplayerOverlayOpen.value = true
+                    Toast.makeText(this@EmulatorHostActivity, msg, Toast.LENGTH_LONG).show()
                 } else {
-                    Toast.makeText(this@EmulatorHostActivity, getString(R.string.mp_p2p_invalid_token), Toast.LENGTH_LONG).show()
+                    val msg = getString(R.string.mp_p2p_invalid_token)
+                    multiplayerOverlayFeedback.value = msg to true
+                    Toast.makeText(this@EmulatorHostActivity, msg, Toast.LENGTH_LONG).show()
                 }
+            }
+        } else {
+            withContext(Dispatchers.Main) {
+                multiplayerOverlayBusy.value = false
+                val msg = getString(R.string.mp_p2p_invalid_token)
+                multiplayerOverlayFeedback.value = msg to true
+                Toast.makeText(this@EmulatorHostActivity, msg, Toast.LENGTH_LONG).show()
+            }
+        }
+        refreshLiveNetworkStatus()
+    }
+
+    private fun startLiveNetworkLoopsAfterBoot() {
+        val launchIntent = intent
+        val tokenOk = xendroid.compose.core.LaunchToken.matches(
+            filesDir,
+            launchIntent?.getStringExtra(EXTRA_LAUNCH_TOKEN),
+        )
+        val autoHostOffer = tokenOk &&
+            (launchIntent?.getBooleanExtra(EXTRA_P2P_AUTO_HOST_OFFER, false) == true)
+        val bootInvite = if (tokenOk) launchIntent?.getStringExtra(EXTRA_P2P_INVITE).orEmpty() else ""
+
+        bridgeJob?.cancel()
+        bridgeJob = lifecycleScope.launch(Dispatchers.IO) {
+            refreshLiveNetworkStatus()
+            if (autoHostOffer) {
+                createLiveP2pOffer(openOverlay = true)
+            } else if (bootInvite.startsWith(xendroid.compose.core.SystemLink.P2P_OFFER_PREFIX)) {
+                val answer = liveP2pStatus.value?.lastInvite?.trim().orEmpty()
+                if (answer.startsWith(xendroid.compose.core.SystemLink.P2P_ANSWER_PREFIX)) {
+                    withContext(Dispatchers.Main) {
+                        liveGeneratedInvite.value = answer
+                        copyTextToClipboard("XenDroid P2P Answer", answer)
+                        val msg = getString(R.string.mp_p2p_answer_ready)
+                        multiplayerOverlayFeedback.value = msg to false
+                        multiplayerOverlayOpen.value = true
+                        Toast.makeText(this@EmulatorHostActivity, msg, Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+
+            val stagedWorker = xendroid.compose.core.StagedP2pWorkerStore.load(applicationContext)
+            if (stagedWorker != null) {
+                val coordinator = xendroid.compose.core.P2pWorkerCoordinator(
+                    client = xendroid.compose.core.P2pSignalingClient(),
+                    baseUrl = stagedWorker.baseUrl,
+                    room = stagedWorker.room,
+                    myPeerId = stagedWorker.peerId,
+                    token = stagedWorker.token,
+                    isHost = stagedWorker.isHost,
+                    createOffer = { session.createPeerOffer() },
+                    acceptOffer = { offer -> session.acceptPeerOffer(offer) },
+                    applyAnswer = { answer -> session.applyRemoteSignal(answer) },
+                )
+                workerCoordinator = coordinator
+                withContext(Dispatchers.Main) {
+                    liveWorkerRoom.value = stagedWorker.room
+                    liveWorkerSummary.value = getString(R.string.mp_p2p_worker_auto_active, stagedWorker.room, 1)
+                }
+                workerJob?.cancel()
+                workerJob = lifecycleScope.launch(Dispatchers.IO) {
+                    while (!workerStop.get() && bootedState.value) {
+                        coordinator.stepOnce().onSuccess { step ->
+                            withContext(Dispatchers.Main) {
+                                liveWorkerSummary.value = getString(
+                                    R.string.mp_p2p_worker_auto_active,
+                                    stagedWorker.room,
+                                    step.peers.size,
+                                )
+                            }
+                        }
+                        refreshLiveNetworkStatus()
+                        kotlinx.coroutines.delay(2500L)
+                    }
+                }
+            }
+
+            while (!workerStop.get() && bootedState.value) {
+                kotlinx.coroutines.delay(4000L)
+                refreshLiveNetworkStatus()
             }
         }
     }
@@ -2133,6 +2319,7 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
                                 cfg.globals.enabled &&
                                 padVisible &&
                                 !menuState.value.open &&
+                                !multiplayerOverlayOpen.value &&
                                 bootStatus.value == null
                             ) {
                                 GamepadOverlay(
@@ -2599,6 +2786,59 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
                                         )
                                     }
                                 }
+                            } else if (multiplayerOverlayOpen.value) {
+                                xendroidTheme(scale = uiScale, mode = hostMode) {
+                                    xendroid.compose.ui.ingame.InGameMultiplayerOverlay(
+                                        p2pStatus = liveP2pStatus.value,
+                                        netplayStatus = liveNetplayStatus.value,
+                                        generatedInvite = liveGeneratedInvite.value,
+                                        workerSummary = liveWorkerSummary.value,
+                                        busy = multiplayerOverlayBusy.value,
+                                        feedbackMessage = multiplayerOverlayFeedback.value?.first,
+                                        feedbackIsError = multiplayerOverlayFeedback.value?.second == true,
+                                        onCreateOffer = {
+                                            lifecycleScope.launch(Dispatchers.IO) {
+                                                createLiveP2pOffer(openOverlay = true)
+                                            }
+                                        },
+                                        onApplyToken = { token ->
+                                            lifecycleScope.launch(Dispatchers.IO) {
+                                                handleLiveP2pSignal(token)
+                                            }
+                                        },
+                                        onRemovePeer = { vip ->
+                                            lifecycleScope.launch(Dispatchers.IO) {
+                                                withContext(Dispatchers.Main) { multiplayerOverlayBusy.value = true }
+                                                runCatching { session.removeP2pPeer(vip) }
+                                                refreshLiveNetworkStatus()
+                                                withContext(Dispatchers.Main) { multiplayerOverlayBusy.value = false }
+                                            }
+                                        },
+                                        onResetP2p = {
+                                            lifecycleScope.launch(Dispatchers.IO) {
+                                                withContext(Dispatchers.Main) { multiplayerOverlayBusy.value = true }
+                                                runCatching { session.removeP2pPeer("*") }
+                                                withContext(Dispatchers.Main) {
+                                                    liveGeneratedInvite.value = null
+                                                    multiplayerOverlayFeedback.value = null
+                                                    multiplayerOverlayBusy.value = false
+                                                }
+                                                refreshLiveNetworkStatus()
+                                            }
+                                        },
+                                        onRefreshStatus = {
+                                            lifecycleScope.launch(Dispatchers.IO) {
+                                                refreshLiveNetworkStatus()
+                                            }
+                                        },
+                                        onClose = {
+                                            multiplayerOverlayOpen.value = false
+                                            if (!menuState.value.open) {
+                                                surfaceView?.requestFocus()
+                                            }
+                                        },
+                                    )
+                                }
                             } else if (menuSlide.shown(menuState.value.open)) {
                                 xendroidTheme(scale = uiScale, mode = hostMode) {
                                     // Round 2: the menu's values from this activity's state ([menuModel]).
@@ -2809,9 +3049,15 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
 
                     BackHandler(
                         enabled = menuOpen && !editorOpen.value && !keymapOpen.value && !saveStatesOpen.value &&
-                            !keyboardOpen && !discOpen && !messageBoxOpen
+                            !multiplayerOverlayOpen.value && !keyboardOpen && !discOpen && !messageBoxOpen
                     ) {
                         backMenu()
+                    }
+                    BackHandler(enabled = multiplayerOverlayOpen.value && !keyboardOpen && !discOpen && !messageBoxOpen) {
+                        multiplayerOverlayOpen.value = false
+                        if (!menuState.value.open) {
+                            surfaceView?.requestFocus()
+                        }
                     }
                     BackHandler(enabled = saveStatesOpen.value && !keyboardOpen && !discOpen && !messageBoxOpen) {
                         val cur = saveStatesState.value
@@ -2911,6 +3157,7 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
                 session.bootOnce()
                 smart30FpsLockState.value = session.smart30FpsLock()
                 bootedState.value = true
+                startLiveNetworkLoopsAfterBoot()
             } catch (
                 t: RuntimeException
             ) {
@@ -3050,6 +3297,24 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
 
     override fun onDestroy() {
         zeroFgDisplayVote.release()
+        workerStop.set(true)
+        workerJob?.cancel()
+        bridgeJob?.cancel()
+        val p2pLeaveThread = workerCoordinator?.let { coord ->
+            workerCoordinator = null
+            Thread {
+                runCatching {
+                    kotlinx.coroutines.runBlocking {
+                        kotlinx.coroutines.withTimeoutOrNull(800L) { coord.leave() }
+                    }
+                }
+            }.apply {
+                isDaemon = true
+                start()
+            }
+        }
+        xendroid.compose.core.StagedP2pWorkerStore.clear(applicationContext)
+        xendroid.compose.core.LiveP2pBridgeStore.clearIfPid(applicationContext, android.os.Process.myPid())
         gameModeSignal.update(xendroid.compose.core.GamePhase.NONE)
         runCatching { multicastLock?.release() }
         multicastLock = null
@@ -3110,6 +3375,8 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
             trimCachesLru(keepTitleId = activeTitleState.value ?: bootGuardTitleId)
         }
 
+        runCatching { p2pLeaveThread?.join(850L) }
+
         Process.killProcess(
             Process.myPid()
         )
@@ -3164,7 +3431,8 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
             }
         }
         // Host-driven navigation for InGameMenu so a stray focused view never steals pad/menu keys.
-        if (menuState.value.open && !hasGuestPrompt() && !editorOpen.value && !keymapOpen.value && !saveStatesOpen.value &&
+        if (menuState.value.open && !hasGuestPrompt() && !editorOpen.value && !keymapOpen.value &&
+            !saveStatesOpen.value && !multiplayerOverlayOpen.value &&
             event.keyCode != KeyEvent.KEYCODE_BACK &&
             (isControllerEvent(event) || isPanelKey(event.keyCode) || event.keyCode == KeyEvent.KEYCODE_ESCAPE)
         ) {
@@ -3174,7 +3442,7 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
                 else -> true
             }
         }
-        if ((editorOpen.value || keymapOpen.value) && !hasGuestPrompt()) {
+        if ((editorOpen.value || keymapOpen.value || multiplayerOverlayOpen.value) && !hasGuestPrompt()) {
             val code = xendroid.compose.gamepad.MenuButtons.frontendKey(event.keyCode, swapConfirm)
                 ?: return super.dispatchKeyEvent(event)
             return super.dispatchKeyEvent(KeyEvent(event.downTime, event.eventTime, event.action, code,
@@ -3187,7 +3455,7 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
         keyCode: Int,
         event: KeyEvent
     ): Boolean {
-        if ((editorOpen.value || keymapOpen.value) && !hasGuestPrompt()) return super.onKeyDown(keyCode, event)
+        if ((editorOpen.value || keymapOpen.value || multiplayerOverlayOpen.value) && !hasGuestPrompt()) return super.onKeyDown(keyCode, event)
         // Let Android/Compose dispatch Back to the highest-priority BackHandler.
         // Consuming it with other menu keys leaves the pause sheet impossible to close.
         if (keyCode == KeyEvent.KEYCODE_BACK) return super.onKeyDown(keyCode, event)
@@ -3319,7 +3587,7 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
         keyCode: Int,
         event: KeyEvent
     ): Boolean {
-        if ((editorOpen.value || keymapOpen.value) && !hasGuestPrompt()) return super.onKeyUp(keyCode, event)
+        if ((editorOpen.value || keymapOpen.value || multiplayerOverlayOpen.value) && !hasGuestPrompt()) return super.onKeyUp(keyCode, event)
         val identity = keyIdentity(event)
         if (xendroid.compose.gamepad.MenuButtons.direction(keyCode) != 0) {
             navRepeat.release()
@@ -3423,7 +3691,7 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
                 noteAnalogTriggers(event.deviceId, it)
             }
         } else null
-        if ((editorOpen.value || keymapOpen.value) && !hasGuestPrompt()) return super.onGenericMotionEvent(event)
+        if ((editorOpen.value || keymapOpen.value || multiplayerOverlayOpen.value) && !hasGuestPrompt()) return super.onGenericMotionEvent(event)
         if (keyboardRequestState.value != null && isJoystick) {
             keyboardHat(event)
             return true
@@ -3727,7 +3995,7 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
                 }
             )
         }
-        if (editorOpen.value || keymapOpen.value || saveStatesOpen.value) return null
+        if (editorOpen.value || keymapOpen.value || saveStatesOpen.value || multiplayerOverlayOpen.value) return null
 
         keyboardRequestState.value?.let {
             return PanelNav(
@@ -3865,7 +4133,7 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
     }
 
     private fun backMenu() {
-        if (!menuState.value.open || editorOpen.value || keymapOpen.value || saveStatesOpen.value) return
+        if (!menuState.value.open || editorOpen.value || keymapOpen.value || saveStatesOpen.value || multiplayerOverlayOpen.value) return
         if (menuState.value.logPicker) menuState.value = menuState.value.closeLogs()
         else if (menuState.value.confirmingQuit) menuState.value = menuState.value.cancelQuit()
         else closeMenuAndResume()
@@ -4133,6 +4401,10 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
                 text = stringResource(R.string.menu_save_states_note),
                 enabled = bootedState.value,
             ),
+            InGameAction.MULTIPLAYER_P2P to MenuValue(
+                text = menuNetworkSummary.value ?: stringResource(R.string.mp_p2p_status_idle),
+                enabled = bootedState.value,
+            ),
             InGameAction.VOLUME to MenuValue(fraction = (audioVolume.intValue / 100f).coerceIn(0f, 1f), steps = 0, text = "${audioVolume.intValue}%", own = VOLUME_KEY in own),
             InGameAction.MUTE to MenuValue(on = audioVolume.intValue == 0),
             InGameAction.AUTO_SAVE to MenuValue(on = autoSave.value, text = if (autoSave.value)
@@ -4251,6 +4523,7 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
             InGameAction.SCREENSHOT -> takeScreenshot()
             InGameAction.CAPTURE_FRAME -> captureFrame()
             InGameAction.SAVE_STATES -> openSaveStates()
+            InGameAction.MULTIPLAYER_P2P -> openMultiplayerOverlay()
             InGameAction.SUSTAINED_PERFORMANCE -> {
                 val enabled = !sustainedMode.value
                 sustainedAvailable.value = sustainedPerformance(this, enabled)
@@ -5162,7 +5435,7 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
     /** The menu is open on its rows (not asking to quit or for a log): ←→ adjust there. */
     private fun menuRowsActive(): Boolean =
         menuState.value.open && !editorOpen.value && !keymapOpen.value && !saveStatesOpen.value &&
-            !hasGuestPrompt() && !menuState.value.confirmingQuit && !menuState.value.logPicker
+            !multiplayerOverlayOpen.value && !hasGuestPrompt() && !menuState.value.confirmingQuit && !menuState.value.logPicker
 
     private fun adjustSelectedRow(delta: Int) {
         menuPadNav.value = true

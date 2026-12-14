@@ -587,12 +587,12 @@ fun AppNavHost(
                 settingsVm = vm,
                 games = games,
                 onBack = entry.backOnce(nav),
-                onPlayGame = { game ->
+                onPlayGame = { game, autoHostP2p ->
                     val lib = library ?: return@MultiplayerScreen
                     launchScope.launch {
                         runCatching {
                             EmuProcessLink.killStaleEmu(context)
-                            context.startActivity(lib.buildLaunchIntent(game))
+                            context.startActivity(lib.buildLaunchIntent(game, autoHostP2p = autoHostP2p))
                         }
                     }
                 },

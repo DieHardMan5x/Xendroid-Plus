@@ -1,14 +1,20 @@
 package xendroid.compose.core
 
+import android.app.ActivityManager
+import android.content.Context
+import androidx.core.content.getSystemService
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.put
+import java.io.File
 
 data class NatProbeResult(
     val natType: String,
@@ -22,6 +28,11 @@ data class NatProbeResult(
     val mappedV4Port: Int,
     val mappedV6: String,
     val error: String,
+    val upnpStatus: String = "not_searched",
+    val upnpAvailable: Boolean = false,
+    val upnpDoubleNat: Boolean = false,
+    val upnpWanIp: String = "",
+    val upnpError: String = "",
 )
 
 data class P2pPeerStatus(
@@ -40,6 +51,7 @@ data class P2pStatusSnapshot(
     val portOffset: Int,
     val injectorPort: Int,
     val peers: List<P2pPeerStatus>,
+    val lastInvite: String = "",
 )
 
 data class NetplayStatusSnapshot(
@@ -74,6 +86,11 @@ object NativeNetworkStatus {
                 mappedV4Port = obj.jInt("mapped_v4_port", 0),
                 mappedV6 = obj.jStr("mapped_v6"),
                 error = obj.jStr("error"),
+                upnpStatus = obj.jStr("upnp_status", "not_searched"),
+                upnpAvailable = obj.jBool("upnp_available", false),
+                upnpDoubleNat = obj.jBool("upnp_double_nat", false),
+                upnpWanIp = obj.jStr("upnp_wan_ip"),
+                upnpError = obj.jStr("upnp_error"),
             )
         }.getOrNull()
     }
@@ -100,6 +117,7 @@ object NativeNetworkStatus {
                 portOffset = obj.jInt("port_offset", 0),
                 injectorPort = obj.jInt("injector_port", 0),
                 peers = peers,
+                lastInvite = obj.jStr("last_invite"),
             )
         }.getOrNull()
     }
@@ -145,6 +163,106 @@ object NativeNetworkStatus {
         }
         return parts.takeIf { it.isNotEmpty() }?.joinToString(" · ")
     }
+}
+
+/**
+ * Atomic file bridge sharing live P2P + Netplay + Worker status from the `:emu` process
+ * to `:main` (`SharedPreferences` is not safe across OS processes).
+ */
+object LiveP2pBridgeStore {
+    private const val FILE_NAME = "p2p_live_bridge.json"
+    private const val MAX_STALE_MS = 30_000L
+
+    data class Snapshot(
+        val pid: Int,
+        val updatedAtMs: Long,
+        val p2p: P2pStatusSnapshot?,
+        val netplay: NetplayStatusSnapshot?,
+        val lastInvite: String,
+        val workerRoom: String,
+        val workerStatus: String,
+    )
+
+    private fun fileFor(context: Context): File =
+        File(context.applicationContext.filesDir, FILE_NAME)
+
+    @Synchronized
+    fun write(
+        context: Context,
+        pid: Int,
+        p2pJson: String?,
+        netplayJson: String?,
+        lastInvite: String,
+        workerRoom: String,
+        workerStatus: String,
+    ) {
+        runCatching {
+            val target = fileFor(context)
+            val tmp = File(target.parentFile, "$FILE_NAME.tmp.$pid")
+            val payload = buildJsonObject {
+                put("pid", pid)
+                put("updated_at_ms", System.currentTimeMillis())
+                put("p2p_json", p2pJson.orEmpty())
+                put("netplay_json", netplayJson.orEmpty())
+                put("last_invite", lastInvite)
+                put("worker_room", workerRoom)
+                put("worker_status", workerStatus)
+            }.toString()
+            tmp.writeText(payload, Charsets.UTF_8)
+            if (!tmp.renameTo(target)) {
+                target.writeText(payload, Charsets.UTF_8)
+                tmp.delete()
+            }
+        }
+    }
+
+    @Synchronized
+    fun clear(context: Context) {
+        runCatching { fileFor(context).delete() }
+    }
+
+    @Synchronized
+    fun clearIfPid(context: Context, pid: Int) {
+        runCatching {
+            val file = fileFor(context)
+            if (!file.exists()) return
+            val obj = Json.parseToJsonElement(file.readText(Charsets.UTF_8)).jsonObject
+            if (obj.jInt("pid", -1) == pid) {
+                file.delete()
+            }
+        }
+    }
+
+    @Synchronized
+    fun readIfEmuAlive(context: Context): Snapshot? = runCatching {
+        val file = fileFor(context)
+        if (!file.exists()) return null
+        val am = context.getSystemService<ActivityManager>()
+        val emuPids = am?.runningAppProcesses.orEmpty()
+            .filter { it.processName.endsWith(":emu") }
+            .map { it.pid }
+            .toSet()
+        val obj = Json.parseToJsonElement(file.readText(Charsets.UTF_8)).jsonObject
+        val pid = obj.jInt("pid", -1)
+        val updated = obj.jLong("updated_at_ms", 0L)
+        if (pid <= 0 || pid !in emuPids || System.currentTimeMillis() - updated > MAX_STALE_MS) {
+            file.delete()
+            return null
+        }
+        val p2pRaw = obj.jStr("p2p_json")
+        val netplayRaw = obj.jStr("netplay_json")
+        val p2p = NativeNetworkStatus.parseP2pStatus(p2pRaw)
+        val lastInvite = obj.jStr("last_invite").ifBlank { p2p?.lastInvite.orEmpty() }
+        Snapshot(
+            pid = pid,
+            updatedAtMs = updated,
+            p2p = p2p,
+            netplay = NativeNetworkStatus.parseNetplayStatus(netplayRaw),
+            lastInvite = lastInvite,
+            workerRoom = obj.jStr("worker_room"),
+            workerStatus = obj.jStr("worker_status"),
+        )
+    }.getOrNull()
 }
 
 internal fun JsonObject.jStr(key: String, default: String = ""): String =

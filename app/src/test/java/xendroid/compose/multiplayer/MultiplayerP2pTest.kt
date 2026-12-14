@@ -10,6 +10,7 @@ import org.junit.Test
 import xendroid.compose.core.MultiplayerDesyncGuard
 import xendroid.compose.core.NativeNetworkStatus
 import xendroid.compose.core.P2pSignalingClient
+import xendroid.compose.core.P2pWorkerCoordinator
 import xendroid.compose.core.SystemLink
 import xendroid.compose.core.XeniaWebServicesClient
 import xendroid.compose.patches.PatchEntry
@@ -247,6 +248,163 @@ class MultiplayerP2pTest {
         val summary = NativeNetworkStatus.formatCompactSummary(p2p, netplay)
         assertEquals("Xbox Live: Online (NAT Open) · P2P host: 1/1 peers (10.251.0.1)", summary)
         assertNull(NativeNetworkStatus.parseNatProbe("bad"))
+    }
+
+    @Test fun xeniaWebServicesParsesRealHerokuPlayersArrayAndNullTerminators() {
+        val raw = """
+            {
+              "Titles": [
+                {
+                  "titleId": "4D53082D",
+                  "name": "Gears of War 2",
+                  "sessions": [
+                    {
+                      "id": "sess-1",
+                      "mediaId": "63AF211E",
+                      "version": "0.0.0.5",
+                      "players": [
+                        {"gamertag": "Faerfax\u0000", "gamerpic": ""}
+                      ],
+                      "total": 2,
+                      "host_presence": "Waiting in the campaign lobby\u0000",
+                      "host_gamertag": "Faerfax\u0000",
+                      "host_xuid": "0009000074CB70A5"
+                    }
+                  ]
+                }
+              ]
+            }
+        """.trimIndent()
+        val parsed = XeniaWebServicesClient.parseSessionsResponse(raw)
+        assertEquals(1, parsed.size)
+        val title = parsed.single()
+        assertEquals("4D53082D", title.titleId)
+        assertEquals(1, title.lobbyCount)
+        assertEquals(1, title.activePlayers)
+        val session = title.sessions.single()
+        assertEquals("Faerfax", session.hostGamertag)
+        assertEquals("Waiting in the campaign lobby", session.hostPresence)
+        assertEquals(1, session.players)
+        assertEquals(2, session.total)
+        assertEquals(listOf("Faerfax"), session.playerGamertags)
+    }
+
+    @Test fun xeniaWebServicesTestConnectionReadsWhoami() = runTest {
+        LocalHttpServer { req ->
+            if (req.path == "/v1/whoami") {
+                200 to """{"address":"203.0.113.42"}"""
+            } else {
+                404 to "{}"
+            }
+        }.use { srv ->
+            val client = XeniaWebServicesClient()
+            val res = client.testConnection(srv.baseUrl)
+            assertTrue(res.isSuccess)
+            val whoami = res.getOrThrow()
+            assertEquals("203.0.113.42", whoami.address)
+            assertTrue(whoami.rttMs >= 1)
+        }
+    }
+
+    @Test fun nativeNetworkStatusParsesUpnpFieldsAndLastInvite() {
+        val probe = NativeNetworkStatus.parseNatProbe(
+            """{"nat_type":"open","xbox_nat":1,"ipv4_reachable":true,"ipv6_reachable":false,"rtt_ms":18,"local_v4":"192.168.0.10","local_v6":"","mapped_v4":"198.51.100.7","mapped_v4_port":3074,"mapped_v6":"","error":"","upnp_status":"mapped","upnp_available":true,"upnp_double_nat":false,"upnp_wan_ip":"198.51.100.7","upnp_error":""}"""
+        )
+        assertNotNull(probe)
+        assertEquals("mapped", probe!!.upnpStatus)
+        assertTrue(probe.upnpAvailable)
+        assertFalse(probe.upnpDoubleNat)
+        assertEquals("198.51.100.7", probe.upnpWanIp)
+        assertEquals("", probe.upnpError)
+
+        val p2p = NativeNetworkStatus.parseP2pStatus(
+            """{"active":true,"role":"host","virtual_ip":"10.251.0.1","port_offset":0,"injector_port":36000,"last_invite":"XDP2O:hostOffer123","peers":[]}"""
+        )
+        assertNotNull(p2p)
+        assertEquals("XDP2O:hostOffer123", p2p!!.lastInvite)
+    }
+
+    @Test fun workerCoordinatorCompletesHostClientOfferAnswerAndLeave() = runTest {
+        val signalsForClient = mutableListOf<String>()
+        val signalsForHost = mutableListOf<String>()
+        var leftCount = 0
+
+        LocalHttpServer { req ->
+            when {
+                req.path.startsWith("/v1/rooms/AB12CD/poll") -> {
+                    val auth = req.headers["authorization"].orEmpty()
+                    if (auth == "Bearer tok-host") {
+                        val sigJson = signalsForHost.mapIndexed { idx, sdp ->
+                            """{"seq":${idx + 10},"from":"peer-client","to":"peer-host","kind":"answer","sdp":"$sdp"}"""
+                        }.joinToString(",")
+                        200 to """{"seq":${signalsForHost.size + 1},"peers":[{"peerId":"peer-host","virtualIp":"10.251.0.1","mac":"00:11","titleId":"4D5307E6","natType":"cone","hasIpv6":false},{"peerId":"peer-client","virtualIp":"10.251.0.2","mac":"00:22","titleId":"4D5307E6","natType":"cone","hasIpv6":false}],"signals":[$sigJson]}"""
+                    } else {
+                        val sigJson = signalsForClient.mapIndexed { idx, sdp ->
+                            """{"seq":${idx + 1},"from":"peer-host","to":"peer-client","kind":"offer","sdp":"$sdp"}"""
+                        }.joinToString(",")
+                        200 to """{"seq":${signalsForClient.size + 1},"peers":[],"signals":[$sigJson]}"""
+                    }
+                }
+                req.path == "/v1/rooms/AB12CD/signal" -> {
+                    val body = req.body
+                    when {
+                        body.contains("\"kind\":\"offer\"") -> signalsForClient += "XDP2O:hostOfferPayload"
+                        body.contains("\"kind\":\"answer\"") -> signalsForHost += "XDP2A:clientAnswerPayload"
+                    }
+                    200 to """{"ok":true}"""
+                }
+                req.path == "/v1/rooms/AB12CD/leave" -> {
+                    leftCount++
+                    200 to """{"ok":true}"""
+                }
+                else -> 404 to "{}"
+            }
+        }.use { srv ->
+            val sigClient = P2pSignalingClient()
+            val appliedAnswers = mutableListOf<String>()
+
+            val hostCoord = P2pWorkerCoordinator(
+                client = sigClient,
+                baseUrl = srv.baseUrl,
+                room = "AB12CD",
+                myPeerId = "peer-host",
+                token = "tok-host",
+                isHost = true,
+                createOffer = { "XDP2O:hostOfferPayload" },
+                acceptOffer = { null },
+                applyAnswer = { ans -> appliedAnswers += ans; true },
+            )
+            val clientCoord = P2pWorkerCoordinator(
+                client = sigClient,
+                baseUrl = srv.baseUrl,
+                room = "AB12CD",
+                myPeerId = "peer-client",
+                token = "tok-client",
+                isHost = false,
+                createOffer = { null },
+                acceptOffer = { offer ->
+                    assertEquals("XDP2O:hostOfferPayload", offer)
+                    "XDP2A:clientAnswerPayload"
+                },
+                applyAnswer = { false },
+            )
+
+            val hostStep1 = hostCoord.stepOnce().getOrThrow()
+            assertEquals(1, hostStep1.offersSent)
+            assertEquals(0, hostStep1.answersApplied)
+
+            val clientStep1 = clientCoord.stepOnce().getOrThrow()
+            assertEquals(1, clientStep1.answersSent)
+
+            val hostStep2 = hostCoord.stepOnce().getOrThrow()
+            assertEquals(0, hostStep2.offersSent) // idempotent per peerId
+            assertEquals(1, hostStep2.answersApplied)
+            assertEquals(listOf("XDP2A:clientAnswerPayload"), appliedAnswers)
+
+            assertTrue(hostCoord.leave().isSuccess)
+            assertTrue(clientCoord.leave().isSuccess)
+            assertEquals(2, leftCount)
+        }
     }
 
     private class LocalHttpServer(private val handler: (Req) -> Pair<Int, String>) : AutoCloseable {

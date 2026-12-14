@@ -2647,9 +2647,43 @@ std::string jstring_to_std_string(JNIEnv* env, jstring s) {
 }  // namespace
 
 static jstring j_p2p_nat_probe(JNIEnv* env, jobject thiz) {
-    const auto res = xe::kernel::net::NatTraversalService::Instance().ProbeNat(
-        cvars::systemlink_stun_server, 1500);
-    return env->NewStringUTF(res.ToJson().c_str());
+    const std::string json =
+        xe::kernel::net::NatTraversalService::Instance().ProbeNatWithUpnpJson(
+            cvars::systemlink_stun_server, "", 1500, true);
+    return env->NewStringUTF(json.c_str());
+}
+
+static jstring j_p2p_probe_nat_config(JNIEnv* env, jobject thiz,
+                                      jstring stun_server, jstring local_ipv4) {
+    const std::string stun = jstring_to_std_string(env, stun_server);
+    const std::string local_v4 = jstring_to_std_string(env, local_ipv4);
+    const std::string effective_stun =
+        stun.empty() ? cvars::systemlink_stun_server : stun;
+    const std::string json =
+        xe::kernel::net::NatTraversalService::Instance().ProbeNatWithUpnpJson(
+            effective_stun, local_v4, 1500, true);
+    return env->NewStringUTF(json.c_str());
+}
+
+static jstring j_p2p_create_offer_preview(JNIEnv* env, jobject thiz,
+                                          jstring stun_server,
+                                          jstring local_addrs_csv,
+                                          jint port_offset) {
+    auto& mgr = xe::kernel::net::P2pManager::Instance();
+    if (mgr.IsActive()) {
+        const std::string active_invite =
+            xe::kernel::systemlink::P2pCreateHostInvite(3000);
+        return env->NewStringUTF(active_invite.c_str());
+    }
+    const std::string stun = jstring_to_std_string(env, stun_server);
+    const std::string local_addrs = jstring_to_std_string(env, local_addrs_csv);
+    const uint16_t clamped_offset =
+        xe::kernel::systemlink::p2p::ClampPortOffset(port_offset);
+    const std::string invite = mgr.CreateHostOffer(
+        stun.empty() ? cvars::systemlink_stun_server : stun, local_addrs,
+        clamped_offset, 2500, nullptr, false);
+    mgr.Shutdown();
+    return env->NewStringUTF(invite.c_str());
 }
 
 static jstring j_p2p_create_peer_offer(JNIEnv* env, jobject thiz) {
@@ -2805,6 +2839,8 @@ int register_xendroid_Emulator(JNIEnv* env){
             ,{"xsav_has_undo", "()Z", (void *) j_xsav_has_undo}
             ,{"xsav_read_metadata", "(Ljava/lang/String;)Lxendroid/compose/Emulator$XsavInfo;", (void *) j_xsav_read_metadata}
             ,{"p2p_nat_probe", "()Ljava/lang/String;", (void *) j_p2p_nat_probe}
+            ,{"p2p_probe_nat_config", "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;", (void *) j_p2p_probe_nat_config}
+            ,{"p2p_create_offer_preview", "(Ljava/lang/String;Ljava/lang/String;I)Ljava/lang/String;", (void *) j_p2p_create_offer_preview}
             ,{"p2p_create_peer_offer", "()Ljava/lang/String;", (void *) j_p2p_create_peer_offer}
             ,{"p2p_accept_peer_offer", "(Ljava/lang/String;)Ljava/lang/String;", (void *) j_p2p_accept_peer_offer}
             ,{"p2p_apply_remote_signal", "(Ljava/lang/String;)Z", (void *) j_p2p_apply_remote_signal}

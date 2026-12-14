@@ -45,6 +45,34 @@ namespace {
 
 constexpr uint8_t kPunchPacket[4] = {'X', 'D', 'P', 'N'};
 
+std::string EscapeJsonNat(std::string_view in) {
+  std::string out;
+  out.reserve(in.size() + 8);
+  for (char c : in) {
+    switch (c) {
+      case '"':
+        out += "\\\"";
+        break;
+      case '\\':
+        out += "\\\\";
+        break;
+      case '\n':
+        out += "\\n";
+        break;
+      case '\r':
+        out += "\\r";
+        break;
+      case '\t':
+        out += "\\t";
+        break;
+      default:
+        out.push_back(c);
+        break;
+    }
+  }
+  return out;
+}
+
 }  // namespace
 
 NatTraversalService& NatTraversalService::Instance() {
@@ -97,6 +125,48 @@ stun::ProbeResult NatTraversalService::LastStunResult() const {
   return last_stun_;
 }
 
+std::string NatTraversalService::ProbeNatWithUpnpJson(
+    const std::string& primary_server, const std::string& local_v4,
+    int timeout_ms, bool check_upnp) {
+  const stun::ProbeResult stun_res = ProbeNat(primary_server, timeout_ms);
+  const std::string effective_local_v4 =
+      !local_v4.empty() ? local_v4 : stun_res.local_v4;
+
+  if (check_upnp) {
+    const auto st = upnp_.status();
+    if (st == IgdStatus::NotSearched || st == IgdStatus::NoIgd ||
+        st == IgdStatus::Disconnected) {
+      upnp_.Discover(effective_local_v4, 1500);
+    }
+  }
+
+  const IgdStatus igd_st = upnp_.status();
+  const bool upnp_avail =
+      (igd_st == IgdStatus::Connected || igd_st == IgdStatus::PrivateIpIgd);
+  const bool double_nat = (igd_st == IgdStatus::PrivateIpIgd);
+  const std::string wan_ip = upnp_.wan_address();
+  const std::string upnp_err = upnp_.last_error();
+
+  std::string stun_json = stun_res.ToJson();
+  if (!stun_json.empty() && stun_json.back() == '}') {
+    stun_json.pop_back();
+  } else {
+    stun_json = "{";
+  }
+  std::ostringstream ss;
+  ss << stun_json;
+  if (stun_json.size() > 1) {
+    ss << ",";
+  }
+  ss << "\"upnp_status\":\"" << IgdStatusName(igd_st) << "\",";
+  ss << "\"upnp_available\":" << (upnp_avail ? "true" : "false") << ",";
+  ss << "\"upnp_double_nat\":" << (double_nat ? "true" : "false") << ",";
+  ss << "\"upnp_wan_ip\":\"" << EscapeJsonNat(wan_ip) << "\",";
+  ss << "\"upnp_error\":\"" << EscapeJsonNat(upnp_err) << "\"";
+  ss << "}";
+  return ss.str();
+}
+
 bool NatTraversalService::EnsureUpnpMapping(
     uint16_t internal_port, const std::string& local_v4,
     const std::string& local_v6, const std::string& protocol,
@@ -134,6 +204,78 @@ bool NatTraversalService::EnsureUpnpMapping(
 bool NatTraversalService::RemoveUpnpMapping(uint16_t external_port,
                                             const std::string& protocol) {
   return upnp_.RemovePortMapping(external_port, protocol);
+}
+
+void NatTraversalService::EnsureUpnpMappingAsync(
+    uint16_t internal_port, const std::string& local_v4,
+    const std::string& local_v6, const std::string& protocol,
+    std::function<void(bool, uint16_t)> on_done) {
+  if (internal_port == 0 || shutting_down_.load()) {
+    return;
+  }
+  {
+    std::lock_guard<std::mutex> alk(async_mutex_);
+    if (shutting_down_.load()) {
+      return;
+    }
+    ++active_async_ops_;
+  }
+  std::thread([this, internal_port, local_v4, local_v6, protocol,
+               on_done = std::move(on_done)]() {
+    struct ScopeGuard {
+      NatTraversalService* svc;
+      ~ScopeGuard() {
+        {
+          std::lock_guard<std::mutex> alk(svc->async_mutex_);
+          if (svc->active_async_ops_ > 0) {
+            --svc->active_async_ops_;
+          }
+        }
+        svc->async_cv_.notify_all();
+      }
+    } guard{this};
+
+    uint16_t mapped_port = 0;
+    const bool ok =
+        !shutting_down_.load() &&
+        EnsureUpnpMapping(internal_port, local_v4, local_v6, protocol,
+                          &mapped_port);
+    if (on_done && !shutting_down_.load()) {
+      on_done(ok, mapped_port);
+    }
+  }).detach();
+}
+
+void NatTraversalService::RemoveUpnpMappingAsync(uint16_t external_port,
+                                                 const std::string& protocol) {
+  if (external_port == 0 || shutting_down_.load()) {
+    return;
+  }
+  {
+    std::lock_guard<std::mutex> alk(async_mutex_);
+    if (shutting_down_.load()) {
+      return;
+    }
+    ++active_async_ops_;
+  }
+  std::thread([this, external_port, protocol]() {
+    struct ScopeGuard {
+      NatTraversalService* svc;
+      ~ScopeGuard() {
+        {
+          std::lock_guard<std::mutex> alk(svc->async_mutex_);
+          if (svc->active_async_ops_ > 0) {
+            --svc->active_async_ops_;
+          }
+        }
+        svc->async_cv_.notify_all();
+      }
+    } guard{this};
+
+    if (!shutting_down_.load()) {
+      RemoveUpnpMapping(external_port, protocol);
+    }
+  }).detach();
 }
 
 bool NatTraversalService::UpnpMapped() const {
@@ -262,6 +404,11 @@ std::string NatTraversalService::GetStatusJson() const {
 }
 
 void NatTraversalService::Shutdown() {
+  shutting_down_.store(true);
+  {
+    std::unique_lock<std::mutex> alk(async_mutex_);
+    async_cv_.wait(alk, [this]() { return active_async_ops_ == 0; });
+  }
   upnp_.Shutdown();
   std::lock_guard<std::mutex> lock(mutex_);
   has_upnp_mapping_ = false;
