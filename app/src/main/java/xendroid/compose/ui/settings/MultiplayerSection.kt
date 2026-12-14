@@ -27,9 +27,11 @@ import xendroid.compose.core.SystemLink
 import xendroid.compose.settings.ConfigValueShape
 import xendroid.compose.settings.Setting
 import xendroid.compose.settings.SettingsSchema
+import xendroid.compose.ui.design.LocalXdNavigator
 import xendroid.compose.ui.design.LocalXdToast
 import xendroid.compose.ui.design.NoteTone
 import xendroid.compose.ui.design.Xd
+import xendroid.compose.ui.design.XdArea
 import xendroid.compose.ui.design.XdButton
 import xendroid.compose.ui.design.XdButtonKind
 import xendroid.compose.ui.design.XdButtonSize
@@ -49,6 +51,7 @@ private enum class MultiplayerMode { RELAY, LAN }
 fun MultiplayerSection(editing: SettingsEditing) {
     val context = LocalContext.current
     val toast = LocalXdToast.current
+    val nav = LocalXdNavigator.current
     val scope = rememberCoroutineScope()
 
     val enabledSetting = SettingsSchema.byKey["Network|systemlink"] as? Setting.Bool ?: return
@@ -77,6 +80,17 @@ fun MultiplayerSection(editing: SettingsEditing) {
     var pingStatus by remember { mutableStateOf<Pair<NoteTone, String>?>(null) }
 
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        XdCard(title = stringResource(R.string.mp_settings_open_hub), icon = XdIcons.wifi) {
+            Text(stringResource(R.string.mp_settings_open_hub_sub), style = XdText.small, color = Xd.colors.fg2)
+            XdButton(
+                text = stringResource(R.string.mp_settings_open_hub),
+                icon = XdIcons.wifi,
+                kind = XdButtonKind.PRIMARY,
+                size = XdButtonSize.SM,
+                onClick = { nav.area(XdArea.MULTIPLAYER) },
+            )
+        }
+
         XdCard(title = stringResource(R.string.mp_title), icon = XdIcons.wifi) {
             Text(stringResource(R.string.mp_subtitle), style = XdText.small, color = Xd.colors.fg2)
             XdListRow(
@@ -99,7 +113,6 @@ fun MultiplayerSection(editing: SettingsEditing) {
                 onSelect = { selected ->
                     mode = selected
                     if (selected == MultiplayerMode.LAN) {
-                        // Clear relay fields only when user explicitly switches and leaves them blank; keep values non-destructive.
                         pingStatus = null
                     }
                 },

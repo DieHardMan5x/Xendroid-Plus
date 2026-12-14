@@ -2,16 +2,40 @@ package xendroid.compose.ui
 
 import android.content.SharedPreferences
 import android.net.Uri
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import xendroid.compose.R
+import xendroid.compose.core.EmuProcessLink
+import xendroid.compose.core.MultiplayerDesyncGuard
+import xendroid.compose.core.StagedP2pInviteStore
+import xendroid.compose.core.SystemLink
+import xendroid.compose.ui.design.NoteTone
+import xendroid.compose.ui.design.Xd
+import xendroid.compose.ui.design.XdButton
+import xendroid.compose.ui.design.XdButtonKind
+import xendroid.compose.ui.design.XdKv
+import xendroid.compose.ui.design.XdNote
+import xendroid.compose.ui.design.XdSheet
+import xendroid.compose.ui.design.XdText
 import xendroid.compose.ui.design.InputMode
 import xendroid.compose.ui.design.InputModePref
 import xendroid.compose.ui.design.InputModeStore
@@ -87,6 +111,8 @@ object Routes {
     const val DRIVERS = "drivers"
     /** The Controls area (lote 3): its tools are the routes above. */
     const val CONTROLS = "controls"
+    /** Top-level Multiplayer Hub (Xbox Live Netplay, zero-relay P2P, lobbies, LAN & NAT diagnostics). */
+    const val MULTIPLAYER = "multiplayer"
     /** Lote 6: app updates (channel, version, the offered update and its steps). */
     const val UPDATES = "updates"
     /** Game folders screen reachable from Settings and the controller Start menu (#133). */
@@ -102,7 +128,11 @@ private fun NavBackStackEntry.backOnce(nav: NavController): () -> Unit = {
 }
 
 @Composable
-fun AppNavHost(container: AppContainer) {
+fun AppNavHost(
+    container: AppContainer,
+    pendingJoin: SystemLink.JoinInvite? = null,
+    onPendingJoinConsumed: () -> Unit = {},
+) {
     val nav = rememberNavController()
     val context = LocalContext.current
     val mode = xendroid.compose.ui.design.LocalInputMode.current
@@ -142,6 +172,7 @@ fun AppNavHost(container: AppContainer) {
                 XdArea.CONTENT -> top(Routes.CONTENT)
                 XdArea.PROFILES -> top(Routes.PROFILES)
                 XdArea.CONTROLS -> top(Routes.CONTROLS)
+                XdArea.MULTIPLAYER -> top(Routes.MULTIPLAYER)
                 XdArea.DRIVERS -> top(Routes.DRIVERS)
                 XdArea.SETTINGS -> top(Routes.SETTINGS)
             }
@@ -344,6 +375,9 @@ fun AppNavHost(container: AppContainer) {
                     onCompare = { go("${Routes.BENCHMARK}?title=${id.orEmpty()}") },
                     onDrivers = { go(Routes.DRIVERS) },
                     onInstallFromDisc = { path -> go("${Routes.INSTALL_CONTENT}?src=" + Uri.encode(path)) },
+                    onOpenLobbies = {
+                        go("${Routes.MULTIPLAYER}?tab=${xendroid.compose.ui.multiplayer.MultiplayerSections.LOBBIES}&titleId=${id.orEmpty()}")
+                    },
                 ),
             )
         }
@@ -528,6 +562,145 @@ fun AppNavHost(container: AppContainer) {
                     gameArt = { title -> games.byTitle[title]?.let { games.art(it) } },
                 ))
         }
+        composable(
+            "${Routes.MULTIPLAYER}?tab={tab}&room={room}&relay={relay}&titleId={titleId}&invite={invite}&sig={sig}",
+            arguments = listOf(
+                navArgument("tab") { type = NavType.StringType; nullable = true; defaultValue = null },
+                navArgument("room") { type = NavType.StringType; nullable = true; defaultValue = null },
+                navArgument("relay") { type = NavType.StringType; nullable = true; defaultValue = null },
+                navArgument("titleId") { type = NavType.StringType; nullable = true; defaultValue = null },
+                navArgument("invite") { type = NavType.StringType; nullable = true; defaultValue = null },
+                navArgument("sig") { type = NavType.StringType; nullable = true; defaultValue = null },
+            ),
+        ) { entry ->
+            val libraryEntry = remember(entry) { runCatching { nav.getBackStackEntry(Routes.LIBRARY) }.getOrNull() }
+            val library: GameLibraryViewModel? = libraryEntry?.let { viewModel(it, factory = container.libraryViewModelFactory()) }
+            val libState = library?.state?.collectAsStateWithLifecycle()?.value
+            val games = (libState as? xendroid.compose.ui.library.LibraryUiState.Loaded)?.games.orEmpty()
+            val vm: SettingsViewModel = viewModel(factory = container.settingsViewModelFactory())
+            val launchScope = rememberCoroutineScope()
+            fun arg(name: String): String? =
+                entry.arguments?.getString(name)?.takeIf { it.isNotEmpty() }?.let { raw ->
+                    runCatching { Uri.decode(raw) }.getOrDefault(raw)
+                }
+            xendroid.compose.ui.multiplayer.MultiplayerScreen(
+                settingsVm = vm,
+                games = games,
+                onBack = entry.backOnce(nav),
+                onPlayGame = { game ->
+                    val lib = library ?: return@MultiplayerScreen
+                    launchScope.launch {
+                        runCatching {
+                            EmuProcessLink.killStaleEmu(context)
+                            context.startActivity(lib.buildLaunchIntent(game))
+                        }
+                    }
+                },
+                initialTab = arg("tab"),
+                initialRoom = arg("room"),
+                initialRelay = arg("relay"),
+                initialTitleId = arg("titleId"),
+                initialInvite = arg("invite"),
+                initialSignalingUrl = arg("sig"),
+            )
+        }
+    }
+    if (pendingJoin != null) {
+        val libraryEntry = remember(screen) { runCatching { nav.getBackStackEntry(Routes.LIBRARY) }.getOrNull() }
+        val library: GameLibraryViewModel? = libraryEntry?.let { viewModel(it, factory = container.libraryViewModelFactory()) }
+        val libState = library?.state?.collectAsStateWithLifecycle()?.value
+        val games = (libState as? xendroid.compose.ui.library.LibraryUiState.Loaded)?.games.orEmpty()
+        val matchedGame = remember(pendingJoin, games) {
+            val tid = pendingJoin.titleId ?: return@remember null
+            games.firstOrNull { it.titleId.equals(tid, ignoreCase = true) }
+        }
+        var desyncReport by remember(pendingJoin, matchedGame) {
+            mutableStateOf<MultiplayerDesyncGuard.DesyncReport?>(null)
+        }
+        LaunchedEffect(pendingJoin, matchedGame) {
+            desyncReport = matchedGame?.let { MultiplayerDesyncGuard.inspect(context, it) }
+        }
+        val sheetScope = rememberCoroutineScope()
+        XdSheet(
+            onDismiss = onPendingJoinConsumed,
+            title = stringResource(R.string.mp_deeplink_title),
+            subtitle = matchedGame?.name ?: pendingJoin.titleId,
+            actions = {
+                if (matchedGame != null && library != null) {
+                    XdButton(
+                        text = stringResource(R.string.mp_lobbies_join_play),
+                        kind = XdButtonKind.GHOST,
+                        onClick = {
+                            val inviteToPlay = pendingJoin
+                            onPendingJoinConsumed()
+                            sheetScope.launch {
+                                withContext(Dispatchers.IO) {
+                                    applyJoinInviteForDirectPlay(context, inviteToPlay)
+                                }
+                                runCatching {
+                                    EmuProcessLink.killStaleEmu(context)
+                                    context.startActivity(library.buildLaunchIntent(matchedGame))
+                                }
+                            }
+                        },
+                    )
+                }
+                XdButton(
+                    text = stringResource(R.string.mp_deeplink_confirm),
+                    kind = XdButtonKind.PRIMARY,
+                    onClick = {
+                        val route = buildJoinMultiplayerRoute(pendingJoin)
+                        when (pendingJoin) {
+                            is SystemLink.JoinInvite.P2pOffer -> StagedP2pInviteStore.stage(context, pendingJoin.invite)
+                            is SystemLink.JoinInvite.P2pAnswer -> StagedP2pInviteStore.stage(context, pendingJoin.invite)
+                            else -> Unit
+                        }
+                        onPendingJoinConsumed()
+                        nav.navigate(route) { launchSingleTop = true }
+                    },
+                )
+            },
+        ) {
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                val rows = buildList {
+                    when (pendingJoin) {
+                        is SystemLink.JoinInvite.P2pOffer -> add("P2P Offer" to "XDP2O:…")
+                        is SystemLink.JoinInvite.P2pAnswer -> add("P2P Answer" to "XDP2A:…")
+                        is SystemLink.JoinInvite.WorkerRoom -> {
+                            add("Room" to pendingJoin.room)
+                            pendingJoin.signalingUrl?.let { add("Worker" to it) }
+                        }
+                        is SystemLink.JoinInvite.RelayRoom -> {
+                            add("Room" to pendingJoin.room)
+                            add("Relay" to pendingJoin.relay)
+                        }
+                    }
+                    pendingJoin.titleId?.let { add("Title ID" to it) }
+                    matchedGame?.let { add("Game" to it.name) }
+                }
+                XdKv(rows)
+                desyncReport?.let { report ->
+                    val tuText = if (report.installedTuVersions.isNotEmpty()) {
+                        stringResource(R.string.mp_guard_tu_info, report.installedTuVersions.joinToString(", "), report.mediaId ?: "—")
+                    } else {
+                        stringResource(R.string.mp_guard_tu_none, report.mediaId ?: "—")
+                    }
+                    Text(tuText, style = XdText.small, color = Xd.colors.fg2)
+                    if (!report.applyTitleUpdate) {
+                        XdNote(stringResource(R.string.mp_guard_tu_disabled), tone = NoteTone.WARN)
+                    }
+                    if (report.hasPatchWarning) {
+                        XdNote(stringResource(R.string.mp_guard_patch_warn, report.flaggedPatches.joinToString(", ")), tone = NoteTone.WARN)
+                    }
+                    if (report.hasPluginWarning) {
+                        XdNote(stringResource(R.string.mp_guard_plugin_warn, report.activePluginCount), tone = NoteTone.WARN)
+                    }
+                    if (report.isReady && report.applyTitleUpdate) {
+                        XdNote(stringResource(R.string.mp_guard_ok), tone = NoteTone.INFO)
+                    }
+                }
+            }
+        }
     }
     // In the Xbox 360 Experience, Back (the device's key or the pad's Back button; B still goes back one step) opens the
     // Xbox Guide from the screens the dashboard's tiles open: Settings and the rest. After the NavHost, so it comes before
@@ -625,5 +798,66 @@ private fun libraryGames(nav: NavController, entry: NavBackStackEntry, container
     val games = (state as? xendroid.compose.ui.library.LibraryUiState.Loaded)?.games.orEmpty()
     return remember(games) {
         LibraryGames(games.filter { !it.titleId.isNullOrBlank() }.groupBy { it.titleId!!.uppercase() }.mapValues { it.value.first() }) { library.iconFileOrFallback(it) }
+    }
+}
+
+private fun buildJoinMultiplayerRoute(join: SystemLink.JoinInvite): String {
+    val params = mutableListOf<String>()
+    fun add(k: String, v: String?) {
+        if (!v.isNullOrBlank()) params += "$k=${Uri.encode(v)}"
+    }
+    when (join) {
+        is SystemLink.JoinInvite.P2pOffer -> {
+            add("tab", xendroid.compose.ui.multiplayer.MultiplayerSections.P2P)
+            add("invite", join.invite)
+        }
+        is SystemLink.JoinInvite.P2pAnswer -> {
+            add("tab", xendroid.compose.ui.multiplayer.MultiplayerSections.P2P)
+            add("invite", join.invite)
+        }
+        is SystemLink.JoinInvite.WorkerRoom -> {
+            add("tab", xendroid.compose.ui.multiplayer.MultiplayerSections.P2P)
+            add("room", join.room)
+            add("sig", join.signalingUrl)
+        }
+        is SystemLink.JoinInvite.RelayRoom -> {
+            add("tab", xendroid.compose.ui.multiplayer.MultiplayerSections.LAN)
+            add("room", join.room)
+            add("relay", join.relay)
+        }
+    }
+    add("titleId", join.titleId)
+    return "${Routes.MULTIPLAYER}?${params.joinToString("&")}"
+}
+
+private fun applyJoinInviteForDirectPlay(context: android.content.Context, join: SystemLink.JoinInvite) {
+    when (join) {
+        is SystemLink.JoinInvite.P2pOffer -> StagedP2pInviteStore.stage(context, join.invite)
+        is SystemLink.JoinInvite.P2pAnswer -> StagedP2pInviteStore.stage(context, join.invite)
+        else -> Unit
+    }
+    runCatching {
+        xendroid.compose.settings.ConfigStore(context.applicationContext).editLiveConfig { handle ->
+            handle.putBool("Kernel", "network_enabled", true)
+            handle.putBool(SystemLink.SECTION, SystemLink.ENABLED, true)
+            when (join) {
+                is SystemLink.JoinInvite.P2pOffer,
+                is SystemLink.JoinInvite.P2pAnswer -> {
+                    handle.putString(SystemLink.SECTION, SystemLink.MODE, "p2p")
+                }
+                is SystemLink.JoinInvite.WorkerRoom -> {
+                    handle.putString(SystemLink.SECTION, SystemLink.MODE, "p2p")
+                    handle.putString(SystemLink.SECTION, SystemLink.ROOM, SystemLink.normalizeRoomCode(join.room))
+                    join.signalingUrl?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                        handle.putString(SystemLink.SECTION, SystemLink.SIGNALING_URL, it)
+                    }
+                }
+                is SystemLink.JoinInvite.RelayRoom -> {
+                    handle.putString(SystemLink.SECTION, SystemLink.MODE, "relay")
+                    handle.putString(SystemLink.SECTION, SystemLink.RELAY, join.relay.trim())
+                    handle.putString(SystemLink.SECTION, SystemLink.ROOM, SystemLink.normalizeRoomCode(join.room))
+                }
+            }
+        }
     }
 }

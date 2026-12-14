@@ -82,6 +82,7 @@ class SettingsLinks(
 
 /** Sections other screens open Settings at ("${xendroid.compose.ui.Routes.SETTINGS}/<id>"): the Xbox 360 dashboard's tiles. */
 object SettingsSectionIds {
+    const val MULTIPLAYER = "app:multiplayer"
     const val INTERFACE = "app:ui"
     const val LANGUAGE = "app:lang"
     const val DATA = "app:data"
@@ -89,7 +90,7 @@ object SettingsSectionIds {
 
 private object Ids {
     const val SUMMARY = "resumo"
-    const val MULTIPLAYER = "app:multiplayer"
+    const val MULTIPLAYER = SettingsSectionIds.MULTIPLAYER
     const val UI = SettingsSectionIds.INTERFACE
     const val LANGUAGE = SettingsSectionIds.LANGUAGE
     const val DATA = SettingsSectionIds.DATA
@@ -148,7 +149,15 @@ fun SettingsScreen(vm: SettingsViewModel, onBack: () -> Unit, links: SettingsLin
     val panel = remember { SettingsPanelState(SettingLevelStore.read(context)) }
     var pinned by remember { mutableStateOf(PinnedSettings.read(context)) }
     val onPinned: (List<String>) -> Unit = { pinned = it; PinnedSettings.write(context, it) }
-    var section by rememberSaveable { mutableStateOf(initialSection ?: Ids.SUMMARY) }
+    var section by rememberSaveable {
+        mutableStateOf(
+            when (initialSection) {
+                "multiplayer" -> Ids.MULTIPLAYER
+                null -> Ids.SUMMARY
+                else -> initialSection
+            },
+        )
+    }
     var overridingOf by remember { mutableStateOf<Setting?>(null) }
     var tomlOpen by remember { mutableStateOf(false) }
 
@@ -182,6 +191,7 @@ fun SettingsScreen(vm: SettingsViewModel, onBack: () -> Unit, links: SettingsLin
             lead = stringResource(R.string.xd_set_interface_lead)) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 InputModeOption()
+                X360ExperienceOption()
                 X360SoundsOption()
                 X360StartupVideoOption()
                 X360SoundPackOption()
@@ -295,6 +305,7 @@ private fun Summary(
                 left = {
                     XdCard(title = stringResource(R.string.xd_set_interface), icon = XdIcons.monitor) {
                         InputModeOption()
+                        X360ExperienceOption()
                         SettingLevelOption(panelLevel.level) { panelLevel.level = it }
                     }
                 },

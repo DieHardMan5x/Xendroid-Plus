@@ -431,9 +431,9 @@ internal fun X360GameDetail(
                         for ((label, value) in rows) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(label, style = gameStyle(m.px(if (port) 22f else 17f)), color = X360Colors.textSoft,
-                                    maxLines = 1, modifier = Modifier.width(m.px(if (port) 200f else 230f)))
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.width(m.px(if (port) 200f else 230f)))
                                 Text(value, style = gameStyle(m.px(if (port) 26f else 21f)), color = Color.White,
-                                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                             }
                         }
                     }
@@ -572,7 +572,7 @@ private fun StatusLine(m: X360Metrics, icon: ImageVector, text: String) {
 @Composable
 private fun Fact(m: X360Metrics, label: String, value: String) {
     Column {
-        Text(label, style = gameStyle(m.px(if (m.portrait) 19f else 15f)), color = X360Colors.textSoft, maxLines = 1)
+        Text(label, style = gameStyle(m.px(if (m.portrait) 19f else 15f)), color = X360Colors.textSoft, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Text(value, style = gameStyle(m.px(if (m.portrait) 28f else 22f)), color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }

@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
@@ -82,7 +83,9 @@ import xendroid.compose.ui.library.playedAgo
 import xendroid.compose.ui.settings.SettingsSectionIds
 import xendroid.compose.gamepad.NavRepeat
 import xendroid.compose.ui.design.LocalSwapConfirm
+import xendroid.compose.ui.design.LocalXdNavigator
 import xendroid.compose.ui.design.PadButton
+import xendroid.compose.ui.design.XdArea
 import xendroid.compose.ui.design.XdIcons
 import xendroid.compose.ui.design.padButtonOf
 
@@ -262,7 +265,14 @@ internal fun X360Guide(
                                     color = if (on) Color.White else X360Colors.ink, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
                                 )
                                 it.detail?.let { d ->
-                                    Text(d, style = x360Style(m.px(16f).coerceAtLeast(11.dp)), color = if (on) Color.White.copy(alpha = 0.92f) else X360Colors.inkSoft, maxLines = 1)
+                                    Text(
+                                        d,
+                                        style = x360Style(m.px(16f).coerceAtLeast(11.dp)),
+                                        color = if (on) Color.White.copy(alpha = 0.92f) else X360Colors.inkSoft,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.widthIn(max = minOf(160.dp, m.px(180f))),
+                                    )
                                 }
                             }
                         }
@@ -292,8 +302,17 @@ private val GuideBladeEmpty = Color(0xFF2E3231)
 /** Upper-case first letter, as the guide writes its names (the rest of the dashboard writes them in lower case). */
 internal fun String.capitalized(): String = replaceFirstChar { it.uppercase() }
 
-/** A blade's name as the console writes it: each word capitalized, but not the little ones ("Games & Apps", "Jogos e Apps"). */
-internal fun String.titled(): String = split(' ').joinToString(" ") { if (it.length >= 3) it.capitalized() else it }.capitalized()
+private val GUIDE_TITLE_LOWER_WORDS = setOf(
+    "e", "de", "do", "da", "dos", "das", "em", "no", "na", "nos", "nas",
+    "ao", "aos", "com", "por", "sem", "para", "um", "uma", "uns", "umas",
+    "and", "or", "of", "in", "on", "to", "for", "the", "a", "an", "&",
+)
+
+/** A blade's name as the console writes it: each word capitalized, except short connectors and prepositions mid-title. */
+internal fun String.titled(): String = split(' ').mapIndexed { i, w ->
+    val lower = w.lowercase()
+    if (i == 0 || (w.length >= 3 && lower !in GUIDE_TITLE_LOWER_WORDS)) w.capitalized() else lower
+}.joinToString(" ").capitalized()
 
 /** The top of the blade: the guide's name, the player's tile in the middle, the ring and the time. */
 @Composable
@@ -550,6 +569,7 @@ internal fun x360GuideTabs(
     findAllArt: () -> Unit,
 ): List<X360GuideTab> {
     val context = LocalContext.current
+    val nav = LocalXdNavigator.current
     val links = actions.links
     val recent = data.shown(LibraryFilter.Recent, "").take(5)
     return listOf(
@@ -563,6 +583,10 @@ internal fun x360GuideTabs(
         X360GuideTab(stringResource(R.string.x360_profile), isPlayer = true, items = listOf(
             X360GuideItem(stringResource(R.string.x360_pick_title), XdIcons.user, stringResource(R.string.x360_pick_guide_sub), X360Sound.OPEN) { actions.signInOrOut() },
             X360GuideItem(stringResource(R.string.x360_profiles), XdIcons.user, stringResource(R.string.x360_profiles_sub)) { links.onOpenProfiles() },
+            X360GuideItem(stringResource(R.string.x360_multiplayer), XdIcons.wifi) {
+                XdArea.entries.firstOrNull { it.name == "MULTIPLAYER" }?.let { nav.area(it) }
+                    ?: links.onOpenSettingsSection(SettingsSectionIds.MULTIPLAYER)
+            },
             X360GuideItem(stringResource(R.string.x360_phone), XdIcons.phone) { links.onOpenPhoneController() },
             X360GuideItem(stringResource(R.string.x360_controller_test), XdIcons.controller) { links.onOpenControllerTest() },
             X360GuideItem(stringResource(R.string.x360_controls), XdIcons.dpad) { links.onOpenControls() },

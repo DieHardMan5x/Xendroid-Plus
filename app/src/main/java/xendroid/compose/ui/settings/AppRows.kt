@@ -39,6 +39,7 @@ import xendroid.compose.settings.SettingLevel
 import xendroid.compose.settings.SettingLevelStore
 import xendroid.compose.ui.design.InputModePref
 import xendroid.compose.ui.design.InputModeStore
+import xendroid.compose.ui.design.LocalXdNavigator
 import xendroid.compose.ui.design.XdLayout
 import xendroid.compose.ui.design.XdSegmented
 import xendroid.compose.ui.design.XdSelect
@@ -46,6 +47,7 @@ import xendroid.compose.ui.design.XdSheetOption
 import xendroid.compose.ui.design.XdStepper
 import xendroid.compose.ui.design.XdSwitch
 import xendroid.compose.ui.x360.X360ExperienceStore
+import xendroid.compose.ui.x360.rememberX360Experience
 import xendroid.compose.ui.theme.UiScale
 import xendroid.compose.ui.theme.UiScaleStore
 import xendroid.compose.ui.theme.UiScaling
@@ -78,7 +80,58 @@ fun InputModeOption() {
     }
 }
 
-/** The Xbox 360 Experience's sounds (moving, channels, opening, going back, the startup chord); the experience itself is turned on from the side bar. */
+/** Standard library look vs. the 2012 Xbox 360 Metro dashboard. */
+@Composable
+fun X360ExperienceOption(showOpenDashboard: Boolean = true) {
+    val context = LocalContext.current
+    val nav = LocalXdNavigator.current
+    val toast = LocalXdToast.current
+    val enabled = rememberX360Experience()
+    fun setMode(on: Boolean) {
+        if (on == enabled) return
+        if (nav.x360Available) nav.setX360(on, open = false) else X360ExperienceStore.setEnabled(context, on)
+        if (!on) {
+            toast.show(
+                context.getString(R.string.x360_switch_off_done),
+                context.getString(R.string.xd_undo),
+            ) {
+                if (nav.x360Available) nav.setX360(true, open = false) else X360ExperienceStore.setEnabled(context, true)
+            }
+        }
+    }
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val stack = XdLayout.shouldStackOptionRow(maxWidth.value)
+        XdSheetOption(
+            stringResource(R.string.x360_mode_title),
+            subtitle = stringResource(if (enabled) R.string.x360_mode_x360_sub else R.string.x360_mode_standard_sub),
+            stack = stack,
+        ) {
+            Column(
+                horizontalAlignment = if (stack) Alignment.Start else Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                XdSegmented(
+                    listOf(
+                        false to stringResource(R.string.x360_mode_standard),
+                        true to stringResource(R.string.x360_switch_label),
+                    ),
+                    enabled,
+                    ::setMode,
+                )
+                if (enabled && showOpenDashboard && nav.x360Available) {
+                    XdButton(
+                        stringResource(R.string.x360_mode_open),
+                        { nav.setX360(true, open = true) },
+                        size = XdButtonSize.SM,
+                        kind = XdButtonKind.PRIMARY,
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** The Xbox 360 Experience's sounds (moving, channels, opening, going back, the startup chord). */
 @Composable
 fun X360SoundsOption() {
     val context = LocalContext.current

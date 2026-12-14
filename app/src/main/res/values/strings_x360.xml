@@ -3,6 +3,11 @@
     <!-- The Xbox 360 Experience (ui/x360): an optional dashboard after the console's 2012 Metro dashboard.
          Channel and tile names are lowercase, as the console wrote them. pt-BR in values-pt-rBR. -->
     <string name="x360_switch_label">Xbox 360</string>
+    <string name="x360_mode_title">Interface style</string>
+    <string name="x360_mode_standard">Standard</string>
+    <string name="x360_mode_standard_sub">Modern library with navigation rail and game cards.</string>
+    <string name="x360_mode_x360_sub">Classic 2012 Xbox 360 Metro dashboard on the library screen.</string>
+    <string name="x360_mode_open">Open Xbox 360 dashboard</string>
     <string name="x360_switch_turn_on">Turn on Xbox 360 Experience</string>
     <string name="x360_switch_turn_off">Turn off Xbox 360 Experience</string>
     <string name="x360_switch_off_done">Xbox 360 Experience off</string>
@@ -36,7 +41,7 @@
     <string name="x360_install">install content</string>
     <string name="x360_content">updates &amp; dlc</string>
     <string name="x360_profiles">profiles</string>
-    <string name="x360_profiles_sub">sign in, switch or create</string>
+    <string name="x360_profiles_sub">switch or create</string>
     <string name="x360_phone">phone as controller</string>
     <string name="x360_controller_test">controller test</string>
     <string name="x360_controls">controls</string>
@@ -47,22 +52,24 @@
     <string name="x360_user_data">user data</string>
     <string name="x360_app_updates">app updates</string>
     <string name="x360_time_played">time played</string>
-    <string name="x360_turn_off">turn off</string>
+    <string name="x360_turn_off">exit app</string>
     <string name="x360_about">about</string>
     <string name="x360_system">system</string>
-    <string name="x360_system_sub">emulation settings for every game</string>
+    <string name="x360_system_sub">global settings</string>
     <string name="x360_preferences">preferences</string>
     <string name="x360_profile">profile</string>
+    <string name="x360_multiplayer">multiplayer</string>
     <string name="x360_language">language</string>
     <string name="x360_data">data &amp; backup</string>
     <string name="x360_standard">standard interface</string>
-    <string name="x360_standard_sub">leave the xbox 360 experience</string>
+    <string name="x360_standard_sub">leave Xbox 360 mode</string>
     <string name="x360_player">player</string>
     <string name="x360_signed_in">%1$s signed in</string>
     <string name="x360_played">%1$s played</string>
     <string name="x360_profile_line">%1$s · %2$s</string>
     <string name="x360_play">play</string>
     <string name="x360_details">details</string>
+    <string name="x360_tile_edit">customize</string>
     <string name="x360_legend_guide">guide</string>
     <string name="x360_select">select</string>
     <string name="x360_pin">pin</string>
@@ -195,7 +202,7 @@
     <string name="x360_boxart_none">No box art found online for this game</string>
     <string name="x360_boxart_no_id">This game has no title id to look it up by</string>
     <string name="x360_boxart_all">find box art for all games</string>
-    <string name="x360_boxart_all_sub">the first cover found for each game that has none of yours</string>
+    <string name="x360_boxart_all_sub">fill missing covers</string>
     <string name="x360_boxart_all_start">Looking for box art for your games</string>
     <string name="x360_boxart_all_done">Box art found for %1$d of %2$d games</string>
     <string name="x360_boxart_all_have">Every game already has box art of yours, so nothing was looked for</string>
@@ -203,13 +210,14 @@
     <string name="x360_boxart_all_none">No box art found online for %1$d games. Check the connection, or choose a cover from each game menu</string>
     <string name="x360_boxart_pick_title">box art for %1$s</string>
     <string name="x360_boxart_pick_sub">Pick a cover. One that comes as a whole case is cut down to its front.</string>
-    <string name="x360_boxart_src_unity">xboxunity</string>
+    <string name="x360_boxart_src_unity">XboxUnity</string>
     <string name="x360_boxart_official">official</string>
     <string name="x360_boxart_rating">rated %1$d</string>
     <string name="x360_boxart_failed">That cover could not be downloaded</string>
     <string name="x360_art_item">game art</string>
     <string name="x360_art_item_sub">box art and hero, from SteamGridDB, XboxUnity or your files</string>
     <string name="x360_art_sub">Choose where from (LB / RB), then the picture to change. X clears it.</string>
+    <string name="x360_art_sub_touch">Choose a source, then tap a picture to change it.</string>
     <string name="x360_art_box">Box Art</string>
     <string name="x360_art_hero">Hero</string>
     <string name="x360_art_box_use">my games &amp; apps, and the small tiles</string>
@@ -224,7 +232,7 @@
     <string name="x360_art_hero_saved">Hero set for %1$s</string>
     <string name="x360_art_none">Nothing found there for this game</string>
     <string name="x360_art_no_title_id">This game has no Title ID, so there is nothing to look up</string>
-    <string name="x360_art_unity_unreachable">Could not get the list from XboxUnity (%1$s)</string>
+    <string name="x360_art_source_unreachable">Couldn\'t reach %1$s (%2$s)</string>
     <string name="x360_art_pictures_failed">Covers are listed, but their pictures could not be loaded (%1$s)</string>
     <string name="x360_art_too_big">That picture is too big</string>
     <string name="x360_art_pick_hero">hero for %1$s</string>
@@ -245,7 +253,7 @@
     <string name="x360_kb_backspace">Backspace</string>
     <string name="x360_kb_space">Space</string>
     <string name="x360_continue">continue</string>
-    <string name="x360_continue_none">no game played yet</string>
+    <string name="x360_continue_none">none yet</string>
     <string name="x360_art_key_show">Show the key</string>
     <string name="x360_art_key_hide">Hide the key</string>
     <string name="x360_ct_handheld_motor">Rumble with the device motor</string>

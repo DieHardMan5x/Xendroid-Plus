@@ -53,4 +53,11 @@ object EmulatorRuntime {
 
     /** The native singleton once loaded; null before ensureLoaded() on delay devices. */
     val emulator: Emulator? get() = Emulator.get
+
+    /** Runs native STUN + UPnP NAT probe off the main thread without requiring a booted game. */
+    fun probeNatOffMain(): NatProbeResult? {
+        ensureLoaded()
+        val raw = emulator?.p2p_nat_probe() ?: return null
+        return NativeNetworkStatus.parseNatProbe(raw)
+    }
 }

@@ -42,9 +42,11 @@ internal fun x360ProfileLine(res: Resources, data: LibraryData): String =
     x360ProfileLine(res, data.games.size, data.activity.values.sumOf { it.playedMs })
 
 /** The same line for [games] games and [playedMs] of play: what the sign-in page writes under each name. */
-internal fun x360ProfileLine(res: Resources, games: Int, playedMs: Long): String =
-    res.getString(R.string.x360_profile_line, res.getQuantityString(R.plurals.x360_games, games, games),
-        res.getString(R.string.x360_played, formatPlayTime(playedMs)))
+internal fun x360ProfileLine(res: Resources, games: Int, playedMs: Long): String {
+    val count = res.getQuantityString(R.plurals.x360_games, games, games)
+    if (playedMs <= 0L) return count
+    return res.getString(R.string.x360_profile_line, count, res.getString(R.string.x360_played, formatPlayTime(playedMs)))
+}
 
 /**
  * The channels and their tiles, laid on the 2012 grid of five columns by three rows: a large tile
@@ -193,7 +195,7 @@ internal fun x360Pages(
             add(game("games:hero", hero, heroCell, big = true, line = line))
         } else add(stateTile("games:hero", heroCell))
         add(panel("games:mine", at(0, 0, 4, 2), myGames, XdIcons.controller, detail = count(data.games.size)) { a.openView(LibraryFilter.All, "") })
-        add(panel("games:pins", at(0, 2, 4, 2), pinsLabel, XdIcons.pin, detail = pins.size.takeIf { it > 0 }?.toString()) {
+        add(panel("games:pins", at(0, 2, 4, 2), pinsLabel, XdIcons.pin, detail = pins.size.takeIf { it > 0 }?.let(::count)) {
             a.openView(LibraryFilter.Favorites, "")
         })
         add(action("games:search", at(0, 4, 4, 2), s(R.string.x360_search_games), XdIcons.search) { a.search() })

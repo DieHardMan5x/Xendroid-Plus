@@ -154,6 +154,45 @@ class GameLibraryViewModel(
     private val _compat = MutableStateFlow<Map<String, xendroid.compose.compatibility.CompatStatus>>(emptyMap())
     val compat: StateFlow<Map<String, xendroid.compose.compatibility.CompatStatus>> = _compat.asStateFlow()
 
+    /** v0.5.2: live open lobby counts per Title ID from Xenia-WebServices (throttled, offline-safe). */
+    private val webServicesClient = xendroid.compose.core.XeniaWebServicesClient()
+    private val _liveStats = MutableStateFlow<Map<String, xendroid.compose.core.XeniaWebServicesClient.TitleLiveStats>>(emptyMap())
+    val liveStats: StateFlow<Map<String, xendroid.compose.core.XeniaWebServicesClient.TitleLiveStats>> = _liveStats.asStateFlow()
+    @Volatile private var lastLiveStatsFetchMs = -1L
+
+    fun refreshLiveStats(force: Boolean = false) {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (!force && lastLiveStatsFetchMs >= 0L &&
+            now - lastLiveStatsFetchMs < xendroid.compose.core.XeniaWebServicesClient.DEFAULT_CACHE_TTL_MS
+        ) return
+        lastLiveStatsFetchMs = now
+        viewModelScope.launch(Dispatchers.IO) {
+            val cm = appContext.getSystemService(android.net.ConnectivityManager::class.java)
+            val caps = cm?.activeNetwork?.let { cm.getNetworkCapabilities(it) }
+            if (cm != null && (caps == null || !caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET))) {
+                return@launch
+            }
+            val apiAddress = runCatching {
+                val handle = xendroid.compose.settings.ConfigStore(appContext).openLiveSnapshot()
+                try {
+                    handle.getString(
+                        xendroid.compose.core.SystemLink.LIVE_SECTION,
+                        xendroid.compose.core.SystemLink.LIVE_API_ADDRESS,
+                    )
+                } finally {
+                    handle.closeDiscard()
+                }
+            }.getOrNull()?.trim()?.trim('"')?.takeIf { it.isNotEmpty() }
+                ?: xendroid.compose.core.SystemLink.DEFAULT_API_ADDRESS
+            runCatching {
+                val stats = webServicesClient.fetchTitleStats(apiAddress, forceRefresh = force)
+                _liveStats.value = stats
+            }.onFailure {
+                Log.d("GameLibrary", "Live lobby stats unavailable: ${it.message}")
+            }
+        }
+    }
+
     /** Compatibility reports and the last finished run of the game whose sheet is open. */
     data class GameDetails(
         val identityKey: String,
@@ -669,7 +708,11 @@ class GameLibraryViewModel(
             }
         }
 
-    fun buildLaunchIntent(game: Game, launchArgs: List<String> = emptyList()): Intent =
+    fun buildLaunchIntent(
+        game: Game,
+        launchArgs: List<String> = emptyList(),
+        consumeStagedInvite: Boolean = true,
+    ): Intent =
         Intent(ACTION_LAUNCH_GAME).apply {
             setPackage(appContext.packageName)          // self; host is in this app
             putExtra(EXTRA_GAME_URI, game.launchUri)
@@ -681,8 +724,14 @@ class GameLibraryViewModel(
             coverFile(game)?.let { putExtra(EXTRA_GAME_ART, it.absolutePath) }
             game.titleId?.let { putExtra(EXTRA_TITLE_ID, it) }
             // R4: this launch's own options, with the token that tells the host they are ours.
-            if (launchArgs.isNotEmpty()) {
-                putExtra(xendroid.compose.EmulatorHostActivity.EXTRA_LAUNCH_ARGS, launchArgs.toTypedArray())
+            val stagedInvite = if (consumeStagedInvite) xendroid.compose.core.StagedP2pInviteStore.consume(appContext) else null
+            if (launchArgs.isNotEmpty() || stagedInvite != null) {
+                if (launchArgs.isNotEmpty()) {
+                    putExtra(xendroid.compose.EmulatorHostActivity.EXTRA_LAUNCH_ARGS, launchArgs.toTypedArray())
+                }
+                if (stagedInvite != null) {
+                    putExtra(xendroid.compose.EmulatorHostActivity.EXTRA_P2P_INVITE, stagedInvite)
+                }
                 putExtra(xendroid.compose.EmulatorHostActivity.EXTRA_LAUNCH_TOKEN,
                     xendroid.compose.core.LaunchToken.get(appContext.filesDir))
             }
@@ -890,7 +939,7 @@ class GameLibraryViewModel(
     fun createShortcut(game: Game) {
         if (!isPinShortcutSupported || Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val sm = appContext.getSystemService<ShortcutManager>() ?: return
-        val intent = buildLaunchIntent(game).apply { action = Intent.ACTION_VIEW }
+        val intent = buildLaunchIntent(game, consumeStagedInvite = false).apply { action = Intent.ACTION_VIEW }
         // No resolving host yet; don't pin a shortcut that goes nowhere.
         if (intent.resolveActivity(appContext.packageManager) == null) return
         val icon = coverFile(game)

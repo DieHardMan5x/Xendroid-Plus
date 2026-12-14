@@ -119,6 +119,7 @@ fun GameLibraryScreen(
     val coverRevision by viewModel.coverRevision.collectAsStateWithLifecycle()
     val collections by viewModel.collections.collectAsStateWithLifecycle()
     val activeProfile by viewModel.activeProfile.collectAsStateWithLifecycle()
+    val liveStats by viewModel.liveStats.collectAsStateWithLifecycle()
     val details by viewModel.details.collectAsStateWithLifecycle()
     val missing by viewModel.missing.collectAsStateWithLifecycle()
 
@@ -306,8 +307,9 @@ fun GameLibraryScreen(
     if (loaded == null || loaded.games.isEmpty()) {
         LibraryEmpty(state, viewModel, allFilesGranted, startRealPathMode, missing, openFolders, onMenu = { menuOpen = true }) { missingOpen = true }
     } else {
-        val data = remember(loaded.games, favorites, activity, compat, collections, sort) {
-            LibraryData(loaded.games, favorites, activity, compat, collections, sort)
+        LaunchedEffect(loaded.games.size) { viewModel.refreshLiveStats() }
+        val data = remember(loaded.games, favorites, activity, compat, collections, sort, liveStats) {
+            LibraryData(loaded.games, favorites, activity, compat, collections, sort, liveStats)
         }
         val artOf: (Game) -> CoverArt = { game ->
             CoverArt(viewModel.iconFileOrFallback(game), !viewModel.hasCustomCover(game))

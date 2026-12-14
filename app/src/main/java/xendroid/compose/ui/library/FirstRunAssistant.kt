@@ -98,6 +98,7 @@ import xendroid.compose.ui.design.verticalScrollFade
 import xendroid.compose.ui.profile.ProfileAvatar
 import xendroid.compose.ui.settings.InputModeOption
 import xendroid.compose.ui.settings.SettingLevelOption
+import xendroid.compose.ui.settings.X360ExperienceOption
 import xendroid.compose.ui.design.xdRound
 
 /** The assistant's steps, in order. */
@@ -465,6 +466,7 @@ private fun UseStep() {
     StepHead(stringResource(R.string.xd_fr_step_use))
     XdCard(Modifier.fillMaxWidth()) {
         InputModeOption()
+        X360ExperienceOption(showOpenDashboard = false)
         SettingLevelOption(level) { level = it }
     }
     XdCard(Modifier.fillMaxWidth(), title = stringResource(R.string.fr_driver), icon = XdIcons.chip) {

@@ -288,7 +288,7 @@ private fun LibraryCard(
                 }
             ).padding(if (focused || picked) 2.dp else 0.dp)
         ) {
-            GameCover(art.model, game.name, art.smart, favorite = data.favorite(game), discLabel = discBadge(game))
+            GameCover(art.model, game.name, art.smart, favorite = data.favorite(game), discLabel = discBadge(game), liveCount = data.liveCount(game))
         }
         Text(game.name, style = XdText.labelSm.copy(fontSize = if (small) 11.5.sp else 12.5.sp, lineHeight = 15.sp), color = c.fg,
             maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -328,7 +328,7 @@ fun LibraryDetailPanel(
             Box(Modifier.matchParentSize().background(Brush.verticalGradient(listOf(Color(0x3315191C), c.s1), startY = 0f)))
             Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 14.dp),
                 verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Box(Modifier.width(86.dp)) { GameCover(art.model, game.name, art.smart, favorite = data.favorite(game)) }
+                Box(Modifier.width(86.dp)) { GameCover(art.model, game.name, art.smart, favorite = data.favorite(game), liveCount = data.liveCount(game)) }
                 Column(Modifier.weight(1f)) {
                     Text(game.name, style = XdText.h2.copy(lineHeight = 22.sp), color = c.fg, maxLines = 3, overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(bottom = 6.dp))

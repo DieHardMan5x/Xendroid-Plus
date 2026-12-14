@@ -95,13 +95,13 @@ CONSTEXPR_RE = re.compile(
     r"([A-Za-z_][A-Za-z0-9_]*)\s*=\s*([^;]+);"
 )
 SCHEMA_ENTRY_RE = re.compile(
-    r'\b(b|i|l|t|Action)\(\s*"([^"]+)"\s*,\s*"([^"]+)"\s*,\s*"([^"]*)"\s*,\s*([^,\)]+)'
+    r'\b(b|i|l|t|Action)\(\s*"([^"]+)"\s*,\s*"([^"]+)"\s*,\s*"([^"]*)"\s*,\s*("(?:\\.|[^"\\])*"|[^,\)]+)'
 )
 
 
 def strip_cpp_comments(text: str) -> str:
-    pattern = re.compile(r"//[^\n]*|/\*.*?\*/", re.DOTALL)
-    return pattern.sub(lambda m: "\n" * m.group(0).count("\n"), text)
+    pattern = re.compile(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"', re.DOTALL)
+    return pattern.sub(lambda m: m.group(0) if m.group(0).startswith('"') else "\n" * m.group(0).count("\n"), text)
 
 
 def eval_pp_expr(expr: str) -> bool | None:

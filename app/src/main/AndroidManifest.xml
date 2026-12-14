@@ -63,11 +63,20 @@
              do nothing. Compose handles the config change via recomposition. -->
         <activity
             android:name="xendroid.compose.MainActivity"
+            android:launchMode="singleTop"
             android:configChanges="layoutDirection|locale|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="xendroid"
+                    android:host="join" />
             </intent-filter>
         </activity>
         <!-- SP1-C: the emulator host. Separate :emu process (libe.so is single-shot

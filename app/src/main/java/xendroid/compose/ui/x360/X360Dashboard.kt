@@ -920,11 +920,12 @@ private fun X360Channels(
             }
         }
         val live: (() -> Unit) -> (() -> Unit) = { act -> { if (!hiddenNow()) act() } }
+        val isCustomAction = !headerFocused && currentSpec?.onDetails == null && currentSpec?.look is X360Look.Action
         X360Legend(
             m,
             listOf(
                 Triple(if (swap) "B" else "A", stringResource(R.string.x360_select), live(onSelect)),
-                Triple("X", stringResource(R.string.x360_details), live(onDetails)),
+                Triple("X", stringResource(if (isCustomAction) R.string.x360_tile_edit else R.string.x360_details), live(onDetails)),
                 Triple("Back", stringResource(R.string.x360_legend_guide), live(onProfile)),
             ),
             modifier = Modifier.zIndex(2f).graphicsLayer {

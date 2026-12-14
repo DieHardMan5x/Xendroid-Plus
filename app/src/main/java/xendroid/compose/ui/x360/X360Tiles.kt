@@ -292,7 +292,7 @@ private fun ActionBody(key: String, look: X360Look.Action, m: X360Metrics, width
             ),
         ) {
             look.detail?.let {
-                Text(it, style = x360Style(m.captionSize), color = Color.White.copy(alpha = 0.85f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(it, style = x360Style(m.captionSize), color = Color.White.copy(alpha = 0.85f), maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
             Text(label, style = x360Style(m.labelSize), color = Color.White, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
@@ -517,15 +517,19 @@ internal fun X360Profile(m: X360Metrics, name: String, line: String, onClick: ()
 /** Button hints along the bottom of a drilled-in view: the pad's coloured buttons and a word each. */
 @Composable
 internal fun X360Legend(m: X360Metrics, hints: List<Triple<String, String, () -> Unit>>, modifier: Modifier = Modifier) {
-    Row(modifier, horizontalArrangement = Arrangement.spacedBy(m.px(28f)), verticalAlignment = Alignment.CenterVertically) {
+    Row(
+        modifier.widthIn(max = (m.canvasW - m.margin * 2).coerceAtLeastDp(0.dp)),
+        horizontalArrangement = Arrangement.spacedBy(m.px(28f)),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
         for ((button, label, onClick) in hints) {
             Row(
-                Modifier.pointerInput(button, onClick) { detectTapGestures { onClick() } },
+                Modifier.weight(1f, fill = false).pointerInput(button, onClick) { detectTapGestures { onClick() } },
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(m.px(8f)),
             ) {
                 ButtonGlyph(button, size = m.px(26f).coerceAtLeastDp(18.dp))
-                Text(label, style = x360Style(m.subSize), color = X360Colors.text, maxLines = 1)
+                Text(label, style = x360Style(m.subSize), color = X360Colors.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
     }

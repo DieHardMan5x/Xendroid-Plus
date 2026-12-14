@@ -117,6 +117,7 @@ class GameCards(
 ) {
     private val run: SessionRun? get() = info?.lastRun
     private val perf: RunPerformance? get() = run?.performance?.takeIf { it.sampledSeconds > 0 }
+    private val liveLobbyCount: Int get() = data.liveCount(game)
 
     /** Controller "Play": the big cover, name, rating, play time, last session and Play. */
     @OptIn(ExperimentalLayoutApi::class)
@@ -127,7 +128,7 @@ class GameCards(
         Row(horizontalArrangement = Arrangement.spacedBy(22.dp), verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.padding(top = 4.dp)) {
             Box(Modifier.width(150.dp)) {
-                GameCover(art.model, game.name, art.smart, favorite = data.favorite(game), discLabel = discBadge(game), radius = 12.dp)
+                GameCover(art.model, game.name, art.smart, favorite = data.favorite(game), discLabel = discBadge(game), liveCount = liveLobbyCount, radius = 12.dp)
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(9.dp)) {
                 XdEyebrow(listOfNotNull(formatLabel(game.format), game.titleId).joinToString(" · "))
@@ -137,6 +138,15 @@ class GameCards(
                     Text(if (played != null) listOfNotNull(playTime(played), playedAgo(played)).joinToString(" · ")
                         else stringResource(R.string.xd_lib_never_played), style = XdText.bodySm, color = c.fg2,
                         modifier = Modifier.align(Alignment.CenterVertically))
+                }
+                if (liveLobbyCount > 0 && links.onOpenLobbies != null) {
+                    XdButton(
+                        text = stringResource(R.string.mp_lobbies_cta_count, liveLobbyCount),
+                        onClick = links.onOpenLobbies,
+                        icon = XdIcons.wifi,
+                        kind = XdButtonKind.SECONDARY,
+                        size = XdButtonSize.SM,
+                    )
                 }
                 perf?.let { p ->
                     val median = p.fpsPercentile(0.5)
@@ -171,6 +181,29 @@ class GameCards(
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             val wide = maxWidth > 620.dp
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (liveLobbyCount > 0 && links.onOpenLobbies != null) {
+                    XdCard(title = stringResource(R.string.mp_tab_lobbies), icon = XdIcons.wifi) {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Text(
+                                stringResource(R.string.mp_lobbies_cta_count, liveLobbyCount),
+                                style = XdText.bodySm,
+                                color = Xd.colors.fg,
+                                modifier = Modifier.weight(1f),
+                            )
+                            XdButton(
+                                text = stringResource(R.string.mp_tab_lobbies),
+                                onClick = links.onOpenLobbies,
+                                icon = XdIcons.wifi,
+                                kind = XdButtonKind.PRIMARY,
+                                size = XdButtonSize.SM,
+                            )
+                        }
+                    }
+                }
                 LastSessionCard(full = false)
                 XdTwoColumns(wide,
                     left = {

@@ -12,7 +12,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.edit
 
 /**
- * Whether the Xbox 360 Experience is on (the side bar's switch): the library shown as the console's
+ * Whether the Xbox 360 Experience is on (Settings → Interface): the library shown as the console's
  * 2012 dashboard. Off by default; kept with the app's other looks (interface mode, size) in
  * "ui_look", so the choice holds from one session to the next.
  */

@@ -125,6 +125,7 @@ import xendroid.compose.ui.x360.X360Gamerpic
 import xendroid.compose.ui.x360.X360Sound
 import xendroid.compose.ui.x360.capitalized
 import xendroid.compose.ui.x360.x360Style
+import java.util.Locale
 
 /**
  * Pure responsive sizing math for rails, sidebars, drawers, and detail panes across compact
@@ -161,6 +162,7 @@ enum class XdArea(val label: Int, val optional: Boolean = false) {
     CONTENT(R.string.xd_area_content),
     PROFILES(R.string.xd_area_profiles),
     CONTROLS(R.string.xd_area_controls),
+    MULTIPLAYER(R.string.xd_area_multiplayer),
     DRIVERS(R.string.xd_area_drivers, optional = true),
     SETTINGS(R.string.xd_area_settings);
 
@@ -170,6 +172,7 @@ enum class XdArea(val label: Int, val optional: Boolean = false) {
         CONTENT -> XdIcons.box
         PROFILES -> XdIcons.user
         CONTROLS -> XdIcons.controller
+        MULTIPLAYER -> XdIcons.wifi
         DRIVERS -> XdIcons.chip
         SETTINGS -> XdIcons.gear
     }
@@ -233,7 +236,6 @@ fun BRail(current: XdArea?, modifier: Modifier = Modifier) {
             XdLogo(size = 32.dp, modifier = Modifier.padding(bottom = 8.dp))
             for (a in XdArea.entries) if (a != XdArea.SETTINGS) RailItem(a, a == current, onClick = { nav.area(a) })
             Spacer(Modifier.weight(1f).heightIn(min = 10.dp))
-            X360RailSwitch()
             HorizontalDivider(Modifier.width(34.dp).padding(vertical = 4.dp), thickness = 1.dp, color = c.line)
             RailItem(XdArea.SETTINGS, current == XdArea.SETTINGS, onClick = { nav.area(XdArea.SETTINGS) })
         }
@@ -247,6 +249,7 @@ private fun RailItem(
     area: XdArea,
     selected: Boolean,
     modifier: Modifier = Modifier.width(XdSize.railItemWidth),
+    compact: Boolean = false,
     onClick: () -> Unit,
 ) {
     val c = Xd.colors
@@ -270,65 +273,19 @@ private fun RailItem(
             .then(if (selected && !XdSkin.x360) Modifier.border(1.dp, c.acc.copy(alpha = 0.42f), shape) else Modifier)
             .clickable(interactionSource = source, indication = null, role = Role.Tab, onClick = onClick)
             .semantics { this.selected = selected }
-            .padding(horizontal = 4.dp, vertical = 5.dp),
+            .padding(horizontal = if (compact) 1.dp else 4.dp, vertical = 5.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
     ) {
         Icon(area.icon, null, Modifier.size(21.dp), tint = if (selected) c.acc else c.fg3)
         Text(
             stringResource(area.label),
-            style = XdText.railLabel,
+            style = if (compact) XdText.railLabel.copy(fontSize = 10.sp, letterSpacing = (-0.25).sp) else XdText.railLabel,
             color = if (selected) c.acc else c.fg3,
             maxLines = 1,
+            softWrap = false,
             overflow = TextOverflow.Ellipsis,
         )
-    }
-}
-
-/**
- * Turns the Xbox 360 Experience on (the dashboard opens at once) or off (with Undo): the side bar's
- * and the Start menu's switch. Null where the nav host has no such switch.
- */
-@Composable
-private fun rememberX360Switch(): (() -> Unit)? {
-    val nav = LocalXdNavigator.current
-    if (!nav.x360Available) return null
-    val toast = LocalXdToast.current
-    val context = LocalContext.current
-    return {
-        if (nav.x360) {
-            nav.setX360(false)
-            toast.show(context.getString(R.string.x360_switch_off_done), context.getString(R.string.xd_undo)) { nav.setX360(true, open = false) }
-        } else nav.setX360(true)
-    }
-}
-
-/** The side bar's Xbox 360 Experience switch: the tiles icon with a light that is lit while it is on. */
-@Composable
-private fun X360RailSwitch(modifier: Modifier = Modifier.width(56.dp)) {
-    val toggle = rememberX360Switch() ?: return
-    val c = Xd.colors
-    val on = LocalXdNavigator.current.x360
-    val shape = xdRound(12.dp)
-    val tint = if (on) c.acc else c.fg3
-    Column(
-        modifier.focusRing(shape).clip(shape)
-            .background(if (on) c.acc.copy(alpha = 0.13f) else Color.Transparent)
-            .toggleable(value = on, role = Role.Switch, onValueChange = { toggle() })
-            .padding(top = 5.dp, bottom = 4.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(2.dp),
-    ) {
-        Box(Modifier.size(21.dp)) {
-            Icon(XdIcons.tiles, null, Modifier.matchParentSize(), tint = tint)
-            // The light: filled while on, an empty ring while off.
-            Box(
-                Modifier.align(Alignment.TopEnd).offset(x = 3.dp, y = (-2).dp).size(7.dp).clip(CircleShape)
-                    .background(if (on) c.acc else c.s1)
-                    .border(1.2.dp, if (on) c.acc else c.fg3, CircleShape)
-            )
-        }
-        Text(stringResource(R.string.x360_switch_label), style = XdText.railLabel, color = tint, maxLines = 1)
     }
 }
 
@@ -342,15 +299,14 @@ fun BBottomBar(current: XdArea?, modifier: Modifier = Modifier) {
     Column(modifier.fillMaxWidth().background(c.s1).windowInsetsPadding(WindowInsets.safeDrawing.part(bottom = true, start = true, end = true))) {
         HorizontalDivider(thickness = 1.dp, color = c.line)
         Row(
-            Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(horizontal = 6.dp, vertical = 5.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(horizontal = 4.dp, vertical = 5.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            // Each item shares the width; with the switch there are six, so the ones on a narrow phone are the narrower.
+            // Six top-level tabs share the 360dp portrait width cleanly without clipping "Multiplayer".
             val item = Modifier.weight(1f)
-            for (a in XdArea.entries) if (!a.optional && a != XdArea.SETTINGS) RailItem(a, a == current, item, onClick = { nav.area(a) })
-            X360RailSwitch(item)
-            RailItem(XdArea.SETTINGS, current == XdArea.SETTINGS, item, onClick = { nav.area(XdArea.SETTINGS) })
+            for (a in XdArea.entries) if (!a.optional && a != XdArea.SETTINGS) RailItem(a, a == current, item, compact = true, onClick = { nav.area(a) })
+            RailItem(XdArea.SETTINGS, current == XdArea.SETTINGS, item, compact = true, onClick = { nav.area(XdArea.SETTINGS) })
         }
     }
 }
@@ -423,7 +379,7 @@ private fun MetroTopBar(
     val c = Xd.colors
     val nav = LocalXdNavigator.current
     val back = onBack ?: { nav.area(XdArea.GAMES) }
-    val name = if (art == null && lead == null) title.lowercase() else title
+    val name = if (art == null && lead == null) title.lowercase(Locale.getDefault()) else title
     Box(modifier.fillMaxWidth()) {
         if (art != null) {
             AsyncImage(art, null, Modifier.matchParentSize().blur(30.dp), contentScale = ContentScale.Crop, alpha = 0.18f)
@@ -452,7 +408,7 @@ private fun MetroTopBar(
 fun Modifier.xdBackdrop(c: XdColors): Modifier = if (XdSkin.x360) metroBackdrop() else background(c.bg)
 
 /** A heading as the current look writes it: lowercase in the Xbox 360 Experience. */
-fun xdHeading(text: String): String = if (XdSkin.x360) text.lowercase() else text
+fun xdHeading(text: String): String = if (XdSkin.x360) text.lowercase(Locale.getDefault()) else text
 
 // ---------------------------------------------------------------- sections
 
@@ -613,7 +569,7 @@ fun XdSectionedScreen(
                             var lastGroup: String? = null
                             for (s in sections) {
                                 if (s.group != null && s.group != lastGroup) {
-                                    Text(if (XdSkin.x360) s.group.lowercase() else s.group.uppercase(),
+                                    Text(if (XdSkin.x360) s.group.lowercase(Locale.getDefault()) else s.group.uppercase(Locale.getDefault()),
                                         style = if (XdSkin.x360) XdText.label.copy(fontWeight = FontWeight.Light, fontSize = 15.sp) else XdText.cardHead.copy(fontSize = 10.sp),
                                         color = c.fg3,
                                         modifier = Modifier.padding(start = 10.dp, end = 8.dp, top = if (lastGroup == null) 4.dp else 12.dp, bottom = 4.dp))
@@ -1228,7 +1184,7 @@ fun CHead(
             }
         }
         Column(Modifier.weight(1f)) {
-            if (metro) Text(if (lead == null) title.lowercase() else title, style = XdText.page.copy(fontSize = 28.sp), color = c.fg,
+            if (metro) Text(if (lead == null) title.lowercase(Locale.getDefault()) else title, style = XdText.page.copy(fontSize = 28.sp), color = c.fg,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
             else Text(title, style = XdText.h1.copy(fontSize = 19.sp), color = c.fg, maxLines = 2, overflow = TextOverflow.Ellipsis)
             if (subtitle != null) Text(subtitle, style = XdText.small, color = c.fg3, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -1356,7 +1312,7 @@ private fun CSectioned(
                                 var lastGroup: String? = null
                                 for (s in sections) {
                                     if (s.group != null && s.group != lastGroup) {
-                                        Text(if (XdSkin.x360) s.group.lowercase() else s.group.uppercase(),
+                                        Text(if (XdSkin.x360) s.group.lowercase(Locale.getDefault()) else s.group.uppercase(Locale.getDefault()),
                                             style = if (XdSkin.x360) XdText.label.copy(fontWeight = FontWeight.Light, fontSize = 15.sp) else XdText.cardHead.copy(fontSize = 10.sp),
                                             color = c.fg3,
                                             modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 10.dp, bottom = 2.dp))
@@ -1392,7 +1348,7 @@ private fun CSectioned(
                             var lastGroup: String? = null
                             for (s in sections) {
                                 if (s.group != null && s.group != lastGroup) {
-                                    Text(if (XdSkin.x360) s.group.lowercase() else s.group.uppercase(),
+                                    Text(if (XdSkin.x360) s.group.lowercase(Locale.getDefault()) else s.group.uppercase(Locale.getDefault()),
                                         style = if (XdSkin.x360) XdText.label.copy(fontWeight = FontWeight.Light, fontSize = 15.sp) else XdText.cardHead.copy(fontSize = 10.sp),
                                         color = c.fg3,
                                         modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 10.dp, bottom = 2.dp))
@@ -1482,7 +1438,6 @@ private class GuideEntry(val icon: ImageVector, @androidx.annotation.StringRes v
 @Composable
 fun CGuide(onDismiss: () -> Unit, library: Boolean = true, onClosing: () -> Unit = {}, currentArea: XdArea? = null) {
     val nav = LocalXdNavigator.current
-    val toggle = rememberX360Switch()
     val places = buildList {
         // The dashboard has no use for the line that goes back to it.
         if (library) add(GuideEntry(XdIcons.grid, R.string.xd_guide_library, XdArea.GAMES) { nav.area(XdArea.GAMES) })
@@ -1492,6 +1447,7 @@ fun CGuide(onDismiss: () -> Unit, library: Boolean = true, onClosing: () -> Unit
         add(GuideEntry(XdIcons.box, R.string.xd_area_content, XdArea.CONTENT) { nav.area(XdArea.CONTENT) })
         add(GuideEntry(XdIcons.user, R.string.xd_area_profiles, XdArea.PROFILES) { nav.area(XdArea.PROFILES) })
         add(GuideEntry(XdIcons.controller, R.string.xd_area_controls, XdArea.CONTROLS) { nav.area(XdArea.CONTROLS) })
+        add(GuideEntry(XdIcons.wifi, R.string.xd_area_multiplayer, XdArea.MULTIPLAYER) { nav.area(XdArea.MULTIPLAYER) })
         add(GuideEntry(XdIcons.chip, R.string.xd_area_drivers, XdArea.DRIVERS) { nav.area(XdArea.DRIVERS) })
         add(GuideEntry(XdIcons.gear, R.string.xd_guide_settings, XdArea.SETTINGS) { nav.area(XdArea.SETTINGS) })
     }
@@ -1501,10 +1457,9 @@ fun CGuide(onDismiss: () -> Unit, library: Boolean = true, onClosing: () -> Unit
         GuideEntry(XdIcons.info, R.string.xd_guide_about) { nav.shortcut(XdShortcut.ABOUT) },
     )
     val areas = places + tools
-    val modes = buildList {
-        toggle?.let { go -> add(GuideEntry(XdIcons.tiles, if (nav.x360) R.string.x360_switch_turn_off else R.string.x360_switch_turn_on) { go() }) }
-        add(GuideEntry(XdIcons.hand, R.string.xd_guide_use_touch) { nav.toggleInputMode() })
-    }
+    val modes = listOf(
+        GuideEntry(XdIcons.hand, R.string.xd_guide_use_touch) { nav.toggleInputMode() },
+    )
     val sound = LocalX360Sound.current
     // Backing out of the menu (B or Back, Start, a tap outside it) plays the back sound; a line chosen closes it with the select sound of its own.
     // In the Xbox 360 Experience the blade slides away first ([leaving]), and is dismissed when it is gone.

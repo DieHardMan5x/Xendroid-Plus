@@ -172,6 +172,10 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
         const val EXTRA_TITLE_ID = "title_id"
         /** 15e: "Try again" asks the main process to start the game again in a new :emu. */
         const val ACTION_RELAUNCH_GAME = "xendroid.intent.action.RELAUNCH_GAME"
+        /** Live P2P invite/answer injection from deep-links or Multiplayer Hub into running :emu. */
+        const val ACTION_APPLY_P2P_SIGNAL = "xendroid.intent.action.APPLY_P2P_SIGNAL"
+        const val EXTRA_P2P_SIGNAL = "p2p_signal"
+        const val EXTRA_P2P_INVITE = "p2p_invite"
         /** R4 "Start with…": command-line cvars for this launch only, honoured with this app's
          *  [xendroid.compose.core.LaunchToken] and after [xendroid.compose.core.LaunchOptions.sanitize]. */
         const val EXTRA_LAUNCH_ARGS = "launch_args"
@@ -601,6 +605,7 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
     private val hostToast = xendroid.compose.ui.design.XdToastState()
     private val hostKeymapVm by lazy { xendroid.compose.ui.keymap.KeymapViewModel(KeymapStore(applicationContext)) }
     private val menuLogSessions = mutableStateOf<List<SessionLogs.Session>>(emptyList())
+    private val menuNetworkSummary = mutableStateOf<String?>(null)
     private val presentationState = mutableStateOf(PresentationState())
     private val fgGovernor = xendroid.compose.core.FrameGenerationGovernor()
     private val fgBudgetLabel = mutableStateOf<String?>(null)
@@ -1084,10 +1089,44 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
      *  instead of silently showing the running one. */
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        if (intent.action == ACTION_APPLY_P2P_SIGNAL) {
+            val tokenOk = xendroid.compose.core.LaunchToken.matches(filesDir, intent.getStringExtra(EXTRA_LAUNCH_TOKEN))
+            val signal = intent.getStringExtra(EXTRA_P2P_SIGNAL)?.trim().orEmpty()
+            if (tokenOk && signal.isNotEmpty() && bootedState.value) {
+                lifecycleScope.launch(Dispatchers.IO) {
+                    handleLiveP2pSignal(signal)
+                }
+            }
+            return
+        }
         val requested = FrontendLaunch.resolveForHandOff(this, intent) ?: return
         if (requested != launchedGame) {
             Toast.makeText(this, getString(R.string.host_already_running),
                 Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private suspend fun handleLiveP2pSignal(signal: String) {
+        if (signal.startsWith(xendroid.compose.core.SystemLink.P2P_ANSWER_PREFIX)) {
+            val ok = runCatching { session.applyRemoteSignal(signal) }.getOrDefault(false)
+            withContext(Dispatchers.Main) {
+                Toast.makeText(
+                    this@EmulatorHostActivity,
+                    getString(if (ok) R.string.mp_p2p_connected_ok else R.string.mp_p2p_invalid_token),
+                    Toast.LENGTH_LONG,
+                ).show()
+            }
+        } else if (signal.startsWith(xendroid.compose.core.SystemLink.P2P_OFFER_PREFIX)) {
+            val answer = runCatching { session.acceptPeerOffer(signal) }.getOrNull()
+            withContext(Dispatchers.Main) {
+                if (!answer.isNullOrBlank()) {
+                    val cm = getSystemService(CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                    cm?.setPrimaryClip(ClipData.newPlainText("Xendroid P2P Answer", answer))
+                    Toast.makeText(this@EmulatorHostActivity, getString(R.string.mp_p2p_answer_ready), Toast.LENGTH_LONG).show()
+                } else {
+                    Toast.makeText(this@EmulatorHostActivity, getString(R.string.mp_p2p_invalid_token), Toast.LENGTH_LONG).show()
+                }
+            }
         }
     }
 
@@ -1774,31 +1813,46 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
     private var multicastLock: android.net.wifi.WifiManager.MulticastLock? = null
 
     /** System link's address, broadcast and Ethernet address for the core, and the multicast lock
-     *  when it is on. Read from the global config: the network is the device's, not a game's. */
+     *  whenever LAN, UPnP, or Auto may run. Read from the global config: the network is the device's, not a game's. */
     private fun systemLinkArgs(): List<String> = runCatching {
         val handle = xendroid.compose.settings.ConfigStore(applicationContext).openLiveSnapshot()
         val enabled: Boolean
+        val mode: String
+        val systemlinkUpnp: Boolean
         val peers: String?
         val relayRaw: String?
         val roomRaw: String?
+        val networkMode: Int
+        val liveUpnp: Boolean
         try {
             enabled = handle.getBool(xendroid.compose.core.SystemLink.SECTION, xendroid.compose.core.SystemLink.ENABLED, false)
+            mode = handle.getString(xendroid.compose.core.SystemLink.SECTION, xendroid.compose.core.SystemLink.MODE)?.lowercase()?.trim() ?: "auto"
+            systemlinkUpnp = handle.getBool(xendroid.compose.core.SystemLink.SECTION, xendroid.compose.core.SystemLink.UPNP, true)
             peers = handle.getString(xendroid.compose.core.SystemLink.SECTION, xendroid.compose.core.SystemLink.PEERS)
             relayRaw = handle.getString(xendroid.compose.core.SystemLink.SECTION, xendroid.compose.core.SystemLink.RELAY)
             roomRaw = handle.getString(xendroid.compose.core.SystemLink.SECTION, xendroid.compose.core.SystemLink.ROOM)
+            networkMode = handle.getInt(xendroid.compose.core.SystemLink.LIVE_SECTION, xendroid.compose.core.SystemLink.LIVE_NETWORK_MODE, 0)
+            liveUpnp = handle.getBool(xendroid.compose.core.SystemLink.LIVE_SECTION, xendroid.compose.core.SystemLink.LIVE_UPNP, false)
         } finally { handle.closeDiscard() }
         val relayParsed = relayRaw?.let { xendroid.compose.core.SystemLink.parseRelayHostPort(it) }
         val roomNorm = roomRaw?.let { xendroid.compose.core.SystemLink.normalizeRoomCode(it) }.orEmpty()
-        val relayActive = enabled && relayParsed != null && roomNorm.isNotEmpty()
-        if (enabled) {
-            if (!relayActive) {
-                multicastLock = multicastLock ?: xendroid.compose.core.SystemLink.multicastLock(this)?.also { it.acquire() }
-            }
-            recordEvent("system link", if (relayActive) "relay" else "on")
+        val relayActive = enabled && relayParsed != null && roomNorm.isNotEmpty() && (mode == "relay" || mode == "auto")
+        val needsMulticast = (enabled && mode != "relay") || (enabled && systemlinkUpnp) || (networkMode != 0 && liveUpnp)
+        if (needsMulticast) {
+            multicastLock = multicastLock ?: xendroid.compose.core.SystemLink.multicastLock(this)?.also { it.acquire() }
         }
+        if (enabled) {
+            recordEvent("system link", when {
+                relayActive && mode == "relay" -> "relay"
+                mode == "p2p" -> "p2p"
+                else -> mode
+            })
+        }
+        val tokenOk = xendroid.compose.core.LaunchToken.matches(filesDir, intent?.getStringExtra(EXTRA_LAUNCH_TOKEN))
+        val pendingInvite = if (tokenOk) intent?.getStringExtra(EXTRA_P2P_INVITE) else null
         val overVpn = !peers?.trim('"', ' ').isNullOrEmpty()
         buildList {
-            addAll(xendroid.compose.core.SystemLink.launchArgs(this@EmulatorHostActivity, overVpn))
+            addAll(xendroid.compose.core.SystemLink.launchArgs(this@EmulatorHostActivity, overVpn, pendingInvite))
             if (relayActive && relayParsed != null) {
                 add("--systemlink_relay=${relayParsed.first}:${relayParsed.second}")
                 add("--systemlink_room=$roomNorm")
@@ -3779,6 +3833,14 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
         refreshFpsConfig()
         refreshDriverLine()
         refreshGameOwnKeys()
+        if (bootedState.value) {
+            lifecycleScope.launch(Dispatchers.IO) {
+                val p2p = xendroid.compose.core.NativeNetworkStatus.parseP2pStatus(runCatching { session.p2pStatusJson() }.getOrNull())
+                val netplay = xendroid.compose.core.NativeNetworkStatus.parseNetplayStatus(runCatching { session.netplayStatusJson() }.getOrNull())
+                val summary = xendroid.compose.core.NativeNetworkStatus.formatCompactSummary(p2p, netplay)
+                withContext(Dispatchers.Main) { menuNetworkSummary.value = summary }
+            }
+        }
         lifecycleScope.launch {
             lsfgCache.value = withContext(Dispatchers.IO) { runCatching { LsfgAssets.cache(applicationContext)?.path }.getOrNull() }
         }
@@ -4096,7 +4158,10 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
             InGamePage.HUD to if (developer) listOf(stringResource(R.string.menu_system_note)) else emptyList(),
             InGamePage.CONTROLS to listOfNotNull(phoneControllersDetails.value, stringResource(R.string.menu_adaptive_note),
                 stringResource(R.string.menu_phones_note)),
-            InGamePage.SESSION to listOf("${BuildConfig.VERSION_NAME}\n${gpuLabel.value.ifEmpty { "GPU information unavailable" }}"),
+            InGamePage.SESSION to listOfNotNull(
+                "${BuildConfig.VERSION_NAME}\n${gpuLabel.value.ifEmpty { "GPU information unavailable" }}",
+                menuNetworkSummary.value,
+            ),
         )
         return InGameMenuModel(
             values = values, gameName = loadingName, art = loadingArt.value, player = menuPlayerPicture, paused = menuPaused.value, status = menuStatus.value,

@@ -364,8 +364,8 @@ internal fun X360ProfilePicker(
 
             // The pad's buttons along the foot, each a tap as well.
             val swap = LocalSwapConfirm.current
-            val select = stringResource(R.string.x360_select).replaceFirstChar { it.uppercase() }
-            val back = stringResource(R.string.x360_back).replaceFirstChar { it.uppercase() }
+            val select = stringResource(R.string.x360_select)
+            val back = stringResource(R.string.x360_back)
             X360Legend(
                 m,
                 listOf(
@@ -583,7 +583,7 @@ private fun SigningInWriting(m: X360Metrics, label: String, shade: Shadow) {
         }
     }
     Text(
-        label.uppercase() + " " + ".".repeat(dots),
+        label.uppercase() + ".".repeat(dots),
         style = x360Style(m.px(14.5f).coerceAtLeast(10.dp), FontWeight.SemiBold).copy(shadow = shade),
         color = SigningGreen, maxLines = 1, overflow = TextOverflow.Ellipsis,
     )

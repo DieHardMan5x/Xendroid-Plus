@@ -81,6 +81,8 @@ import xendroid.compose.data.CoverStore
 import xendroid.compose.data.Game
 import xendroid.compose.data.SteamGridDb
 import xendroid.compose.gamepad.NavRepeat
+import xendroid.compose.ui.design.InputMode
+import xendroid.compose.ui.design.LocalInputMode
 import xendroid.compose.ui.design.LocalSwapConfirm
 import xendroid.compose.ui.design.LocalXdToast
 import xendroid.compose.ui.design.PadButton
@@ -128,6 +130,7 @@ internal fun X360GameArt(
     val repeat = remember { NavRepeat() }
     val show = remember { Animatable(0f) }
     val swap = LocalSwapConfirm.current
+    val controllerMode = LocalInputMode.current == InputMode.CONTROLLER
     // A is down: it chooses when it is let go (see the key handler).
     val confirmDown = remember { BooleanArray(1) }
     val titleId = remember(game.titleId) { CoverStore.normalize(game.titleId) }
@@ -309,7 +312,7 @@ internal fun X360GameArt(
                         }
                         .pointerInput(Unit) { detectTapGestures { } },
                 ) {
-                    ArtBand(m, game.name, stringResource(R.string.x360_art_sub))
+                    ArtBand(m, game.name, stringResource(if (controllerMode) R.string.x360_art_sub else R.string.x360_art_sub_touch))
                     Column(
                         Modifier.fillMaxWidth().background(GuidePaper).padding(m.px(18f)),
                         verticalArrangement = Arrangement.spacedBy(m.px(16f)),
@@ -320,14 +323,14 @@ internal fun X360GameArt(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(m.px(8f)),
                         ) {
-                            PadBumper(m, "LB") { toSource(source.ordinal - 1) }
+                            if (controllerMode) PadBumper(m, "LB") { toSource(source.ordinal - 1) }
                             ArtSource.entries.forEach { s ->
                                 SourceTab(m, s, s == source, z == Zone.TABS, Modifier.weight(1f)) {
                                     zone = Zone.TABS
                                     toSource(s.ordinal)
                                 }
                             }
-                            PadBumper(m, "RB") { toSource(source.ordinal + 1) }
+                            if (controllerMode) PadBumper(m, "RB") { toSource(source.ordinal + 1) }
                         }
                         // The pictures, as they are now.
                         Row(
@@ -414,7 +417,14 @@ internal fun X360GameArt(
                         }.recoverCatching {
                             when (it) {
                                 is SteamGridDb.BadKey -> error(context.getString(R.string.x360_art_bad_key))
-                                is java.io.IOException -> error(context.getString(R.string.x360_art_unity_unreachable, it.message ?: it.javaClass.simpleName))
+                                is java.io.IOException -> {
+                                    val sourceName = when (from) {
+                                        ArtSource.STEAMGRIDDB -> "SteamGridDB"
+                                        ArtSource.UNITY -> "XboxUnity"
+                                        ArtSource.FILES -> context.getString(from.label)
+                                    }
+                                    error(context.getString(R.string.x360_art_source_unreachable, sourceName, it.message ?: it.javaClass.simpleName))
+                                }
                                 else -> throw it
                             }
                         }
@@ -534,6 +544,7 @@ private fun PictureSlot(
                 )
             }
             if (image != null) {
+                val controllerMode = LocalInputMode.current == InputMode.CONTROLLER
                 // X clears it, as the corner says.
                 Row(
                     Modifier.align(Alignment.TopStart).padding(m.px(8f))
@@ -544,7 +555,7 @@ private fun PictureSlot(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(m.px(5f)),
                 ) {
-                    Text("X", style = x360Style(m.px(14f).coerceAtLeast(10.dp), FontWeight.SemiBold), color = Color(0xFF2F63B8))
+                    if (controllerMode) Text("X", style = x360Style(m.px(14f).coerceAtLeast(10.dp), FontWeight.SemiBold), color = Color(0xFF2F63B8))
                     Icon(XdIcons.trash, null, Modifier.size(m.px(15f)), tint = Color(0xFFC1372F))
                 }
             }
@@ -655,6 +666,7 @@ private fun X360ArtChoices(
     val sound = LocalX360Sound.current
     val scope = rememberCoroutineScope()
     val swap = LocalSwapConfirm.current
+    val controllerMode = LocalInputMode.current == InputMode.CONTROLLER
     val focus = remember { FocusRequester() }
     val repeat = remember { NavRepeat() }
     val show = remember { Animatable(0f) }

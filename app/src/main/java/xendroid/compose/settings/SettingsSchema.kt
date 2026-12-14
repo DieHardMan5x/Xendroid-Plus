@@ -138,9 +138,25 @@ object SettingsSchema {
 
         SettingsCategory("Network", listOf(
             b("Network", "systemlink", "System link (LAN)", false),
+            l("Network", "systemlink_mode", "System link transport mode", "auto",
+                "auto" to "Auto", "lan" to "LAN / Hotspot", "p2p" to "P2P (No Relay)", "relay" to "Custom Relay"),
+            b("Network", "systemlink_upnp", "UPnP port mapping (System Link)", true),
+            i("Network", "systemlink_port_offset", "Port offset (same-NAT)", 0, 0, 2000),
+            t("Network", "systemlink_signaling_url", "P2P signaling server URL", "", "https://xendroid-p2p-signaling.example.workers.dev"),
+            t("Network", "systemlink_stun_server", "STUN server (P2P NAT probe)", "stun.l.google.com:19302", "stun.l.google.com:19302"),
             t("Network", "systemlink_peers", "Other consoles (VPN)", "", "100.64.0.2, 10.147.17.5"),
             t("Network", "systemlink_relay", "Relay server", "", "relay.example.com:30740"),
             t("Network", "systemlink_room", "Room code", "", "HALO3"),
+            l("Live", "network_mode", "Online network mode", "0",
+                "0" to "Offline", "1" to "System Link", "2" to "Xbox Live (Netplay)"),
+            t("Live", "api_address", "Xbox Live API server", "https://xenia-netplay-2a0298c0e3f4.herokuapp.com/", "https://xenia-netplay-2a0298c0e3f4.herokuapp.com/"),
+            t("Live", "api_list", "Saved API servers list", "https://xenia-netplay-2a0298c0e3f4.herokuapp.com/,", "https://xenia-netplay-2a0298c0e3f4.herokuapp.com/,"),
+            b("Live", "upnp", "UPnP port forwarding (Xbox Live)", false),
+            b("Live", "xhttp", "Enable XHTTP", false),
+            b("Live", "log_mask_ips", "Mask peer IPs in logs", true),
+            b("Live", "bind_interface", "Bind tunnel/VPN interface", false),
+            b("Live", "xstorage_backend", "XStorage backend content", true),
+            b("Live", "xstorage_user_data_backend", "XStorage backend user data", false),
         )),
 
         SettingsCategory("Controller", listOf(

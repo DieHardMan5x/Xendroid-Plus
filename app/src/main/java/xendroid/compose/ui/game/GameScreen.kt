@@ -101,6 +101,7 @@ class GameScreenLinks(
     val onCompare: () -> Unit = {},
     val onDrivers: (() -> Unit)? = null,
     val onInstallFromDisc: (String) -> Unit = {},
+    val onOpenLobbies: (() -> Unit)? = null,
 )
 
 /** Touch section ids of the sheet; the controller menu has its own (see [controllerSection]). */
@@ -182,9 +183,10 @@ fun GameScreen(
     val collections by library.collections.collectAsStateWithLifecycle()
     val coverRevision by library.coverRevision.collectAsStateWithLifecycle()
     val activeProfile by library.activeProfile.collectAsStateWithLifecycle()
+    val liveStats by library.liveStats.collectAsStateWithLifecycle()
     val info = details?.takeIf { it.identityKey == game.identityKey }
-    val data = remember(game, favorites, activity, compat, collections) {
-        LibraryData(listOf(game), favorites, activity, compat, collections, LibrarySort.NAME_ASC)
+    val data = remember(game, favorites, activity, compat, collections, liveStats) {
+        LibraryData(listOf(game), favorites, activity, compat, collections, LibrarySort.NAME_ASC, liveStats)
     }
     val art = remember(game.identityKey, coverRevision) { CoverArt(library.iconFileOrFallback(game), !library.hasCustomCover(game)) }
 
@@ -226,7 +228,10 @@ fun GameScreen(
         owner.lifecycle.addObserver(observer)
         onDispose { owner.lifecycle.removeObserver(observer); settings?.flush(); global?.flush() }
     }
-    LaunchedEffect(game.identityKey) { library.loadDetails(game) }
+    LaunchedEffect(game.identityKey) {
+        library.loadDetails(game)
+        library.refreshLiveStats()
+    }
 
     var section by rememberSaveable { mutableStateOf(initialSection ?: GameSections.OVERVIEW) }
     val controller = Xd.controller

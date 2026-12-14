@@ -188,7 +188,7 @@
     <string name="menu_t_save_states">Salvar/Carregar</string>
     <string name="menu_save_states_note">Salve ou carregue estados em 6 slots</string>
     <string name="savestate_title">Save states</string>
-    <string name="savestate_load_title">Load states</string>
+    <string name="savestate_load_title">Carregar estados</string>
     <string name="savestate_slot_quick">Rápido</string>
     <string name="savestate_slot_numbered">Slot %1$d</string>
     <string name="savestate_empty">Slot vazio</string>
@@ -196,7 +196,7 @@
     <string name="savestate_action_load">Carregar</string>
     <string name="savestate_action_delete">Apagar</string>
     <string name="savestate_action_replace">Substituir</string>
-    <string name="savestate_action_undo">Desfazer último load</string>
+    <string name="savestate_action_undo">Desfazer último carregamento</string>
     <string name="savestate_badge_cold_ok">v%1$d · Reinício</string>
     <string name="savestate_badge_session_only">v%1$d · Sessão</string>
     <string name="savestate_badge_corrupt">Corrompido</string>

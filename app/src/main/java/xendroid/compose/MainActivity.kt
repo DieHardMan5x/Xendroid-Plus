@@ -1,5 +1,6 @@
 package xendroid.compose
 
+import android.app.ActivityManager
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
@@ -31,9 +32,11 @@ import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.launch
 import xendroid.compose.core.EmulatorRuntime
 import xendroid.compose.core.FrontendLaunch
+import xendroid.compose.core.LaunchToken
 import xendroid.compose.ui.library.ACTION_LAUNCH_GAME
 import xendroid.compose.ui.library.EXTRA_GAME_URI
 import xendroid.compose.core.SessionLogs
+import xendroid.compose.core.SystemLink
 import xendroid.compose.saves.BackupSync
 import kotlinx.coroutines.Job
 import xendroid.compose.ui.AppNavHost
@@ -60,6 +63,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private var updateResult by mutableStateOf<UpdateResult?>(null)
+    private var pendingJoin by mutableStateOf<SystemLink.JoinInvite?>(null)
     private var backupSyncJob: Job? = null
 
     // 15l: the UI scale chosen in Settings, followed as it changes (the listener is held here
@@ -166,7 +170,41 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        setIntent(intent)
         relaunchIfAsked(intent)
+        handleJoinIntent(intent)
+    }
+
+    private fun handleJoinIntent(request: Intent?): Boolean {
+        val rawUri = request?.dataString ?: return false
+        val parsed = SystemLink.parseJoinUri(rawUri) ?: return false
+        val emuRunning = getSystemService(ActivityManager::class.java)
+            ?.runningAppProcesses
+            ?.any { it.processName.endsWith(":emu") } == true
+        val token = when (parsed) {
+            is SystemLink.JoinInvite.P2pAnswer -> parsed.invite
+            is SystemLink.JoinInvite.P2pOffer -> parsed.invite
+            else -> null
+        }
+        if (emuRunning && token != null) {
+            runCatching {
+                startActivity(
+                    Intent(this, EmulatorHostActivity::class.java).apply {
+                        action = EmulatorHostActivity.ACTION_APPLY_P2P_SIGNAL
+                        putExtra(EmulatorHostActivity.EXTRA_P2P_SIGNAL, token)
+                        putExtra(EmulatorHostActivity.EXTRA_LAUNCH_TOKEN, LaunchToken.get(filesDir))
+                        addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                    }
+                )
+                toast.show(getString(R.string.mp_deeplink_forwarded))
+            }.onFailure {
+                Log.w("MainActivity", "Forwarding deep-link P2P signal failed", it)
+                pendingJoin = parsed
+            }
+            return true
+        }
+        pendingJoin = parsed
+        return true
     }
 
     /** 15e: "Try again" from the game process: the same game, discs and loading picture, in a new
@@ -205,7 +243,8 @@ class MainActivity : ComponentActivity() {
         // 15e: a "Try again" from the game process carries the game too, but waits for the old
         // :emu to end (relaunchIfAsked below), so it is not a hand-off.
         val relaunch = intent?.action == EmulatorHostActivity.ACTION_RELAUNCH_GAME
-        val frontendGame = if (relaunch) null else FrontendLaunch.resolveForHandOff(this, intent)
+        val joinLink = SystemLink.parseJoinUri(intent?.dataString) != null
+        val frontendGame = if (relaunch || joinLink) null else FrontendLaunch.resolveForHandOff(this, intent)
         if (frontendGame != null) {
             startActivity(
                 Intent(ACTION_LAUNCH_GAME).apply {
@@ -237,7 +276,10 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        if (savedInstanceState == null) relaunchIfAsked(intent)
+        if (savedInstanceState == null) {
+            relaunchIfAsked(intent)
+            handleJoinIntent(intent)
+        }
 
         AppLanguageStore.moveToSystem(this)
         uiScale = UiScaleStore.read(this)
@@ -260,7 +302,11 @@ class MainActivity : ComponentActivity() {
             xendroidTheme(scale = uiScale, mode = mode) {
 
                 Box(Modifier.fillMaxSize()) {
-                    AppNavHost(container)
+                    AppNavHost(
+                        container = container,
+                        pendingJoin = pendingJoin,
+                        onPendingJoinConsumed = { pendingJoin = null },
+                    )
                     XdToastHost(toast, Modifier.align(Alignment.BottomCenter))
                 }
 

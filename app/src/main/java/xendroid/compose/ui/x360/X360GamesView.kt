@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -289,14 +290,15 @@ private fun TopChoice(m: X360Metrics, caption: String, value: String, focused: B
     val tone = if (focused) Color.White else Color.White.copy(alpha = 0.7f)
     Column(
         Modifier
+            .widthIn(max = m.px(if (m.portrait) 270f else 290f))
             .pointerInput(onTap) { detectTapGestures { onTap() } }
             .padding(horizontal = m.px(8f), vertical = m.px(4f)),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(m.px(4f))) {
             Icon(XdIcons.chevD, null, Modifier.size(m.px(14f)), tint = tone)
-            Text(caption, style = x360Style(m.px(16f)), color = tone, maxLines = 1)
+            Text(caption, style = x360Style(m.px(16f)), color = tone, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        Text(value, style = x360Style(m.px(19f)), color = tone, maxLines = 1,
+        Text(value, style = x360Style(m.px(19f)), color = tone, maxLines = 1, overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(start = m.px(18f)))
     }
 }
