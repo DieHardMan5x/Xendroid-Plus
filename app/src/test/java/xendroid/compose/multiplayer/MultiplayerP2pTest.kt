@@ -324,6 +324,36 @@ class MultiplayerP2pTest {
         assertEquals("XDP2O:hostOffer123", p2p!!.lastInvite)
     }
 
+    @Test fun nativeNetworkStatusResolveEffectiveInvitePreventsStaleResurrection() {
+        assertEquals(
+            "XDP2O:freshOffer",
+            NativeNetworkStatus.resolveEffectiveInvite(
+                overrideInvite = "XDP2O:freshOffer",
+                clearInvite = false,
+                currentStateInvite = null,
+                nativeLastInvite = "",
+            ),
+        )
+        assertEquals(
+            "",
+            NativeNetworkStatus.resolveEffectiveInvite(
+                overrideInvite = null,
+                clearInvite = true,
+                currentStateInvite = "XDP2O:oldOffer",
+                nativeLastInvite = "XDP2O:oldOffer",
+            ),
+        )
+        assertEquals(
+            "XDP2A:bootAnswer",
+            NativeNetworkStatus.resolveEffectiveInvite(
+                overrideInvite = null,
+                clearInvite = false,
+                currentStateInvite = "",
+                nativeLastInvite = "XDP2A:bootAnswer",
+            ),
+        )
+    }
+
     @Test fun workerCoordinatorCompletesHostClientOfferAnswerAndLeave() = runTest {
         val signalsForClient = mutableListOf<String>()
         val signalsForHost = mutableListOf<String>()

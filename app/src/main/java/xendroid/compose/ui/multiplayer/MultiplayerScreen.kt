@@ -166,6 +166,14 @@ fun MultiplayerScreen(
         settingsVm.onTextChanged(setting, value)
     }
 
+    fun enableSystemLinkConfig(mode: String? = null, flush: Boolean = true) {
+        setBool("Kernel|network_enabled", true)
+        setBool("Network|systemlink", true)
+        if (rawOf("Live|network_mode") == "0") setList("Live|network_mode", "1")
+        if (mode != null) setList("Network|systemlink_mode", mode)
+        if (flush) settingsVm.flush()
+    }
+
     var section by rememberSaveable { mutableStateOf(initialTab?.takeIf { it.isNotBlank() } ?: MultiplayerSections.LIVE) }
     var filterTitleId by rememberSaveable { mutableStateOf(SystemLink.normalizeTitleId(initialTitleId)) }
     var tokenInput by rememberSaveable { mutableStateOf(initialInvite ?: StagedP2pInviteStore.peek(context).orEmpty()) }
@@ -178,25 +186,19 @@ fun MultiplayerScreen(
         if (!initialInvite.isNullOrBlank() && SystemLink.isValidP2pToken(initialInvite)) {
             tokenInput = initialInvite
             StagedP2pInviteStore.stage(context, initialInvite)
-            setBool("Kernel|network_enabled", true)
-            setBool("Network|systemlink", true)
-            setList("Network|systemlink_mode", "p2p")
-            settingsVm.flush()
+            enableSystemLinkConfig("p2p")
         }
         if (!initialSignalingUrl.isNullOrBlank()) {
             setText("Network|systemlink_signaling_url", initialSignalingUrl.trim())
         }
         if (!initialRoom.isNullOrBlank()) {
-            setBool("Kernel|network_enabled", true)
-            setBool("Network|systemlink", true)
             setText("Network|systemlink_room", SystemLink.normalizeRoomCode(initialRoom))
             if (!initialRelay.isNullOrBlank()) {
                 setText("Network|systemlink_relay", initialRelay.trim())
-                setList("Network|systemlink_mode", "relay")
+                enableSystemLinkConfig("relay")
             } else {
-                setList("Network|systemlink_mode", "p2p")
+                enableSystemLinkConfig("p2p")
             }
-            settingsVm.flush()
         }
     }
 
@@ -450,12 +452,12 @@ fun MultiplayerScreen(
                 selectedGame = selectedP2pGame,
                 onSelectGame = { g -> selectedP2pGameKey = g.stableId },
                 onEnableChange = { on ->
-                    setBool("Network|systemlink", on)
                     if (on) {
-                        setBool("Kernel|network_enabled", true)
-                        if (rawOf("Live|network_mode") == "0") setList("Live|network_mode", "1")
+                        enableSystemLinkConfig()
+                    } else {
+                        setBool("Network|systemlink", false)
+                        settingsVm.flush()
                     }
-                    settingsVm.flush()
                 },
                 onModeChange = { setList("Network|systemlink_mode", it) },
                 onUpnpChange = { setBool("Network|systemlink_upnp", it) },
@@ -464,10 +466,7 @@ fun MultiplayerScreen(
                 onRoomCodeChange = { setText("Network|systemlink_room", SystemLink.normalizeRoomCode(it)) },
                 onTokenInputChange = { tokenInput = it },
                 onGenerateLiveOrHostOffer = {
-                    setBool("Kernel|network_enabled", true)
-                    setBool("Network|systemlink", true)
-                    setList("Network|systemlink_mode", "p2p")
-                    settingsVm.flush()
+                    enableSystemLinkConfig("p2p")
                     if (isEmuProcessRunning(context)) {
                         forwardCreateOfferToRunningEmu(context)
                     } else if (selectedP2pGame != null) {
@@ -529,11 +528,8 @@ fun MultiplayerScreen(
                                         isHost = true,
                                     ),
                                 )
-                                setBool("Kernel|network_enabled", true)
-                                setBool("Network|systemlink", true)
-                                setList("Network|systemlink_mode", "p2p")
                                 setText("Network|systemlink_room", created.room)
-                                settingsVm.flush()
+                                enableSystemLinkConfig("p2p")
                                 workerStatus = NoteTone.INFO to context.getString(
                                     R.string.mp_p2p_worker_room_ready,
                                     created.room,
@@ -586,11 +582,8 @@ fun MultiplayerScreen(
                                         isHost = false,
                                     ),
                                 )
-                                setBool("Kernel|network_enabled", true)
-                                setBool("Network|systemlink", true)
-                                setList("Network|systemlink_mode", "p2p")
                                 setText("Network|systemlink_room", normRoom)
-                                settingsVm.flush()
+                                enableSystemLinkConfig("p2p")
                                 workerStatus = NoteTone.INFO to context.getString(
                                     R.string.mp_p2p_worker_room_ready,
                                     normRoom,
@@ -652,10 +645,7 @@ fun MultiplayerScreen(
                     val parsed = SystemLink.parseJoinInput(tokenInput)
                     when (parsed) {
                         is SystemLink.JoinInvite.P2pOffer -> {
-                            setBool("Kernel|network_enabled", true)
-                            setBool("Network|systemlink", true)
-                            setList("Network|systemlink_mode", "p2p")
-                            settingsVm.flush()
+                            enableSystemLinkConfig("p2p")
                             if (isEmuProcessRunning(context)) {
                                 forwardSignalToRunningEmu(context, parsed.invite)
                                 toast.show(context.getString(R.string.mp_deeplink_forwarded))
@@ -665,6 +655,7 @@ fun MultiplayerScreen(
                             }
                         }
                         is SystemLink.JoinInvite.P2pAnswer -> {
+                            enableSystemLinkConfig("p2p")
                             if (isEmuProcessRunning(context)) {
                                 forwardSignalToRunningEmu(context, parsed.invite)
                                 toast.show(context.getString(R.string.mp_deeplink_forwarded))
@@ -714,10 +705,7 @@ fun MultiplayerScreen(
                     shareText(context, context.getString(R.string.mp_p2p_share_code), body)
                 },
                 onLaunchGame = { g ->
-                    setBool("Kernel|network_enabled", true)
-                    setBool("Network|systemlink", true)
-                    setList("Network|systemlink_mode", "p2p")
-                    settingsVm.flush()
+                    enableSystemLinkConfig("p2p")
                     onPlayGame(g, false)
                 },
             )
@@ -752,17 +740,17 @@ fun MultiplayerScreen(
                 relay = rawOf("Network|systemlink_relay"),
                 room = rawOf("Network|systemlink_room"),
                 onEnableChange = { on ->
-                    setBool("Network|systemlink", on)
-                    if (on) setBool("Kernel|network_enabled", true)
+                    if (on) {
+                        enableSystemLinkConfig(flush = false)
+                    } else {
+                        setBool("Network|systemlink", false)
+                    }
                 },
                 onPeersChange = { setText("Network|systemlink_peers", it.trim()) },
                 onRelayChange = { setText("Network|systemlink_relay", it.trim()) },
                 onRoomChange = { setText("Network|systemlink_room", SystemLink.normalizeRoomCode(it)) },
                 onUseRelayPreset = {
-                    setBool("Kernel|network_enabled", true)
-                    setBool("Network|systemlink", true)
-                    setList("Network|systemlink_mode", "relay")
-                    settingsVm.flush()
+                    enableSystemLinkConfig("relay")
                 },
                 onCopyRelayInvite = {
                     val invite = SystemLink.formatInvite(rawOf("Network|systemlink_relay"), rawOf("Network|systemlink_room"))
@@ -1588,20 +1576,27 @@ private fun NatAndGuardBody(
                     else -> stringResource(R.string.mp_nat_blocked) to NoteTone.WARN
                 }
                 XdNote(summary, tone = tone)
-                val upnpLabel = when {
-                    natResult.upnpAvailable && !natResult.upnpDoubleNat ->
-                        stringResource(R.string.mp_nat_upnp_ok, natResult.upnpWanIp.ifBlank { natResult.upnpStatus })
-                    natResult.upnpDoubleNat ->
-                        stringResource(R.string.mp_nat_upnp_double, natResult.upnpWanIp.ifBlank { natResult.upnpStatus })
-                    else ->
-                        stringResource(R.string.mp_nat_upnp_none, natResult.upnpError.ifBlank { natResult.upnpStatus })
+                val ipv6Text = if (natResult.ipv6Reachable) {
+                    stringResource(R.string.mp_nat_ipv6_ok, natResult.mappedV6.ifBlank { natResult.localV6 })
+                } else {
+                    stringResource(R.string.mp_nat_ipv6_no)
                 }
-                XdKv(listOfNotNull(
-                    stringResource(R.string.mp_nat_rtt, natResult.rttMs) to if (natResult.ipv4Reachable) "${natResult.mappedV4}:${natResult.mappedV4Port}" else "—",
-                    (if (natResult.ipv6Reachable) stringResource(R.string.mp_nat_ipv6_ok, natResult.mappedV6.ifBlank { natResult.localV6 })
-                    else stringResource(R.string.mp_nat_ipv6_no)) to (if (natResult.ipv6Reachable) "OK" else "IPv4"),
-                    upnpLabel to (if (natResult.upnpAvailable) "UPnP" else natResult.upnpStatus),
-                ))
+                val (upnpLabel, upnpTone) = when {
+                    natResult.upnpAvailable && !natResult.upnpDoubleNat ->
+                        stringResource(R.string.mp_nat_upnp_ok, natResult.upnpWanIp.ifBlank { natResult.upnpStatus }) to NoteTone.OK
+                    natResult.upnpDoubleNat ->
+                        stringResource(R.string.mp_nat_upnp_double, natResult.upnpWanIp.ifBlank { natResult.upnpStatus }) to NoteTone.WARN
+                    else ->
+                        stringResource(R.string.mp_nat_upnp_none, natResult.upnpError.ifBlank { natResult.upnpStatus }) to NoteTone.MUTED
+                }
+                XdKv(
+                    listOf(
+                        stringResource(R.string.mp_nat_rtt, natResult.rttMs) to
+                            if (natResult.ipv4Reachable) "${natResult.mappedV4}:${natResult.mappedV4Port}" else "—",
+                    ),
+                )
+                XdNote(ipv6Text, tone = if (natResult.ipv6Reachable) NoteTone.OK else NoteTone.MUTED)
+                XdNote(upnpLabel, tone = upnpTone)
             }
         }
 

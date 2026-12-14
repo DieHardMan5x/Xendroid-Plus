@@ -50,6 +50,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.Lifecycle
@@ -617,6 +618,7 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
     private val multiplayerOverlayBusy = mutableStateOf(false)
     private val multiplayerOverlayFeedback = mutableStateOf<Pair<String, Boolean>?>(null)
     private val workerStop = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val liveNetworkMutex = kotlinx.coroutines.sync.Mutex()
     private var workerJob: kotlinx.coroutines.Job? = null
     private var bridgeJob: kotlinx.coroutines.Job? = null
     @Volatile private var workerCoordinator: xendroid.compose.core.P2pWorkerCoordinator? = null
@@ -1134,22 +1136,43 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
         cm.setPrimaryClip(ClipData.newPlainText(label, value))
     }
 
-    private suspend fun refreshLiveNetworkStatus(writeBridge: Boolean = true) {
+    private suspend fun refreshLiveNetworkStatus(
+        writeBridge: Boolean = true,
+        overrideInvite: String? = null,
+        clearInvite: Boolean = false,
+    ) {
+        liveNetworkMutex.withLock {
+            refreshLiveNetworkLocked(
+                writeBridge = writeBridge,
+                overrideInvite = overrideInvite,
+                clearInvite = clearInvite,
+            )
+        }
+    }
+
+    private suspend fun refreshLiveNetworkLocked(
+        writeBridge: Boolean = true,
+        overrideInvite: String? = null,
+        clearInvite: Boolean = false,
+    ) {
         if (!bootedState.value) return
         val p2pRaw = runCatching { session.p2pStatusJson() }.getOrNull()
         val netRaw = runCatching { session.netplayStatusJson() }.getOrNull()
         val p2p = xendroid.compose.core.NativeNetworkStatus.parseP2pStatus(p2pRaw)
         val netplay = xendroid.compose.core.NativeNetworkStatus.parseNetplayStatus(netRaw)
         val summary = xendroid.compose.core.NativeNetworkStatus.formatCompactSummary(p2p, netplay)
-        val effectiveInvite = liveGeneratedInvite.value?.takeIf { it.isNotBlank() }
-            ?: p2p?.lastInvite?.takeIf { it.isNotBlank() }.orEmpty()
-        withContext(Dispatchers.Main) {
+        val (effectiveInvite, roomSnapshot, summarySnapshot) = withContext(Dispatchers.Main) {
+            val resolved = xendroid.compose.core.NativeNetworkStatus.resolveEffectiveInvite(
+                overrideInvite = overrideInvite,
+                clearInvite = clearInvite,
+                currentStateInvite = liveGeneratedInvite.value,
+                nativeLastInvite = p2p?.lastInvite,
+            )
             liveP2pStatus.value = p2p
             liveNetplayStatus.value = netplay
             menuNetworkSummary.value = summary
-            if (liveGeneratedInvite.value.isNullOrBlank() && effectiveInvite.isNotBlank()) {
-                liveGeneratedInvite.value = effectiveInvite
-            }
+            liveGeneratedInvite.value = resolved.ifBlank { null }
+            Triple(resolved, liveWorkerRoom.value, liveWorkerSummary.value.orEmpty())
         }
         if (writeBridge) {
             xendroid.compose.core.LiveP2pBridgeStore.write(
@@ -1158,17 +1181,21 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
                 p2pJson = p2pRaw,
                 netplayJson = netRaw,
                 lastInvite = effectiveInvite,
-                workerRoom = liveWorkerRoom.value,
-                workerStatus = liveWorkerSummary.value.orEmpty(),
+                workerRoom = roomSnapshot,
+                workerStatus = summarySnapshot,
             )
         }
     }
 
     private fun openMultiplayerOverlay() {
-        multiplayerOverlayFeedback.value = null
-        multiplayerOverlayOpen.value = true
         lifecycleScope.launch(Dispatchers.IO) {
+            withContext(Dispatchers.Main) {
+                multiplayerOverlayFeedback.value = null
+            }
             refreshLiveNetworkStatus()
+            withContext(Dispatchers.Main) {
+                multiplayerOverlayOpen.value = true
+            }
         }
     }
 
@@ -1177,11 +1204,14 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
             multiplayerOverlayBusy.value = true
             multiplayerOverlayFeedback.value = null
         }
-        val offer = runCatching { session.createPeerOffer() }.getOrNull()
+        val offer = liveNetworkMutex.withLock {
+            val created = runCatching { session.createPeerOffer() }.getOrNull()
+            refreshLiveNetworkLocked(overrideInvite = created)
+            created
+        }
         withContext(Dispatchers.Main) {
             multiplayerOverlayBusy.value = false
             if (!offer.isNullOrBlank()) {
-                liveGeneratedInvite.value = offer
                 copyTextToClipboard("XenDroid P2P Offer", offer)
                 val msg = getString(R.string.mp_p2p_offer_ready)
                 multiplayerOverlayFeedback.value = msg to false
@@ -1194,7 +1224,6 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
                 Toast.makeText(this@EmulatorHostActivity, err, Toast.LENGTH_LONG).show()
             }
         }
-        refreshLiveNetworkStatus()
     }
 
     private suspend fun handleLiveP2pSignal(rawSignal: String) {
@@ -1209,7 +1238,11 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
             multiplayerOverlayFeedback.value = null
         }
         if (signal.startsWith(xendroid.compose.core.SystemLink.P2P_ANSWER_PREFIX)) {
-            val ok = runCatching { session.applyRemoteSignal(signal) }.getOrDefault(false)
+            val ok = liveNetworkMutex.withLock {
+                val applied = runCatching { session.applyRemoteSignal(signal) }.getOrDefault(false)
+                refreshLiveNetworkLocked()
+                applied
+            }
             withContext(Dispatchers.Main) {
                 multiplayerOverlayBusy.value = false
                 val msg = getString(if (ok) R.string.mp_p2p_connected_ok else R.string.mp_p2p_invalid_token)
@@ -1217,11 +1250,14 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
                 Toast.makeText(this@EmulatorHostActivity, msg, Toast.LENGTH_LONG).show()
             }
         } else if (signal.startsWith(xendroid.compose.core.SystemLink.P2P_OFFER_PREFIX)) {
-            val answer = runCatching { session.acceptPeerOffer(signal) }.getOrNull()
+            val answer = liveNetworkMutex.withLock {
+                val created = runCatching { session.acceptPeerOffer(signal) }.getOrNull()
+                refreshLiveNetworkLocked(overrideInvite = created)
+                created
+            }
             withContext(Dispatchers.Main) {
                 multiplayerOverlayBusy.value = false
                 if (!answer.isNullOrBlank()) {
-                    liveGeneratedInvite.value = answer
                     copyTextToClipboard("Xendroid P2P Answer", answer)
                     val msg = getString(R.string.mp_p2p_answer_ready)
                     multiplayerOverlayFeedback.value = msg to false
@@ -1234,6 +1270,7 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
                 }
             }
         } else {
+            refreshLiveNetworkStatus()
             withContext(Dispatchers.Main) {
                 multiplayerOverlayBusy.value = false
                 val msg = getString(R.string.mp_p2p_invalid_token)
@@ -1241,7 +1278,6 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
                 Toast.makeText(this@EmulatorHostActivity, msg, Toast.LENGTH_LONG).show()
             }
         }
-        refreshLiveNetworkStatus()
     }
 
     private fun startLiveNetworkLoopsAfterBoot() {
@@ -1282,9 +1318,9 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
                     myPeerId = stagedWorker.peerId,
                     token = stagedWorker.token,
                     isHost = stagedWorker.isHost,
-                    createOffer = { session.createPeerOffer() },
-                    acceptOffer = { offer -> session.acceptPeerOffer(offer) },
-                    applyAnswer = { answer -> session.applyRemoteSignal(answer) },
+                    createOffer = { liveNetworkMutex.withLock { session.createPeerOffer() } },
+                    acceptOffer = { offer -> liveNetworkMutex.withLock { session.acceptPeerOffer(offer) } },
+                    applyAnswer = { answer -> liveNetworkMutex.withLock { session.applyRemoteSignal(answer) } },
                 )
                 workerCoordinator = coordinator
                 withContext(Dispatchers.Main) {
@@ -2809,21 +2845,24 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
                                         onRemovePeer = { vip ->
                                             lifecycleScope.launch(Dispatchers.IO) {
                                                 withContext(Dispatchers.Main) { multiplayerOverlayBusy.value = true }
-                                                runCatching { session.removeP2pPeer(vip) }
-                                                refreshLiveNetworkStatus()
+                                                liveNetworkMutex.withLock {
+                                                    runCatching { session.removeP2pPeer(vip) }
+                                                    refreshLiveNetworkLocked()
+                                                }
                                                 withContext(Dispatchers.Main) { multiplayerOverlayBusy.value = false }
                                             }
                                         },
                                         onResetP2p = {
                                             lifecycleScope.launch(Dispatchers.IO) {
                                                 withContext(Dispatchers.Main) { multiplayerOverlayBusy.value = true }
-                                                runCatching { session.removeP2pPeer("*") }
+                                                liveNetworkMutex.withLock {
+                                                    runCatching { session.removeP2pPeer("*") }
+                                                    refreshLiveNetworkLocked(clearInvite = true)
+                                                }
                                                 withContext(Dispatchers.Main) {
-                                                    liveGeneratedInvite.value = null
                                                     multiplayerOverlayFeedback.value = null
                                                     multiplayerOverlayBusy.value = false
                                                 }
-                                                refreshLiveNetworkStatus()
                                             }
                                         },
                                         onRefreshStatus = {

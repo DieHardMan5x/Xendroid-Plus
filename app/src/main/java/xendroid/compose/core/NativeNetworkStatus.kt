@@ -163,6 +163,23 @@ object NativeNetworkStatus {
         }
         return parts.takeIf { it.isNotEmpty() }?.joinToString(" · ")
     }
+
+    /**
+     * Resolves the invite token to show and persist across `:emu` -> `:main` without letting an
+     * older in-flight snapshot resurrect a token after an explicit reset ([clearInvite] = true).
+     */
+    fun resolveEffectiveInvite(
+        overrideInvite: String?,
+        clearInvite: Boolean,
+        currentStateInvite: String?,
+        nativeLastInvite: String?,
+    ): String {
+        if (clearInvite) return ""
+        return overrideInvite?.trim()?.takeIf { it.isNotEmpty() }
+            ?: currentStateInvite?.trim()?.takeIf { it.isNotEmpty() }
+            ?: nativeLastInvite?.trim()?.takeIf { it.isNotEmpty() }
+            ?: ""
+    }
 }
 
 /**
