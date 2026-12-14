@@ -112,7 +112,7 @@ class XLiveAPI {
 
   void Shutdown();
 
-  NETWORK_MODE RefreshNetworkMode(bool lan_limit);
+  NETWORK_MODE RefreshNetworkMode(bool lan_limit, bool notify_live_change = true);
 
   InitState GetInitState() const;
 
@@ -330,6 +330,7 @@ class XLiveAPI {
 
   void StopInitThread(bool permanent_shutdown);
   bool IsInitCancelled() const;
+  void NotifyLiveSigninChangeIfNeeded(bool prev_effective_live) const;
   static std::string GetApiAddressLocked();
   std::vector<std::string> ParseAPIListLocked() const;
 

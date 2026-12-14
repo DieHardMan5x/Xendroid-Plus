@@ -19,9 +19,16 @@
 #include "xenia/kernel/util/xlast.h"
 #include "xenia/kernel/xam/xdbf/gpd_info.h"
 
+DECLARE_bool(live_signin);
+DECLARE_bool(network_enabled);
+
 namespace xe {
 namespace kernel {
 namespace xam {
+
+static_assert(static_cast<int32_t>(NETWORK_MODE::XBOXLIVE) ==
+                  kNetworkModeXboxLive,
+              "NETWORK_MODE::XBOXLIVE mismatch");
 
 UserProfile::UserProfile(const uint64_t xuid,
                          const X_XAMACCOUNTINFO* account_info)
@@ -59,19 +66,18 @@ void UserProfile::LoadFriends() {
       xuid_, kernel_state()->GetXboxLiveAPI()->GetDummyFriendsCount());
 }
 
+bool UserProfile::EffectiveLiveSignin() {
+  return ResolveEffectiveLiveSignin(cvars::live_signin, cvars::network_enabled,
+                                    XLiveAPI::GetCurrentNetworkMode());
+}
+
 bool UserProfile::IsSignedInToLive() const {
   return signin_state() == X_USER_SIGNIN_STATE::SignedInToLive;
 }
 
 X_USER_SIGNIN_STATE UserProfile::signin_state() const {
-  if (cvars::live_signin) {
-    return static_cast<X_USER_SIGNIN_STATE>(
-        ResolveAccountSigninState(account_info_, true));
-  }
-  return account_info_.IsLiveEnabled() &&
-                 XLiveAPI::GetCurrentNetworkMode() == NETWORK_MODE::XBOXLIVE
-             ? X_USER_SIGNIN_STATE::SignedInToLive
-             : X_USER_SIGNIN_STATE::SignedInLocally;
+  return EffectiveLiveSignin() ? X_USER_SIGNIN_STATE::SignedInToLive
+                               : X_USER_SIGNIN_STATE::SignedInLocally;
 }
 
 GpdInfo* UserProfile::GetGpd(const uint32_t title_id) {

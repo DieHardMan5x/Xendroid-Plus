@@ -27,17 +27,20 @@
 #include "xenia/kernel/xam/xdbf/gpd_info.h"
 #include "xenia/ui/imgui_host_notification.h"
 
+DECLARE_bool(network_enabled);
+
 namespace xe {
 namespace kernel {
 namespace xam {
 
 bool UserTracker::AddUser(uint64_t xuid) {
-  if (IsUserTracked(xuid)) {
-    XELOGW("{}: User is already on tracking list!", __func__);
-    return false;
+  {
+    std::lock_guard<std::mutex> lock(tracked_xuids_mutex_);
+    if (!tracked_xuids_.insert(xuid).second) {
+      XELOGW("{}: User is already on tracking list!", __func__);
+      return false;
+    }
   }
-
-  tracked_xuids_.insert(xuid);
 
   if (spa_data_) {
     AddTitleToPlayedList(xuid);
@@ -53,12 +56,14 @@ bool UserTracker::AddUser(uint64_t xuid) {
 }
 
 bool UserTracker::RemoveUser(uint64_t xuid) {
-  if (!IsUserTracked(xuid)) {
-    XELOGW("{}: User is not on tracking list!", __func__);
-    return false;
+  {
+    std::lock_guard<std::mutex> lock(tracked_xuids_mutex_);
+    if (!tracked_xuids_.erase(xuid)) {
+      XELOGW("{}: User is not on tracking list!", __func__);
+      return false;
+    }
   }
 
-  tracked_xuids_.erase(xuid);
   FlushUserData(xuid);
   return true;
 }
@@ -158,7 +163,7 @@ void UserTracker::AddTitleToPlayedList() {
     return;
   }
 
-  for (const uint64_t xuid : tracked_xuids_) {
+  for (const uint64_t xuid : SnapshotTrackedXuids()) {
     AddTitleToPlayedList(xuid);
   }
 }
@@ -243,13 +248,34 @@ void UserTracker::AddDefaultProperties() {
     return;
   }
 
-  for (const uint64_t xuid : tracked_xuids_) {
+  for (const uint64_t xuid : SnapshotTrackedXuids()) {
     AddDefaultProperties(xuid);
   }
 }
 
+void UserTracker::RefreshGamerPuid() {
+  for (const uint64_t xuid : SnapshotTrackedXuids()) {
+    auto user = kernel_state()->xam_state()->GetUserProfile(xuid);
+    if (!user) {
+      continue;
+    }
+    Property puid(XPROPERTY_GAMER_PUID,
+                  static_cast<int64_t>(user->GetOnlineXUID()));
+    std::lock_guard prop_lock(user->prop_mutex);
+    auto entry = std::ranges::find_if(
+        user->properties_, [](const Property& property_data) {
+          return property_data.GetPropertyId().value == XPROPERTY_GAMER_PUID;
+        });
+    if (entry != user->properties_.end()) {
+      *entry = puid;
+    } else {
+      user->properties_.push_back(puid);
+    }
+  }
+}
+
 void UserTracker::ClearProperties() {
-  for (const uint64_t xuid : tracked_xuids_) {
+  for (const uint64_t xuid : SnapshotTrackedXuids()) {
     auto user = kernel_state()->xam_state()->GetUserProfile(xuid);
     if (!user) {
       continue;
@@ -270,7 +296,7 @@ void UserTracker::AddDefaultProperties(uint64_t xuid) {
 
   Property PUID =
       Property(XPROPERTY_GAMER_PUID,
-               static_cast<int64_t>(user->account_info_.GetOnlineXUID()));
+               static_cast<int64_t>(user->GetOnlineXUID()));
   Property GAMER_HOST_NAME = Property(XPROPERTY_GAMER_HOSTNAME, gamertag);
   Property GAMER_NAME = Property(XPROPERTY_GAMERNAME, gamertag);
 
@@ -323,7 +349,7 @@ void UserTracker::AddDefaultContexts() {
     return;
   }
 
-  for (const uint64_t xuid : tracked_xuids_) {
+  for (const uint64_t xuid : SnapshotTrackedXuids()) {
     AddDefaultContexts(xuid);
   }
 }
@@ -603,7 +629,13 @@ std::u16string UserTracker::GetPropertyDescription(uint32_t id) const {
 }
 
 // Privates
+std::vector<uint64_t> UserTracker::SnapshotTrackedXuids() const {
+  std::lock_guard<std::mutex> lock(tracked_xuids_mutex_);
+  return std::vector<uint64_t>(tracked_xuids_.begin(), tracked_xuids_.end());
+}
+
 bool UserTracker::IsUserTracked(uint64_t xuid) const {
+  std::lock_guard<std::mutex> lock(tracked_xuids_mutex_);
   return tracked_xuids_.contains(xuid);
 }
 
@@ -695,7 +727,7 @@ std::vector<TitleInfo> UserTracker::GetPlayedTitles(uint64_t xuid) const {
 }
 
 void UserTracker::UpdateMissingAchievemntsIcons() {
-  for (auto& user_xuid : tracked_xuids_) {
+  for (const uint64_t user_xuid : SnapshotTrackedXuids()) {
     auto user = kernel_state()->xam_state()->GetUserProfile(user_xuid);
     if (!user) {
       continue;
@@ -741,7 +773,7 @@ void UserTracker::UpdateSpaInfo(SpaInfo* spa_info) {
 }
 
 void UserTracker::UpdateTitleGpdFile() {
-  for (auto& user_xuid : tracked_xuids_) {
+  for (const uint64_t user_xuid : SnapshotTrackedXuids()) {
     auto user = kernel_state()->xam_state()->GetUserProfile(user_xuid);
     if (!user) {
       continue;
@@ -775,7 +807,7 @@ void UserTracker::UpdateTitleGpdFile() {
 }
 
 void UserTracker::UpdateProfileGpd() {
-  for (auto& user_xuid : tracked_xuids_) {
+  for (const uint64_t user_xuid : SnapshotTrackedXuids()) {
     auto user = kernel_state()->xam_state()->GetUserProfile(user_xuid);
     if (!user) {
       continue;
@@ -1596,6 +1628,10 @@ void UserTracker::RefreshTitleSummary(uint64_t xuid, uint32_t title_id) {
 }
 
 uint32_t UserTracker::GetLogonState() const {
+  if (!cvars::network_enabled) {
+    return X_ONLINE_S_LOGON_DISCONNECTED;
+  }
+
   const NETWORK_MODE network_state =
       static_cast<NETWORK_MODE>(XLiveAPI::GetCurrentNetworkMode());
 

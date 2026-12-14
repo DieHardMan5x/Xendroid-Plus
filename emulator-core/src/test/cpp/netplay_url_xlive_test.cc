@@ -241,6 +241,96 @@ void TestSourceWiring(const std::string& cpp_root) {
       ReadFile(cpp_root + "/xenia/src/xenia/kernel/util/friends_util.cc");
   assert(friends.find("ParseDelimitedList") != std::string::npos);
   assert(friends.find("rapidcsv") == std::string::npos);
+
+  const std::string user_profile_h =
+      ReadFile(cpp_root + "/xenia/src/xenia/kernel/xam/user_profile.h");
+  assert(user_profile_h.find("EffectiveLiveSignin()") != std::string::npos);
+  assert(user_profile_h.find("DECLARE_int32(network_mode)") ==
+         std::string::npos);
+
+  const std::string user_profile =
+      ReadFile(cpp_root + "/xenia/src/xenia/kernel/xam/user_profile.cc");
+  assert(user_profile.find("UserProfile::EffectiveLiveSignin()") !=
+         std::string::npos);
+  assert(user_profile.find("ResolveEffectiveLiveSignin(") != std::string::npos);
+
+  auto extract_between = [](const std::string& haystack,
+                            const char* start_marker,
+                            const char* end_marker) -> std::string {
+    const auto start = haystack.find(start_marker);
+    assert(start != std::string::npos);
+    const auto end = haystack.find(end_marker, start);
+    assert(end != std::string::npos && end > start);
+    return haystack.substr(start, end - start);
+  };
+
+  const std::string profile_manager =
+      ReadFile(cpp_root + "/xenia/src/xenia/kernel/xam/profile_manager.cc");
+  assert(profile_manager.find("UserProfile::EffectiveLiveSignin()") !=
+         std::string::npos);
+  assert(profile_manager.find("ResolveAccountOnlineXuid(xuid, updated, effective_live)") !=
+         std::string::npos);
+  assert(profile_manager.find("user_tracker_->RefreshGamerPuid();") !=
+         std::string::npos);
+
+  const std::string user_tracker =
+      ReadFile(cpp_root + "/xenia/src/xenia/kernel/xam/user_tracker.cc");
+  assert(user_tracker.find("static_cast<int64_t>(user->GetOnlineXUID())") !=
+         std::string::npos);
+  assert(user_tracker.find("user->account_info_.GetOnlineXUID()") ==
+         std::string::npos);
+  assert(user_tracker.find("if (!cvars::network_enabled)") !=
+         std::string::npos);
+  assert(user_tracker.find("UserTracker::RefreshGamerPuid()") !=
+         std::string::npos);
+  assert(user_tracker.find("tracked_xuids_mutex_") != std::string::npos);
+  const std::string refresh_puid_body = extract_between(
+      user_tracker, "void UserTracker::RefreshGamerPuid()",
+      "void UserTracker::ClearProperties()");
+  assert(refresh_puid_body.find("prop_mutex") != std::string::npos);
+  assert(refresh_puid_body.find("XPROPERTY_GAMER_PUID") != std::string::npos);
+  assert(refresh_puid_body.find("spa_data_") == std::string::npos);
+  assert(refresh_puid_body.find("AddProperty(") == std::string::npos);
+
+  assert(xlive.find("NotifyLiveSigninChangeIfNeeded(") != std::string::npos);
+  assert(xlive.find("tracker->RefreshGamerPuid();") != std::string::npos);
+
+  const std::string xlive_ctor =
+      extract_between(xlive, "XLiveAPI::XLiveAPI()", "XLiveAPI::~XLiveAPI()");
+  assert(xlive_ctor.find("!cvars::network_enabled") != std::string::npos);
+  assert(xlive_ctor.find("SetCurrentNetworkMode(NETWORK_MODE::OFFLINE)") !=
+         std::string::npos);
+
+  const std::string xlive_init_async =
+      extract_between(xlive, "void XLiveAPI::InitAsync()", "void XLiveAPI::Shutdown()");
+  assert(xlive_init_async.find("!cvars::network_enabled") != std::string::npos);
+  assert(xlive_init_async.find("SetCurrentNetworkMode(NETWORK_MODE::OFFLINE)") !=
+         std::string::npos);
+
+  const std::string xlive_init =
+      extract_between(xlive, "void XLiveAPI::Init()",
+                      "NETWORK_MODE XLiveAPI::RefreshNetworkMode(");
+  assert(xlive_init.find("GetCurrentNetworkMode() != mode_before_refresh") !=
+         std::string::npos);
+  assert(xlive_init.find("BroadcastNetworkStatus()") != std::string::npos);
+
+  const std::string select_mode =
+      extract_between(xlive, "bool XLiveAPI::SelectNetworkMode(",
+                      "void XLiveAPI::SetXHttp(");
+  const auto prev_live_pos = select_mode.find("prev_live");
+  const auto stop_init_pos = select_mode.find("StopInitThread(false)");
+  assert(prev_live_pos != std::string::npos &&
+         stop_init_pos != std::string::npos && prev_live_pos < stop_init_pos);
+  assert(select_mode.find("RefreshNetworkMode(lan_limit, false);") !=
+         std::string::npos);
+
+  const std::string refresh_mode =
+      extract_between(xlive, "NETWORK_MODE XLiveAPI::RefreshNetworkMode(",
+                      "XLiveAPI::InitState XLiveAPI::GetInitState()");
+  assert(refresh_mode.find("if (notify_live_change && !IsInitCancelled())") !=
+         std::string::npos);
+  assert(refresh_mode.find("NotifyLiveSigninChangeIfNeeded(prev_live)") !=
+         std::string::npos);
 }
 
 }  // namespace
