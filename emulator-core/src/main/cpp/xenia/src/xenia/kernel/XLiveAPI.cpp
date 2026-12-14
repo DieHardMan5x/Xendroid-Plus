@@ -113,7 +113,8 @@ void XLiveAPI::IpGetConsoleXnAddr(XNADDR* XnAddr_ptr) {
       }
     }
     XnAddr_ptr->wPortOnline = xbl_api->GetPlayerPort();
-  } else if (cvars::network_mode == NETWORK_MODE::LAN) {
+  } else if (cvars::network_mode == NETWORK_MODE::LAN ||
+             (cvars::network_enabled && systemlink::Enabled())) {
     const uint32_t sl_addr = systemlink::LocalAddress();
     if (sl_addr != 0) {
       XnAddr_ptr->ina.s_addr = htonl(sl_addr);
@@ -124,7 +125,7 @@ void XLiveAPI::IpGetConsoleXnAddr(XNADDR* XnAddr_ptr) {
 
   XnAddr_ptr->abOnline.platform_type = PLATFORM_TYPE::Xbox360;
 
-  if (cvars::network_mode == NETWORK_MODE::LAN && systemlink::Enabled()) {
+  if (cvars::network_mode != NETWORK_MODE::XBOXLIVE && systemlink::Enabled()) {
     systemlink::MacAddress(XnAddr_ptr->abEnet);
   } else {
     memcpy(XnAddr_ptr->abEnet, GetConsoleMacAddress().raw(),

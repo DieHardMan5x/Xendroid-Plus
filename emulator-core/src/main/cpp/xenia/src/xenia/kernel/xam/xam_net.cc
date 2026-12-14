@@ -96,9 +96,8 @@ std::mutex qos_mutex;
 std::set<uint32_t> qos_lookups;
 
 bool IsSystemLinkLanMode() {
-  return cvars::network_enabled &&
-         cvars::network_mode == NETWORK_MODE::LAN &&
-         systemlink::Enabled();
+  return cvars::network_enabled && systemlink::Enabled() &&
+         cvars::network_mode != NETWORK_MODE::XBOXLIVE;
 }
 
 void RandomBytes(uint8_t* dst, size_t count) {
@@ -643,12 +642,6 @@ dword_result_t NetDll_XNetGetTitleXnAddr_entry(dword_t caller,
   // XNetStartup, WSAStartup, WSAStartupEx were not called before
   // XNetGetTitleXnAddr.
 
-  if (!cvars::network_enabled || cvars::network_mode == NETWORK_MODE::OFFLINE) {
-    XLiveAPI::IpGetConsoleXnAddr(XnAddr_ptr);
-    return XNADDR_STATUS::XNADDR_ETHERNET |
-           XNADDR_STATUS::XNADDR_TROUBLESHOOT;
-  }
-
   if (IsSystemLinkLanMode()) {
     const uint32_t local = systemlink::LocalAddress();
     if (!local) {
@@ -666,6 +659,12 @@ dword_result_t NetDll_XNetGetTitleXnAddr_entry(dword_t caller,
     online[16] = 1;
     return XNADDR_STATUS::XNADDR_DHCP | XNADDR_STATUS::XNADDR_GATEWAY |
            XNADDR_STATUS::XNADDR_DNS;
+  }
+
+  if (!cvars::network_enabled || cvars::network_mode == NETWORK_MODE::OFFLINE) {
+    XLiveAPI::IpGetConsoleXnAddr(XnAddr_ptr);
+    return XNADDR_STATUS::XNADDR_ETHERNET |
+           XNADDR_STATUS::XNADDR_TROUBLESHOOT;
   }
 
   uint32_t status = 0;
@@ -751,6 +750,11 @@ DECLARE_XAM_EXPORT1(NetDll_XNetConnect, kNetworking, kStub);
 dword_result_t NetDll_XNetGetConnectStatus_entry(dword_t caller, dword_t addr) {
   XELOGI("XNetGetConnectStatus({:08X})",
          cvars::log_mask_ips ? 0 : addr.value());
+
+  if (IsSystemLinkLanMode()) {
+    return systemlink::LocalAddress() ? XNET_CONNECT_STATUS_CONNECTED
+                                      : XNET_CONNECT_STATUS_IDLE;
+  }
 
   if (!cvars::network_enabled || cvars::network_mode == NETWORK_MODE::OFFLINE) {
     return XNET_CONNECT_STATUS_IDLE;
@@ -1078,11 +1082,16 @@ dword_result_t NetDll_XNetGetBroadcastVersionStatus_entry(dword_t caller,
 DECLARE_XAM_EXPORT1(NetDll_XNetGetBroadcastVersionStatus, kNetworking, kStub);
 
 dword_result_t NetDll_XNetGetEthernetLinkStatus_entry(dword_t caller) {
-  if (!cvars::network_enabled || cvars::network_mode == NETWORK_MODE::OFFLINE) {
-    return ETHERNET_STATUS::ETHERNET_LINK_NONE;
+  if (IsSystemLinkLanMode()) {
+    if (!systemlink::LocalAddress()) {
+      return ETHERNET_STATUS::ETHERNET_LINK_NONE;
+    }
+    return ETHERNET_STATUS::ETHERNET_LINK_ACTIVE |
+           ETHERNET_STATUS::ETHERNET_LINK_100MBPS |
+           ETHERNET_STATUS::ETHERNET_LINK_FULL_DUPLEX;
   }
 
-  if (IsSystemLinkLanMode() && !systemlink::LocalAddress()) {
+  if (!cvars::network_enabled || cvars::network_mode == NETWORK_MODE::OFFLINE) {
     return ETHERNET_STATUS::ETHERNET_LINK_NONE;
   }
 
@@ -1107,7 +1116,9 @@ dword_result_t NetDll_XNetDnsLookup_entry(dword_t caller, lpstring_t host,
 
   *dns_ptr = dns_address;
 
-  if (!cvars::network_enabled || cvars::network_mode == NETWORK_MODE::OFFLINE ||
+  if (!cvars::network_enabled ||
+      (cvars::network_mode == NETWORK_MODE::OFFLINE &&
+       !systemlink::Enabled()) ||
       !host) {
     dns->cina = 0;
     dns->status = X_WSA_ERROR::X_WSAHOST_NOT_FOUND;
