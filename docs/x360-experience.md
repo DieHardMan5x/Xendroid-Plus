@@ -2,12 +2,11 @@
 
 An optional dashboard that takes the library's place and recreates the Xbox 360 dashboard as it
 looked after the fall 2012 update (the last "Metro" dashboard). It is off by default. To turn it
-on, tap **Xbox 360** on the side bar, just above Settings (along the bottom bar in portrait;
-with a controller, it is in the Start menu). The dashboard opens at once. While it is on there is
-no side bar (the 2012 dashboard had none): the **standard interface** tile on the dashboard's
-settings channel turns it off, as does the Start menu with a controller (with Undo). The choice is kept between
-sessions (`ui_look` preferences, key `x360_experience`). With it off, the app is as before, apart
-from the switch on the side bar.
+on, go to **Settings → Interface → Interface style** (the space on the side and bottom bars now opens
+the **Multiplayer** hub). The dashboard opens at once. While it is on there is no side bar (the 2012
+dashboard had none): the **standard interface** tile on the dashboard's settings channel (or the
+Xbox Guide menu with a controller) turns it off, with Undo. The choice is kept between sessions
+(`ui_look` preferences, key `x360_experience`). With it off, the app is as before.
 
 While it is on, **every screen of the app takes the 2012 look**, not only the dashboard: Settings,
 the game sheet, profiles, content, controls, drivers, dialogs and the in-game menu (see
@@ -346,8 +345,8 @@ The rest of the app follows the experience through its design system (`XdSkin` i
   in from the dark, in place of the system's slide, the window stays black while the game's process starts, and the page builds
   up a beat at a time (the cover slides in, then the name, the stages one by one, the bar, which then fills, and the chips).
 
-The experience is turned off from the dashboard (settings channel → standard interface) or, with a
-controller, from the Start menu.
+The experience is turned off from the dashboard (settings channel → standard interface) or from
+the Xbox Guide (`X360Guide`) with a controller.
 
 ## Controls
 

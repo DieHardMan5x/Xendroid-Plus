@@ -8,8 +8,6 @@
     <string name="x360_mode_standard_sub">Biblioteca moderna com barra lateral e cartões de jogos.</string>
     <string name="x360_mode_x360_sub">Painel clássico Metro de 2012 do Xbox 360 na tela da biblioteca.</string>
     <string name="x360_mode_open">Abrir painel Xbox 360</string>
-    <string name="x360_switch_turn_on">Ativar a Experiência Xbox 360</string>
-    <string name="x360_switch_turn_off">Desativar a Experiência Xbox 360</string>
     <string name="x360_switch_off_done">Experiência Xbox 360 desativada</string>
     <string name="x360_sounds_title">Sons da Experiência Xbox 360</string>
     <string name="x360_sounds_sub">Sons suaves ao navegar, trocar de canal, abrir e voltar, além do acorde de abertura do painel. Seguem o volume de mídia.</string>

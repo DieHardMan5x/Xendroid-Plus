@@ -8,8 +8,6 @@
     <string name="x360_mode_standard_sub">Modern library with navigation rail and game cards.</string>
     <string name="x360_mode_x360_sub">Classic 2012 Xbox 360 Metro dashboard on the library screen.</string>
     <string name="x360_mode_open">Open Xbox 360 dashboard</string>
-    <string name="x360_switch_turn_on">Turn on Xbox 360 Experience</string>
-    <string name="x360_switch_turn_off">Turn off Xbox 360 Experience</string>
     <string name="x360_switch_off_done">Xbox 360 Experience off</string>
     <string name="x360_sounds_title">Xbox 360 Experience sounds</string>
     <string name="x360_sounds_sub">Soft sounds as you move, change channels, open and go back, and a chord when the dashboard starts. They follow the media volume.</string>

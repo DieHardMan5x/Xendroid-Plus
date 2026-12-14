@@ -37,11 +37,11 @@ aparelhos reais.
 
 ### Interface e controles
 - **Biblioteca** com busca por nome ou Title ID, favoritos, ordenação, tempo de jogo,
-  *Jogados recentemente*, pastas de jogos editáveis e suporte a múltiplos discos, toda
-  navegável pelo controle.
-- **Experiência Xbox 360** (opcional, o botão *Xbox 360* da barra lateral): a biblioteca como o
-  painel do console de 2012, com canais, blocos e navegação pelo controle, e todas as outras telas
-  no mesmo visual de 2012
+  *Jogados recentemente*, pastas de jogos editáveis, atalhos `.xendroid` para XBLA e
+  suporte a múltiplos discos, toda navegável pelo controle.
+- **Experiência Xbox 360** (opcional, em **Configurações → Interface → Estilo da interface**):
+  a biblioteca como o painel do console de 2012, com canais, blocos e navegação pelo
+  controle, e todas as outras telas no mesmo visual de 2012
   ([docs/x360-experience.md](docs/x360-experience.md)).
 - **Menu durante o jogo** com 5 abas (`Imagem`, `Desempenho`, `HUD`, `Controles` e
   `Sessão`), aberto pela alça na tela, Back/Guide ou pelos botões de ombro (`LB`/`RB`).
@@ -51,11 +51,22 @@ aparelhos reais.
 - **Assistente de primeira execução**, perfis de jogador, login offline do Xbox Live
   para DLCs, backup e restauração de saves (com histórico de recuperação e lixeira) e
   instalação de atualizações e DLC.
-- **Controles na tela e físicos**: editor de layout, analógicos adaptativos, câmera por
-  toque, deslize entre botões e analógicos, gatilhos analógicos de curso completo,
-  remapeamento de botões, suporte a jogadores P2–P4, fallback de vibração para portáteis
+- **Controles na tela e físicos**: editor de layout, botões Macro de toque
+  configuráveis, presets rápidos de toque, analógicos adaptativos, câmera por toque,
+  deslize entre botões e analógicos, gatilhos analógicos de curso completo,
+  remapeamento de botões, auto-remap Sony HID com glyphs PlayStation e envelope de
+  vibração dual-motor, suporte a jogadores P2–P4, fallback de vibração para portáteis
   via `VibratorManager` com teste de controle e saída em tela externa.
-- **System Link (LAN)** para partidas em rede local.
+- **Multiplayer Online & P2P Sem Relay** (aba **Multiplayer** na barra de navegação):
+  - **Xbox Live (Netplay)** com `Xenia-WebServices` (URLs editáveis para servidores
+    comunitários), **Lobby Browser** com contagem de jogadores/sessões por Title ID
+    e convites por deep-link (`xendroid://join`).
+  - **System Link P2P (sem relay)** com ICE dual-stack IPv6+IPv4 (`libjuice`),
+    mapeamento UPnP IGD automático, **diagnóstico STUN/NAT** em 1 toque, sinalização
+    opcional via Cloudflare Worker, overlay P2P em jogo, guarda de desync e **Port
+    Offset**.
+  - **LAN / Hotspot / VPN** zero-config e **Relay `XDR1` opcional** por código de
+    sala como fallback avançado para CGNAT.
 
 ### Desempenho, medido no aparelho
 - **Ajustes por jogo** aplicados ao abrir o título, para os jogos que precisam deles:
@@ -70,13 +81,16 @@ aparelhos reais.
   compilador do Turnip para muitos draws pequenos e pós-processamento CAS/SGSR em
   **FP16** por padrão).
 - **Threads de comandos e áudio mais leves**: resolves copiados de volta para a memória
-  do jogo só quando o jogo os lê, envios no meio do quadro em lotes, constant buffers
-  com offsets dinâmicos e descriptor sets reaproveitados no Turnip, decodificação XMA
-  unificada por padrão e ADPF quadro a quadro.
+  do jogo só quando o jogo os lê, relatórios ZPD indexados por slot, envios no meio
+  do quadro em lotes, constant buffers com offsets dinâmicos e descriptor sets
+  reaproveitados no Turnip, **Xenolith v0.2-beta** (Smart Frame Pacer v3 e
+  descompressão LDI LZX), decodificação XMA unificada por padrão, dreno de backlog
+  no AAudio e ADPF quadro a quadro.
 - **JIT ARM64**: JIT W^X, promoção de contexto, tratamento de NaN exato e barato,
   reservas do guest protegidas contra ABA, denormais do VMX zerados como no console,
   guarda LSE para ARMv8.0 e correções de TLSDESC / migração de fibras na CPU ARM64.
-- **Compilação de shaders assíncrona** com cache de pipelines persistente.
+- **Compilação de shaders assíncrona** com `VkPipelineCache` limitado com segurança e
+  orçamento LRU de 4 GiB para cache de shaders (além de 46 perfis validados).
 
 ### Precisão, estabilidade e suporte a GPUs
 - **Correções de renderização** verificadas no aparelho: iluminação HDR e texturas no
@@ -87,7 +101,8 @@ aparelhos reais.
 - **Estabilidade e recuperação**: rollback automático de configuração por jogo em caso
   de falha (`ProfileBootGuard`), correção nas montagens `Mount MU` e `cache:`, fim dos
   congelamentos em apresentação FIFO, atenuação suave em falhas de áudio no AAudio e
-  OpenSL ES, e suporte refinado ao Android 16/17.
+  OpenSL ES, suporte às permissões de armazenamento no Android 10 e suporte refinado ao
+  Android 16/17.
 - **Além do Adreno**: fallback de memória compartilhada host-coherent em **Mali / PanVK**
   e fallbacks seguros de textura em **PowerVR**.
 
@@ -97,11 +112,15 @@ aparelhos reais.
   de FPS por jogo (ilimitado, ou **15, 20, 30, 40 a 120 FPS**).
 - **Escala e nitidez da imagem**: FSR, CAS, SGSR1 e **SGSR1 Edge Direction** (em FP16
   por padrão).
-- **ZeroFG 1.2** (experimental, desligado por padrão): motor único **RZ+** de geração
-  de quadros com chave **Ligado / Desligado** e multiplicadores **`x2` / `x3` / `x4`**
-  (limitado à taxa de atualização da tela; exige caminho Vulkan 1.3 qualificado — veja
-  as [notas de integração e validação](docs/ZEROFG.md)). Também suporta Win-FG e LSFG
-  (com o seu próprio `Lossless.dll`).
+- **ZeroFG 1.3** (experimental, desligado por padrão): motor único **RZ+** de geração
+  de quadros (`HUD S.H.I.E.L.D.`, `Motion R.A.N.G.E.`, `Clean S.C.O.U.T.` e correção de
+  `sync_fd=-1` no Mali) com chave **Ligado / Desligado** e multiplicadores **`x2` /
+  `x3` / `x4`** (limitado à taxa de atualização da tela; exige caminho Vulkan 1.3
+  qualificado — veja as [notas de integração e validação](docs/ZEROFG.md)). Também
+  suporta Win-FG e LSFG (com o seu próprio `Lossless.dll`).
+- **Plugins & Trainers**: `PluginLoader` Android com proteção contra path
+  traversal/Zip Slip e validação de hash de módulo XEX (`plugins.toml`), chave
+  global nas Configurações e gerenciamento por jogo.
 - **Gerenciador de drivers** Adreno/Turnip, global ou por jogo, com verificação SHA-256.
 - **Histórico de jogo** com percentis do tempo de quadro, pacote de diagnóstico em um
   toque (incluindo histórico de falhas anonimizado `exit-info.txt`), notas de
