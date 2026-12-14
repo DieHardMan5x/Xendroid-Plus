@@ -475,4 +475,46 @@ if (Test-Path $V052UpstreamSrc) {
   $Passed++
 }
 
+# v0.5.2 Phase 1A: RFC 5389 STUN probe & NAT classification.
+$StunProbeSrc = Join-Path $TestDir "stun_probe_codec_test.cc"
+if (Test-Path $StunProbeSrc) {
+  $StunProbeExe = Join-Path $BuildDir "stun_probe_codec_test.exe"
+  & $Compiler @CommonFlags "-Werror" "-pthread" `
+    $StunProbeSrc `
+    (Join-Path $XeniaSrc "xenia\kernel\net\stun_probe.cc") `
+    "-lws2_32" -o $StunProbeExe
+  if ($LASTEXITCODE -ne 0) { throw "Compile failed for stun_probe_codec_test" }
+  & $StunProbeExe
+  if ($LASTEXITCODE -ne 0) { throw "Test failed: stun_probe_codec_test" }
+  $Passed++
+}
+
+# v0.5.2 Phase 1A: Direct P2P (XDP2/XDL2) codec, invite tokens & loopback guard.
+$P2pCodecSrc = Join-Path $TestDir "systemlink_p2p_codec_test.cc"
+if (Test-Path $P2pCodecSrc) {
+  $P2pCodecExe = Join-Path $BuildDir "systemlink_p2p_codec_test.exe"
+  & $Compiler @CommonFlags "-Werror" $P2pCodecSrc "-lws2_32" -o $P2pCodecExe
+  if ($LASTEXITCODE -ne 0) { throw "Compile failed for systemlink_p2p_codec_test" }
+  & $P2pCodecExe $Cpp
+  if ($LASTEXITCODE -ne 0) { throw "Test failed: systemlink_p2p_codec_test" }
+  $Passed++
+}
+
+# v0.5.2 Phase 1B: Netplay RFC 3986 URL utils, XLiveAPI JSON helpers, CSV & NAT mapping.
+$NetplaySrc = Join-Path $TestDir "netplay_url_xlive_test.cc"
+if (Test-Path $NetplaySrc) {
+  $NetplayExe = Join-Path $BuildDir "netplay_url_xlive_test.exe"
+  & $Compiler @CommonFlags "-Werror" "-pthread" `
+    $NetplaySrc `
+    (Join-Path $XeniaSrc "xenia\kernel\util\url_utils.cc") `
+    (Join-Path $XeniaSrc "xenia\kernel\json\base_object_json.cc") `
+    (Join-Path $XeniaSrc "xenia\kernel\json\http_response_object_json.cc") `
+    (Join-Path $XeniaSrc "xenia\kernel\net\stun_probe.cc") `
+    "-lws2_32" -o $NetplayExe
+  if ($LASTEXITCODE -ne 0) { throw "Compile failed for netplay_url_xlive_test" }
+  & $NetplayExe $Cpp
+  if ($LASTEXITCODE -ne 0) { throw "Test failed: netplay_url_xlive_test" }
+  $Passed++
+}
+
 Write-Output "test-native-logic.ps1: PASS ($Passed suite(s) passed on Windows host via $Compiler)"

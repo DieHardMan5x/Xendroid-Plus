@@ -239,6 +239,21 @@ done
 # v0.5.1 #181: System Link UDP room-code relay (XDR1 codec & transport wiring).
 "${cxx[@]}" "${flags[@]}" -Werror "$test/systemlink_relay_test.cc" -o "$build/systemlink_relay_test"
 "$build/systemlink_relay_test" "$cpp"
+# v0.5.2 Phase 1A: RFC 5389 STUN probe & NAT classification.
+"${cxx[@]}" "${flags[@]}" -Werror -pthread "$test/stun_probe_codec_test.cc" \
+    "$cpp/xenia/src/xenia/kernel/net/stun_probe.cc" -o "$build/stun_probe_codec_test"
+"$build/stun_probe_codec_test"
+# v0.5.2 Phase 1A: Direct P2P (XDP2/XDL2) codec, invite tokens & loopback guard.
+"${cxx[@]}" "${flags[@]}" -Werror "$test/systemlink_p2p_codec_test.cc" -o "$build/systemlink_p2p_codec_test"
+"$build/systemlink_p2p_codec_test" "$cpp"
+# v0.5.2 Phase 1B: Netplay RFC 3986 URL utils, XLiveAPI JSON helpers, CSV & NAT mapping.
+"${cxx[@]}" "${flags[@]}" -Werror -pthread "$test/netplay_url_xlive_test.cc" \
+    "$cpp/xenia/src/xenia/kernel/util/url_utils.cc" \
+    "$cpp/xenia/src/xenia/kernel/json/base_object_json.cc" \
+    "$cpp/xenia/src/xenia/kernel/json/http_response_object_json.cc" \
+    "$cpp/xenia/src/xenia/kernel/net/stun_probe.cc" \
+    -o "$build/netplay_url_xlive_test"
+"$build/netplay_url_xlive_test" "$cpp"
 # Host threads and APC delivery (Thread::QueueUserCallback) on the fork's Android
 # path (XE_PLATFORM_xendroid), so only with the NDK; Xenia's headers need clang.
 if [[ -n "${XENDROID_NDK:-}" ]]; then
