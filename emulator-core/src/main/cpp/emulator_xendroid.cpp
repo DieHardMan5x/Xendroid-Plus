@@ -2734,10 +2734,10 @@ static jstring j_netplay_status_json(JNIEnv* env, jobject thiz) {
     std::ostringstream ss;
     ss << "{";
     ss << "\"network_enabled\":" << (cvars::network_enabled ? "true" : "false") << ",";
-    ss << "\"network_mode\":" << cvars::network_mode << ",";
+    ss << "\"network_mode\":" << xe::kernel::XLiveAPI::GetCurrentNetworkMode() << ",";
     ss << "\"init_state\":\"pending\",";
     ss << "\"connected\":false,";
-    ss << "\"api_address\":\"" << cvars::api_address << "\",";
+    ss << "\"api_address\":\"" << xe::kernel::XLiveAPI::GetApiAddress() << "\",";
     ss << "\"online_ip\":\"0.0.0.0\",";
     ss << "\"player_port\":"
        << xe::kernel::net::NatTraversalService::Instance().TranslateGuestPort(36000) << ",";

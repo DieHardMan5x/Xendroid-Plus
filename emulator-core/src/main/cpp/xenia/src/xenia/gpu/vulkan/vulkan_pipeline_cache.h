@@ -785,6 +785,7 @@ class VulkanPipelineCache : public GuestSpirvShaderCache::Host {
 
   // VK_EXT_graphics_pipeline_library state and 4-part library caches.
   bool use_graphics_pipeline_library_ = false;
+  bool gpl_enable_lto_ = false;
   std::mutex gpl_mutex_;
   std::unordered_map<uint64_t, VkPipeline, xe::hash::IdentityHasher<uint64_t>>
       gpl_vertex_input_libs_;

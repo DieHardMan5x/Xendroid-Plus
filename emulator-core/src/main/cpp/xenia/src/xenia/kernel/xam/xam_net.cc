@@ -97,7 +97,7 @@ std::set<uint32_t> qos_lookups;
 
 bool IsSystemLinkLanMode() {
   return cvars::network_enabled && systemlink::Enabled() &&
-         cvars::network_mode != NETWORK_MODE::XBOXLIVE;
+         XLiveAPI::GetCurrentNetworkMode() != NETWORK_MODE::XBOXLIVE;
 }
 
 void RandomBytes(uint8_t* dst, size_t count) {
@@ -661,7 +661,8 @@ dword_result_t NetDll_XNetGetTitleXnAddr_entry(dword_t caller,
            XNADDR_STATUS::XNADDR_DNS;
   }
 
-  if (!cvars::network_enabled || cvars::network_mode == NETWORK_MODE::OFFLINE) {
+  if (!cvars::network_enabled ||
+      XLiveAPI::GetCurrentNetworkMode() == NETWORK_MODE::OFFLINE) {
     XLiveAPI::IpGetConsoleXnAddr(XnAddr_ptr);
     return XNADDR_STATUS::XNADDR_ETHERNET |
            XNADDR_STATUS::XNADDR_TROUBLESHOOT;
@@ -671,7 +672,7 @@ dword_result_t NetDll_XNetGetTitleXnAddr_entry(dword_t caller,
   status |= XNADDR_STATUS::XNADDR_STATIC | XNADDR_STATUS::XNADDR_GATEWAY |
             XNADDR_STATUS::XNADDR_DNS;
 
-  if (cvars::network_mode == NETWORK_MODE::XBOXLIVE) {
+  if (XLiveAPI::GetCurrentNetworkMode() == NETWORK_MODE::XBOXLIVE) {
     status |= XNADDR_STATUS::XNADDR_ONLINE;
   }
 
@@ -756,7 +757,8 @@ dword_result_t NetDll_XNetGetConnectStatus_entry(dword_t caller, dword_t addr) {
                                       : XNET_CONNECT_STATUS_IDLE;
   }
 
-  if (!cvars::network_enabled || cvars::network_mode == NETWORK_MODE::OFFLINE) {
+  if (!cvars::network_enabled ||
+      XLiveAPI::GetCurrentNetworkMode() == NETWORK_MODE::OFFLINE) {
     return XNET_CONNECT_STATUS_IDLE;
   }
 
@@ -895,11 +897,12 @@ dword_result_t NetDll_XNetXnAddrToInAddr_entry(dword_t caller,
     return X_ERROR_SUCCESS;
   }
 
-  if (cvars::network_mode == NETWORK_MODE::LAN) {
+  const int32_t mode = XLiveAPI::GetCurrentNetworkMode();
+  if (mode == NETWORK_MODE::LAN) {
     in_addr->s_addr = xn_addr->ina.s_addr;
   }
 
-  if (cvars::network_mode == NETWORK_MODE::XBOXLIVE) {
+  if (mode == NETWORK_MODE::XBOXLIVE) {
     in_addr->s_addr = xn_addr->inaOnline.s_addr;
   }
 
@@ -1091,7 +1094,8 @@ dword_result_t NetDll_XNetGetEthernetLinkStatus_entry(dword_t caller) {
            ETHERNET_STATUS::ETHERNET_LINK_FULL_DUPLEX;
   }
 
-  if (!cvars::network_enabled || cvars::network_mode == NETWORK_MODE::OFFLINE) {
+  if (!cvars::network_enabled ||
+      XLiveAPI::GetCurrentNetworkMode() == NETWORK_MODE::OFFLINE) {
     return ETHERNET_STATUS::ETHERNET_LINK_NONE;
   }
 
@@ -1117,7 +1121,7 @@ dword_result_t NetDll_XNetDnsLookup_entry(dword_t caller, lpstring_t host,
   *dns_ptr = dns_address;
 
   if (!cvars::network_enabled ||
-      (cvars::network_mode == NETWORK_MODE::OFFLINE &&
+      (XLiveAPI::GetCurrentNetworkMode() == NETWORK_MODE::OFFLINE &&
        !systemlink::Enabled()) ||
       !host) {
     dns->cina = 0;

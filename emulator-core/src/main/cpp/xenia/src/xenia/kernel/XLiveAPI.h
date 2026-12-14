@@ -10,6 +10,7 @@
 #ifndef XENIA_KERNEL_XLIVEAPI_H_
 #define XENIA_KERNEL_XLIVEAPI_H_
 
+#include <atomic>
 #include <future>
 #include <map>
 #include <mutex>
@@ -21,6 +22,7 @@
 #include <unordered_set>
 
 #include "xenia/base/byte_order.h"
+#include "xenia/kernel/net/xlive_init_controller.h"
 #include "xenia/kernel/util/net_utils.h"
 #include "xenia/kernel/xam/user_settings.h"
 #include "xenia/kernel/xsession.h"
@@ -96,11 +98,19 @@ class XLiveAPI {
 
   static std::string GetApiAddress();
 
+  static int32_t GetCurrentNetworkMode();
+
+  static void SetCurrentNetworkMode(int32_t mode);
+
   static constexpr std::string_view kApiVersion = "v1";
 
   static std::string BuildEndpoint(std::string endpoint);
 
   void Init();
+
+  void InitAsync();
+
+  void Shutdown();
 
   NETWORK_MODE RefreshNetworkMode(bool lan_limit);
 
@@ -262,9 +272,12 @@ class XLiveAPI {
   static std::unique_ptr<HTTPResponseObjectJSON> PraseResponse(
       response_data response);
 
-  sockaddr_in OnlineIP() const { return online_ip_; };
+  sockaddr_in OnlineIP() const {
+    std::lock_guard<std::mutex> lock(online_ip_mutex_);
+    return online_ip_;
+  };
 
-  std::string OnlineIP_str() const { return ip_to_string(online_ip_); };
+  std::string OnlineIP_str() const { return ip_to_string(OnlineIP()); };
 
   std::string GetDefaultLocalServer() const { return default_local_server_; };
 
@@ -308,9 +321,17 @@ class XLiveAPI {
   const std::string default_public_server_ =
       "https://xenia-netplay-2a0298c0e3f4.herokuapp.com/";
 
+  mutable std::mutex online_ip_mutex_;
   sockaddr_in online_ip_ = {};
 
-  InitState initialized_ = InitState::Pending;
+  std::atomic<InitState> initialized_{InitState::Pending};
+  net::XLiveInitController init_controller_;
+  std::mutex network_state_mutex_;
+
+  void StopInitThread(bool permanent_shutdown);
+  bool IsInitCancelled() const;
+  static std::string GetApiAddressLocked();
+  std::vector<std::string> ParseAPIListLocked() const;
 
   bool xuid_mismatch_ = false;
 

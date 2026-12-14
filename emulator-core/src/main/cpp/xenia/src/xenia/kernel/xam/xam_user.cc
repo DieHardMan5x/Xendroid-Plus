@@ -1844,7 +1844,7 @@ dword_result_t XamUserCreateStatsEnumerator_entry(
 
   // Do not add result to enumerator if we don't have any results.
   // If we're not connected to Xbox-Live then we cannot retrieve results.
-  if (cvars::network_mode != NETWORK_MODE::XBOXLIVE) {
+  if (XLiveAPI::GetCurrentNetworkMode() != NETWORK_MODE::XBOXLIVE) {
     *buffer_size_ptr = buffer_size;
     *handle_ptr = e->handle();
     return X_ERROR_SUCCESS;

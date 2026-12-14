@@ -2,7 +2,9 @@ package xendroid.compose
 
 import android.content.Intent
 import android.content.ClipData
+import android.content.pm.ActivityInfo
 import android.annotation.SuppressLint
+import android.graphics.PixelFormat
 import androidx.annotation.RequiresApi
 import android.os.Build
 import android.os.Bundle
@@ -1797,8 +1799,6 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
         window.addFlags(
             WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
         )
-        // A TV or monitor that supports it switches to its low-latency game mode (ALLM).
-        if (Build.VERSION.SDK_INT >= 30) window.setPreferMinimalPostProcessing(true)
 
         WindowCompat.setDecorFitsSystemWindows(
             window,
@@ -2143,6 +2143,9 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
     }
 
     private fun installSurfaceView() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            window.colorMode = ActivityInfo.COLOR_MODE_DEFAULT
+        }
         val sv =
             SurfaceView(this).apply {
                 isFocusable = true
@@ -2151,6 +2154,7 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
                     defaultFocusHighlightEnabled = false
                 }
 
+                holder.setFormat(PixelFormat.RGBA_8888)
                 holder.addCallback(
                     this@EmulatorHostActivity
                 )

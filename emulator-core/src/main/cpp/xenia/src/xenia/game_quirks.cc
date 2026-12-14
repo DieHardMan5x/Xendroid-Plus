@@ -464,6 +464,25 @@ static const Quirk kQuirks[] = {
     // times (POCO F7, HyperOS, 2026-10-07).
     {0x4541098E, "vulkan_allow_present_mode_mailbox", false,
      "presentation stalls with the mailbox mode after minutes"},
+    // Crysis 1 (0x45410968) and Crysis 2 (0x454108E3) share the CryENGINE 3
+    // integer HDR resolve/sampling pipeline and GPU-populated texture pools
+    // documented above for Crysis 3 (#212).
+    {0x45410968, "accurate_resolve_number_formats", true,
+     "resolve shaders that pack integer destinations"},
+    {0x45410968, "resolve_copy_dest_number_packing", true,
+     "resolves honour their integer destinations"},
+    {0x45410968, "texture_integer_num_format", true,
+     "integer texture fetches return integers"},
+    {0x45410968, "shared_memory_preserve_gpu_writes", true,
+     "CPU writes keep the GPU's data in their pages"},
+    {0x454108E3, "accurate_resolve_number_formats", true,
+     "resolve shaders that pack integer destinations"},
+    {0x454108E3, "resolve_copy_dest_number_packing", true,
+     "resolves honour their integer destinations"},
+    {0x454108E3, "texture_integer_num_format", true,
+     "integer texture fetches return integers"},
+    {0x454108E3, "shared_memory_preserve_gpu_writes", true,
+     "CPU writes keep the GPU's data in their pages"},
     // Rise of the Tomb Raider resolves its HDR scene (k_16_16_16_16 in the
     // EDRAM) to a signed k_16_16_16_16 with exponent bias -5 and samples it
     // signed with exponent adjustment +5: packed as an unsigned fraction, the

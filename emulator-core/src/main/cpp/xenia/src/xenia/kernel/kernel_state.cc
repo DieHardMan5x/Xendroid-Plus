@@ -1982,6 +1982,11 @@ void KernelState::PrepareForRestore() {
     dispatch_queue_.clear();
     dispatch_dpcs_.clear();
   }
+  {
+    std::lock_guard<std::mutex> req_lock(deferred_overlapped_mutex_);
+    deferred_overlapped_requests_.clear();
+    deferred_overlapped_cond_.notify_all();
+  }
 
   XTimer::CancelAll();
 

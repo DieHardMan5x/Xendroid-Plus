@@ -85,6 +85,7 @@ struct BridgeJniCache {
   jmethodID mid_delete = nullptr;
   jmethodID mid_heartbeat = nullptr;
   jmethodID mid_get_multi = nullptr;
+  jmethodID mid_cancel_all = nullptr;
   jfieldID fid_status_code = nullptr;
   jfieldID fid_body = nullptr;
   jfieldID fid_error = nullptr;
@@ -233,6 +234,8 @@ void HttpClient::InitJni(JNIEnv* env) {
   cache.mid_get_multi = env->GetStaticMethodID(
       cache.bridge_cls, "getMulti",
       "([Ljava/lang/String;I)[Lxendroid/emulator/HttpResponse;");
+  cache.mid_cancel_all =
+      env->GetStaticMethodID(cache.bridge_cls, "cancelAll", "()V");
 
   cache.fid_status_code = env->GetFieldID(cache.response_cls, "statusCode", "I");
   cache.fid_body = env->GetFieldID(cache.response_cls, "body", "[B");
@@ -241,8 +244,8 @@ void HttpClient::InitJni(JNIEnv* env) {
 
   if (ClearException(env) || !cache.mid_get || !cache.mid_post_json ||
       !cache.mid_post_binary || !cache.mid_delete || !cache.mid_heartbeat ||
-      !cache.mid_get_multi || !cache.fid_status_code || !cache.fid_body ||
-      !cache.fid_error) {
+      !cache.mid_get_multi || !cache.mid_cancel_all || !cache.fid_status_code ||
+      !cache.fid_body || !cache.fid_error) {
     env->DeleteGlobalRef(cache.bridge_cls);
     env->DeleteGlobalRef(cache.response_cls);
     env->DeleteGlobalRef(cache.string_cls);
@@ -489,6 +492,16 @@ std::vector<HttpResponse> HttpClient::GetMulti(
   return out;
 }
 
+void HttpClient::CancelAll() {
+  ScopedJniEnv jni;
+  if (!jni || !EnsureBridgeInit(jni.get())) {
+    return;
+  }
+  auto& cache = GetBridgeCache();
+  jni.get()->CallStaticVoidMethod(cache.bridge_cls, cache.mid_cancel_all);
+  ClearException(jni.get());
+}
+
 #else
 
 HttpResponse HttpClient::Get(const std::string&, uint32_t) {
@@ -508,6 +521,8 @@ HttpResponse HttpClient::Delete(const std::string&) {
 }
 
 bool HttpClient::Heartbeat(const std::string&) { return false; }
+
+void HttpClient::CancelAll() {}
 
 std::vector<HttpResponse> HttpClient::GetMulti(
     const std::vector<std::string>& urls, uint32_t) {

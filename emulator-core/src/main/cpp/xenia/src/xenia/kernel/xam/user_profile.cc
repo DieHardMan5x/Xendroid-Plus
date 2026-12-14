@@ -69,7 +69,7 @@ X_USER_SIGNIN_STATE UserProfile::signin_state() const {
         ResolveAccountSigninState(account_info_, true));
   }
   return account_info_.IsLiveEnabled() &&
-                 cvars::network_mode == NETWORK_MODE::XBOXLIVE
+                 XLiveAPI::GetCurrentNetworkMode() == NETWORK_MODE::XBOXLIVE
              ? X_USER_SIGNIN_STATE::SignedInToLive
              : X_USER_SIGNIN_STATE::SignedInLocally;
 }

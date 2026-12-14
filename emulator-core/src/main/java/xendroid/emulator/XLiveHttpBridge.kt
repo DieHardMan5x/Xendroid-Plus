@@ -32,8 +32,14 @@ object XLiveHttpBridge {
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
         .writeTimeout(30, TimeUnit.SECONDS)
+        .callTimeout(15, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
         .build()
+
+    @JvmStatic
+    fun cancelAll() {
+        client.dispatcher.cancelAll()
+    }
 
     private fun normalizeUrl(url: String): String {
         val trimmed = url.trim()

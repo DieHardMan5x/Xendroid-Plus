@@ -8,6 +8,7 @@
  */
 
 #include <algorithm>
+#include <chrono>
 #include <sstream>
 
 #include "xenia/base/platform.h"
@@ -70,15 +71,28 @@ using namespace rapidjson;
 namespace xe {
 namespace kernel {
 
+namespace {
+std::mutex g_api_address_mutex;
+}  // namespace
+
+int32_t XLiveAPI::GetCurrentNetworkMode() {
+  return __atomic_load_n(&cvars::network_mode, __ATOMIC_ACQUIRE);
+}
+
+void XLiveAPI::SetCurrentNetworkMode(int32_t mode) {
+  __atomic_store_n(&cvars::network_mode, mode, __ATOMIC_RELEASE);
+}
+
 XLiveAPI::XLiveAPI() {
-  if (!cvars::network_enabled || cvars::network_mode == NETWORK_MODE::OFFLINE) {
+  if (!cvars::network_enabled ||
+      GetCurrentNetworkMode() == NETWORK_MODE::OFFLINE) {
     initialized_ = InitState::Failed;
   }
 
   XELOGNET("XLiveAPI HTTP transport: Android OkHttpClient (HTTP/2 + TLS 1.3)");
 }
 
-XLiveAPI::~XLiveAPI() = default;
+XLiveAPI::~XLiveAPI() { Shutdown(); }
 
 void XLiveAPI::IpGetConsoleXnAddr(XNADDR* XnAddr_ptr) {
   memset(XnAddr_ptr, 0, sizeof(XNADDR));
@@ -113,7 +127,7 @@ void XLiveAPI::IpGetConsoleXnAddr(XNADDR* XnAddr_ptr) {
       }
     }
     XnAddr_ptr->wPortOnline = xbl_api->GetPlayerPort();
-  } else if (cvars::network_mode == NETWORK_MODE::LAN ||
+  } else if (GetCurrentNetworkMode() == NETWORK_MODE::LAN ||
              (cvars::network_enabled && systemlink::Enabled())) {
     const uint32_t sl_addr = systemlink::LocalAddress();
     if (sl_addr != 0) {
@@ -125,7 +139,8 @@ void XLiveAPI::IpGetConsoleXnAddr(XNADDR* XnAddr_ptr) {
 
   XnAddr_ptr->abOnline.platform_type = PLATFORM_TYPE::Xbox360;
 
-  if (cvars::network_mode != NETWORK_MODE::XBOXLIVE && systemlink::Enabled()) {
+  if (GetCurrentNetworkMode() != NETWORK_MODE::XBOXLIVE &&
+      systemlink::Enabled()) {
     systemlink::MacAddress(XnAddr_ptr->abEnet);
   } else {
     memcpy(XnAddr_ptr->abEnet, GetConsoleMacAddress().raw(),
@@ -150,7 +165,7 @@ void XLiveAPI::GetXnAddrFromSessionObject(SessionObjectJSON session,
   XnAddr_ptr->abOnline.platform_type = PLATFORM_TYPE::Xbox360;
 }
 
-std::vector<std::string> XLiveAPI::ParseAPIList() const {
+std::vector<std::string> XLiveAPI::ParseAPIListLocked() const {
   if (cvars::api_list.empty()) {
     OVERRIDE_string(api_list, default_public_server_ + ",");
   }
@@ -160,7 +175,7 @@ std::vector<std::string> XLiveAPI::ParseAPIList() const {
   std::vector<std::string> api_addresses =
       ParseDelimitedList(cvars::api_list, limit);
 
-  const std::string api_address = GetApiAddress();
+  const std::string api_address = GetApiAddressLocked();
 
   if (api_addresses.size() < limit) {
     if (std::find(api_addresses.begin(), api_addresses.end(), api_address) ==
@@ -174,17 +189,23 @@ std::vector<std::string> XLiveAPI::ParseAPIList() const {
   cvars::api_list = BuildCSVFromVector(api_addresses);
 
   OVERRIDE_string(api_list, cvars::api_list);
-  OVERRIDE_string(api_address, cvars::api_address);
+  OVERRIDE_string(api_address, api_address);
 
   return api_addresses;
 }
 
+std::vector<std::string> XLiveAPI::ParseAPIList() const {
+  std::lock_guard<std::mutex> lock(g_api_address_mutex);
+  return ParseAPIListLocked();
+}
+
 void XLiveAPI::AddAPIAddress(std::string address) const {
-  if (address.back() != '/') {
+  if (!address.empty() && address.back() != '/') {
     address.push_back('/');
   }
 
-  std::vector<std::string> api_addresses = ParseAPIList();
+  std::lock_guard<std::mutex> lock(g_api_address_mutex);
+  std::vector<std::string> api_addresses = ParseAPIListLocked();
 
   auto it = std::find(api_addresses.begin(), api_addresses.end(), address);
 
@@ -197,15 +218,16 @@ void XLiveAPI::AddAPIAddress(std::string address) const {
 }
 
 void XLiveAPI::RemoveAPIAddress(std::string address) const {
-  if (initialized_ != InitState::Pending) {
+  if (GetInitState() != InitState::Pending) {
     return;
   }
 
+  std::lock_guard<std::mutex> lock(g_api_address_mutex);
   if (cvars::api_address == default_public_server_) {
     return;
   }
 
-  std::vector<std::string> api_addresses = ParseAPIList();
+  std::vector<std::string> api_addresses = ParseAPIListLocked();
 
   auto it = std::find(api_addresses.begin(), api_addresses.end(), address);
 
@@ -223,13 +245,14 @@ void XLiveAPI::RemoveAPIAddress(std::string address) const {
 }
 
 void XLiveAPI::SetAPIAddress(std::string address) {
-  if (initialized_ == InitState::Pending) {
+  if (GetInitState() == InitState::Pending) {
+    std::lock_guard<std::mutex> lock(g_api_address_mutex);
     OVERRIDE_string(api_address, address);
   }
 }
 
 void XLiveAPI::BroadcastNetworkStatus() const {
-  switch (cvars::network_mode) {
+  switch (GetCurrentNetworkMode()) {
     case xe::kernel::NETWORK_MODE::OFFLINE: {
       kernel_state()->BroadcastNotification(kXNotificationLiveConnectionChanged,
                                             X_ONLINE_S_LOGON_DISCONNECTED);
@@ -257,20 +280,30 @@ void XLiveAPI::BroadcastNetworkStatus() const {
 
 void XLiveAPI::SetNetworkMode(uint32_t mode) const {
   OVERRIDE_int32(network_mode, mode);
+  SetCurrentNetworkMode(static_cast<int32_t>(mode));
 }
 
 bool XLiveAPI::SelectNetworkMode(uint32_t mode) {
+  if (init_controller_.IsShutdownRequested()) {
+    return false;
+  }
+
   if (!kernel_state()->is_title_open()) {
     return true;
   }
 
+  StopInitThread(false);
+
   if (mode == NETWORK_MODE::OFFLINE) {
-    cvars::network_mode = mode;
+    SetCurrentNetworkMode(static_cast<int32_t>(mode));
 
     DeleteAllSessionsByMac();
 
-    initialized_ = InitState::Failed;
-    online_ip_ = {};
+    initialized_.store(InitState::Failed, std::memory_order_release);
+    {
+      std::lock_guard<std::mutex> ip_lock(online_ip_mutex_);
+      online_ip_ = {};
+    }
     ResetTitleState();
 
     BroadcastNetworkStatus();
@@ -278,16 +311,23 @@ bool XLiveAPI::SelectNetworkMode(uint32_t mode) {
     return true;
   }
 
+  // Ensure Get() does not abort on OFFLINE guard while reconnecting to Live.
+  if (GetCurrentNetworkMode() == NETWORK_MODE::OFFLINE) {
+    SetCurrentNetworkMode(NETWORK_MODE::LAN);
+  }
+
   // Don't automatically upgrade to Xbox-Live if LAN selected.
   bool lan_limit = mode == NETWORK_MODE::LAN;
 
   if (mode == NETWORK_MODE::XBOXLIVE) {
+    std::lock_guard<std::mutex> net_lock(network_state_mutex_);
     StartWhoamiAsync();
   }
 
   RefreshNetworkMode(lan_limit);
 
-  const bool switched_mode = cvars::network_mode == mode;
+  const bool switched_mode =
+      static_cast<uint32_t>(GetCurrentNetworkMode()) == mode;
 
   if (switched_mode) {
     BroadcastNetworkStatus();
@@ -302,47 +342,70 @@ void XLiveAPI::SetBindInterface(bool state) const {
   OVERRIDE_bool(bind_interface, state);
 }
 
+std::string XLiveAPI::GetApiAddressLocked() {
+  const auto* ks = kernel_state();
+  const auto* xbl = ks ? ks->GetXboxLiveAPI() : nullptr;
+  const std::string fallback =
+      xbl ? xbl->GetDefaultLocalServer() : "192.168.0.1:36000/";
+  return net::NormalizeApiAddress(cvars::api_address, fallback);
+}
+
 std::string XLiveAPI::GetApiAddress() {
-  std::vector<std::string> api_addresses =
-      ParseDelimitedList(cvars::api_address, 1);
-
-  if (api_addresses.empty()) {
-    cvars::api_address =
-        kernel_state()->GetXboxLiveAPI()->GetDefaultLocalServer();
-  } else {
-    cvars::api_address = api_addresses.front();
-  }
-
-  // Add forward slash if not already added
-  if (cvars::api_address.back() != '/') {
-    cvars::api_address.push_back('/');
-  }
-
-  return cvars::api_address;
+  std::lock_guard<std::mutex> lock(g_api_address_mutex);
+  return GetApiAddressLocked();
 }
 
 std::string XLiveAPI::BuildEndpoint(std::string endpoint) {
   return fmt::format("{}{}/{}", GetApiAddress(), kApiVersion, endpoint);
 }
 
+void XLiveAPI::StopInitThread(bool permanent_shutdown) {
+  init_controller_.Stop(permanent_shutdown, []() { HttpClient::CancelAll(); });
+}
+
+bool XLiveAPI::IsInitCancelled() const { return init_controller_.IsCancelled(); }
+
+void XLiveAPI::InitAsync() {
+  if (init_controller_.IsShutdownRequested() ||
+      GetInitState() != InitState::Pending) {
+    return;
+  }
+  if (!cvars::network_enabled ||
+      GetCurrentNetworkMode() == NETWORK_MODE::OFFLINE) {
+    initialized_.store(InitState::Failed, std::memory_order_release);
+    return;
+  }
+  init_controller_.StartAsync([this]() { Init(); });
+}
+
+void XLiveAPI::Shutdown() { StopInitThread(true); }
+
 void XLiveAPI::Init() {
-  if (GetInitState() != InitState::Pending) {
+  if (GetInitState() != InitState::Pending || IsInitCancelled()) {
     return;
   }
 
-  if (cvars::network_enabled &&
-      cvars::network_mode == NETWORK_MODE::XBOXLIVE &&
-      !whoami_result_.valid() && online_ip_.sin_addr.s_addr == 0) {
-    StartWhoamiAsync();
+  {
+    std::lock_guard<std::mutex> net_lock(network_state_mutex_);
+    const sockaddr_in cur_ip = OnlineIP();
+    if (cvars::network_enabled &&
+        GetCurrentNetworkMode() == NETWORK_MODE::XBOXLIVE &&
+        !whoami_result_.valid() && cur_ip.sin_addr.s_addr == 0) {
+      StartWhoamiAsync();
+    }
+  }
+
+  if (IsInitCancelled()) {
+    return;
   }
 
   RefreshNetworkMode(false);
 
-  if (!IsConnectedToServer()) {
+  if (!IsConnectedToServer() || IsInitCancelled()) {
     return;
   }
 
-  if (cvars::network_mode == NETWORK_MODE::XBOXLIVE &&
+  if (GetCurrentNetworkMode() == NETWORK_MODE::XBOXLIVE &&
       !net::NatTraversalService::Instance().LastStunResult().primary_v4.valid) {
     std::thread([]() {
       net::NatTraversalService::Instance().ProbeNat();
@@ -350,11 +413,17 @@ void XLiveAPI::Init() {
   }
 
   // Download ports mappings before initializing UPnP.
+  if (IsInitCancelled()) {
+    return;
+  }
   DownloadPortMappings();
 
   // TODO(Adrian):
   // Netplay doesn't support multiple local profiles too well.
   // Only register user index 0 on backend for now to reduce issues.
+  if (IsInitCancelled()) {
+    return;
+  }
   const uint32_t user_index = 0;
   const auto profile = kernel_state()->xam_state()->GetUserProfile(user_index);
 
@@ -368,16 +437,30 @@ void XLiveAPI::Init() {
   }
 
   // Delete sessions on start-up.
+  if (IsInitCancelled()) {
+    return;
+  }
   DeleteAllSessions();
+
+  if (kernel_state() && kernel_state()->is_title_open() &&
+      IsConnectedToServer() && !IsInitCancelled()) {
+    BroadcastNetworkStatus();
+  }
 }
 
 NETWORK_MODE XLiveAPI::RefreshNetworkMode(bool lan_limit) {
-  const bool is_initialized = initialized_ != InitState::Pending;
+  std::lock_guard<std::mutex> net_lock(network_state_mutex_);
+  if (init_controller_.IsShutdownRequested()) {
+    initialized_.store(InitState::Failed, std::memory_order_release);
+    return NETWORK_MODE::OFFLINE;
+  }
+
+  const bool is_initialized = GetInitState() != InitState::Pending;
 
   if (!cvars::network_enabled) {
     XELOGI("XLiveAPI:: Master network_enabled is false, enforcing offline mode!");
-    initialized_ = InitState::Failed;
-    cvars::network_mode = NETWORK_MODE::OFFLINE;
+    initialized_.store(InitState::Failed, std::memory_order_release);
+    SetCurrentNetworkMode(NETWORK_MODE::OFFLINE);
     return NETWORK_MODE::OFFLINE;
   }
 
@@ -387,26 +470,38 @@ NETWORK_MODE XLiveAPI::RefreshNetworkMode(bool lan_limit) {
   if (!adapter_manager || !adapter_manager->IsInterfaceSelected()) {
     XELOGI("XLiveAPI:: No interfaces found, enabling offline mode!");
 
-    initialized_ = InitState::Failed;
-    cvars::network_mode = NETWORK_MODE::OFFLINE;
+    initialized_.store(InitState::Failed, std::memory_order_release);
+    SetCurrentNetworkMode(NETWORK_MODE::OFFLINE);
 
-    return static_cast<NETWORK_MODE>(cvars::network_mode);
+    return static_cast<NETWORK_MODE>(GetCurrentNetworkMode());
   }
 
-  if (!is_initialized && cvars::network_mode == NETWORK_MODE::OFFLINE) {
+  const int32_t current_mode = GetCurrentNetworkMode();
+  if (!is_initialized && current_mode == NETWORK_MODE::OFFLINE) {
     XELOGI("XLiveAPI:: Offline mode enabled!");
-    initialized_ = InitState::Failed;
-    return static_cast<NETWORK_MODE>(cvars::network_mode);
+    initialized_.store(InitState::Failed, std::memory_order_release);
+    return static_cast<NETWORK_MODE>(current_mode);
   }
 
-  if (!is_initialized && cvars::network_mode == NETWORK_MODE::LAN) {
+  if (!is_initialized && current_mode == NETWORK_MODE::LAN) {
     lan_limit = true;
   }
 
-  // Using future so we don't block this function. This prevents blocking the
-  // games thread during network initialization.
+  // Wait in short slices so shutdown/cancel during title launch exits promptly.
   if (whoami_result_.valid()) {
-    online_ip_ = whoami_result_.get();
+    using namespace std::chrono_literals;
+    for (int wait_step = 0; wait_step < 100; ++wait_step) {
+      if (IsInitCancelled()) {
+        whoami_result_ = {};
+        initialized_.store(InitState::Failed, std::memory_order_release);
+        return static_cast<NETWORK_MODE>(GetCurrentNetworkMode());
+      }
+      if (whoami_result_.wait_for(50ms) == std::future_status::ready) {
+        std::lock_guard<std::mutex> ip_lock(online_ip_mutex_);
+        online_ip_ = whoami_result_.get();
+        break;
+      }
+    }
   }
 
   bool connected = false;
@@ -416,40 +511,45 @@ NETWORK_MODE XLiveAPI::RefreshNetworkMode(bool lan_limit) {
   if (lan_limit) {
     connected = Heartbeat();
   } else {
-    if (online_ip_.sin_addr.s_addr == 0) {
+    sockaddr_in resolved_ip = OnlineIP();
+    if (resolved_ip.sin_addr.s_addr == 0) {
       const auto stun_res = net::NatTraversalService::Instance().LastStunResult();
       if (stun_res.primary_v4.valid && !stun_res.primary_v4.ip.empty()) {
-        online_ip_ = ip_to_sockaddr(stun_res.primary_v4.ip);
+        resolved_ip = ip_to_sockaddr(stun_res.primary_v4.ip);
+        std::lock_guard<std::mutex> ip_lock(online_ip_mutex_);
+        online_ip_ = resolved_ip;
       }
     }
-    connected = online_ip_.sin_addr.s_addr != 0;
+    connected = resolved_ip.sin_addr.s_addr != 0;
   }
 
   if (connected) {
-    initialized_ = InitState::Success;
+    initialized_.store(InitState::Success, std::memory_order_release);
   } else {
-    initialized_ = InitState::Failed;
+    initialized_.store(InitState::Failed, std::memory_order_release);
   }
 
   if (!IsConnectedToServer()) {
-    cvars::network_mode = NETWORK_MODE::LAN;
+    SetCurrentNetworkMode(NETWORK_MODE::LAN);
 
     XELOGE("XLiveAPI:: Cannot reach API server.");
-    initialized_ = InitState::Failed;
-    return static_cast<NETWORK_MODE>(cvars::network_mode);
+    initialized_.store(InitState::Failed, std::memory_order_release);
+    return static_cast<NETWORK_MODE>(GetCurrentNetworkMode());
   }
 
   // We don't want to automatically upgrade to Xbox-Live.
   if (lan_limit) {
-    cvars::network_mode = NETWORK_MODE::LAN;
+    SetCurrentNetworkMode(NETWORK_MODE::LAN);
   } else {
-    cvars::network_mode = NETWORK_MODE::XBOXLIVE;
+    SetCurrentNetworkMode(NETWORK_MODE::XBOXLIVE);
   }
 
-  return static_cast<NETWORK_MODE>(cvars::network_mode);
+  return static_cast<NETWORK_MODE>(GetCurrentNetworkMode());
 }
 
-XLiveAPI::InitState XLiveAPI::GetInitState() const { return initialized_; }
+XLiveAPI::InitState XLiveAPI::GetInitState() const {
+  return initialized_.load(std::memory_order_acquire);
+}
 
 uint32_t XLiveAPI::GetNatType() const {
   if (!kernel_state()->xam_state()->user_tracker()->LoggedInToLive()) {
@@ -467,7 +567,7 @@ uint32_t XLiveAPI::GetNatType() const {
 }
 
 bool XLiveAPI::IsConnectedToServer() const {
-  return initialized_ == InitState::Success;
+  return GetInitState() == InitState::Success;
 }
 
 uint16_t XLiveAPI::GetPlayerPort() const {
@@ -478,7 +578,7 @@ int8_t XLiveAPI::GetVersionStatus() const { return version_status_; }
 
 std::string XLiveAPI::GetStatusJson() const {
   const char* state_str = "pending";
-  switch (initialized_) {
+  switch (GetInitState()) {
     case InitState::Success:
       state_str = "success";
       break;
@@ -495,7 +595,7 @@ std::string XLiveAPI::GetStatusJson() const {
   std::ostringstream ss;
   ss << "{";
   ss << "\"network_enabled\":" << (cvars::network_enabled ? "true" : "false") << ",";
-  ss << "\"network_mode\":" << cvars::network_mode << ",";
+  ss << "\"network_mode\":" << GetCurrentNetworkMode() << ",";
   ss << "\"init_state\":\"" << state_str << "\",";
   ss << "\"connected\":" << (IsConnectedToServer() ? "true" : "false") << ",";
   ss << "\"api_address\":\"" << api_addr << "\",";
@@ -532,7 +632,8 @@ void XLiveAPI::clearXnaddrCache() {
 std::unique_ptr<HTTPResponseObjectJSON> XLiveAPI::Get(std::string endpoint,
                                                       uint32_t timeout) {
   response_data chunk = {};
-  if (!cvars::network_enabled || cvars::network_mode == NETWORK_MODE::OFFLINE) {
+  if (!cvars::network_enabled ||
+      GetCurrentNetworkMode() == NETWORK_MODE::OFFLINE) {
     return PraseResponse(chunk);
   }
 
@@ -601,7 +702,8 @@ std::unique_ptr<HTTPResponseObjectJSON> XLiveAPI::Delete(std::string endpoint) {
 std::unique_ptr<HTTPResponseObjectJSON> XLiveAPI::SendDelete(
     const std::string& endpoint) {
   response_data chunk = {};
-  if (!cvars::network_enabled || cvars::network_mode == NETWORK_MODE::OFFLINE) {
+  if (!cvars::network_enabled ||
+      GetCurrentNetworkMode() == NETWORK_MODE::OFFLINE) {
     return PraseResponse(chunk);
   }
 
@@ -625,7 +727,7 @@ std::unique_ptr<HTTPResponseObjectJSON> XLiveAPI::SendDelete(
 std::vector<HTTPResponseObjectJSON> XLiveAPI::GetMulti(
     std::vector<std::string> urls, uint32_t per_request_timeout) {
   if (urls.empty() || !cvars::network_enabled ||
-      cvars::network_mode == NETWORK_MODE::OFFLINE) {
+      GetCurrentNetworkMode() == NETWORK_MODE::OFFLINE) {
     return {};
   }
 
@@ -672,7 +774,7 @@ void XLiveAPI::StartWhoamiAsync() {
 
 // Check connection to xenia web server.
 sockaddr_in XLiveAPI::Getwhoami(const std::string& endpoint) {
-  std::unique_ptr<HTTPResponseObjectJSON> response = Get(endpoint);
+  std::unique_ptr<HTTPResponseObjectJSON> response = Get(endpoint, 5);
 
   sockaddr_in addr{};
 
@@ -704,7 +806,7 @@ void XLiveAPI::DownloadPortMappings() {
   std::string endpoint = BuildEndpoint(
       fmt::format("title/{:08X}/ports", kernel_state()->title_id()));
 
-  std::unique_ptr<HTTPResponseObjectJSON> response = Get(endpoint);
+  std::unique_ptr<HTTPResponseObjectJSON> response = Get(endpoint, 5);
 
   if (response->StatusCode() != HTTP_STATUS_CODE::HTTP_OK) {
     return;
@@ -720,6 +822,7 @@ void XLiveAPI::DownloadPortMappings() {
     return;
   }
 
+  std::vector<uint16_t> upnp_bind_ports;
   {
     std::lock_guard<std::mutex> lock(port_mapping_mutex_);
     mapped_connect_ports_.clear();
@@ -745,12 +848,19 @@ void XLiveAPI::DownloadPortMappings() {
               static_cast<uint16_t>(port["mappedTo"].GetUint());
           mapped_bind_ports_[guest_port] = mapped_port;
           if (cvars::upnp && mapped_port != 0) {
-            net::NatTraversalService::Instance().EnsureUpnpMapping(
-                mapped_port, "", "", "UDP");
+            upnp_bind_ports.push_back(mapped_port);
           }
         }
       }
     }
+  }
+
+  for (const uint16_t mapped_port : upnp_bind_ports) {
+    if (IsInitCancelled()) {
+      break;
+    }
+    net::NatTraversalService::Instance().EnsureUpnpMapping(mapped_port, "", "",
+                                                           "UDP");
   }
 
   XELOGI("Requested Port Mappings");
@@ -784,7 +894,7 @@ std::unique_ptr<HTTPResponseObjectJSON> XLiveAPI::RegisterPlayer(
   uint64_t registered_xuid = user_profile->GetOnlineXUID();
 
   // Register offline profile for systemlink usage
-  if (cvars::network_mode == NETWORK_MODE::LAN &&
+  if (GetCurrentNetworkMode() == NETWORK_MODE::LAN &&
       !user_profile->IsLiveEnabled()) {
     registered_xuid = user_profile->xuid();
 
@@ -845,6 +955,9 @@ std::unique_ptr<HTTPResponseObjectJSON> XLiveAPI::RegisterPlayer(
       reinterpret_cast<const uint8_t*>(player_output.c_str());
 
   response = Post(endpoint, player_register);
+  if (IsInitCancelled()) {
+    return response;
+  }
 
   if (response->StatusCode() != HTTP_STATUS_CODE::HTTP_CREATED) {
     assert_always();
@@ -1785,6 +1898,7 @@ std::vector<X_TITLE_SERVER> XLiveAPI::GetServers() {
 }
 
 void XLiveAPI::ResetTitleState() {
+  StopInitThread(false);
   xlsp_servers_cached_ = false;
   xlsp_servers_.clear();
   qos_payload_cache_.clear();

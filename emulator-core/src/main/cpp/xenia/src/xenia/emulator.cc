@@ -408,10 +408,15 @@ void Emulator::Shutdown() {
   audio_media_player_.reset();
 
   if (xbox_live_api_) {
-    xbox_live_api_->DeleteAllSessionsByMac();
+    xbox_live_api_->Shutdown();
   }
   if (kernel_state_ && kernel_state_->xam_state()) {
     kernel_state_->xam_state()->StopPeriodicMaintenance();
+  }
+  if (xbox_live_api_) {
+    xbox_live_api_->DeleteAllSessionsByMac();
+  }
+  if (kernel_state_ && kernel_state_->xam_state()) {
     kernel_state_->xam_state()->OnTitleTerminated();
   }
   kernel::net::NatTraversalService::Instance().Shutdown();
@@ -4312,7 +4317,7 @@ X_STATUS Emulator::CompleteLaunch(const std::filesystem::path& path,
   StartJitProfileSession(module.get());
 
   if (kernel_state_) {
-    kernel_state_->GetXboxLiveAPI()->Init();
+    kernel_state_->GetXboxLiveAPI()->InitAsync();
     kernel_state_->xam_state()->StartPeriodicMaintenance();
   }
 

@@ -517,4 +517,15 @@ if (Test-Path $NetplaySrc) {
   $Passed++
 }
 
+# v0.5.2 pre-merge: XLiveAPI async init/cancel/shutdown controller & API address normalization.
+$XliveInitSrc = Join-Path $TestDir "xlive_init_controller_test.cc"
+if (Test-Path $XliveInitSrc) {
+  $XliveInitExe = Join-Path $BuildDir "xlive_init_controller_test.exe"
+  & $Compiler @CommonFlags "-Werror" "-pthread" $XliveInitSrc -o $XliveInitExe
+  if ($LASTEXITCODE -ne 0) { throw "Compile failed for xlive_init_controller_test" }
+  & $XliveInitExe
+  if ($LASTEXITCODE -ne 0) { throw "Test failed: xlive_init_controller_test" }
+  $Passed++
+}
+
 Write-Output "test-native-logic.ps1: PASS ($Passed suite(s) passed on Windows host via $Compiler)"

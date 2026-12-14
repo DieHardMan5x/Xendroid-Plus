@@ -321,6 +321,24 @@ void TestSourceWiring(const std::string& cpp_root) {
          std::string::npos);
   assert(xsock.find("UpnpEnabled()") != std::string::npos);
   assert(xsock.find("AsyncUpnpState") != std::string::npos);
+
+  const std::string xlive_h =
+      ReadFile(cpp_root + "/xenia/src/xenia/kernel/XLiveAPI.h");
+  const std::string xlive_cc =
+      ReadFile(cpp_root + "/xenia/src/xenia/kernel/XLiveAPI.cpp");
+  const std::string emu_cc =
+      ReadFile(cpp_root + "/xenia/src/xenia/emulator.cc");
+  assert(xlive_h.find("void InitAsync();") != std::string::npos);
+  assert(xlive_h.find("void Shutdown();") != std::string::npos);
+  assert(xlive_h.find("init_controller_") != std::string::npos);
+  assert(xlive_cc.find("void XLiveAPI::InitAsync()") != std::string::npos);
+  assert(xlive_cc.find("void XLiveAPI::Shutdown()") != std::string::npos);
+  assert(xlive_cc.find("StopInitThread(") != std::string::npos);
+  assert(xlive_cc.find("HttpClient::CancelAll()") != std::string::npos);
+  assert(xlive_cc.find("BroadcastNetworkStatus();") != std::string::npos);
+  assert(xlive_cc.find("whoami_result_.wait_for") != std::string::npos);
+  assert(emu_cc.find("GetXboxLiveAPI()->InitAsync()") != std::string::npos);
+  assert(emu_cc.find("xbox_live_api_->Shutdown()") != std::string::npos);
 }
 
 }  // namespace

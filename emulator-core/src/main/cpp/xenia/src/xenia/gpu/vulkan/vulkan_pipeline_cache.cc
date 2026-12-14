@@ -534,11 +534,22 @@ bool VulkanPipelineCache::Initialize() {
       vulkan_device->properties()
           .graphicsPipelineLibraryIndependentInterpolationDecoration &&
       !edram_fragment_shader_interlock;
+#if XE_PLATFORM_ANDROID || XE_PLATFORM_xendroid
+  // Mobile/Turnip allocates Scudo arenas + VMAs for every retained LTO bitcode
+  // blob and background LTO recompile; keep GPL fast-link without retaining
+  // LTO IR so BioShock/Dishonored avoid mprotect ENOMEM and Turnip OOMs (#203).
+  gpl_enable_lto_ = false;
+#else
+  const bool is_turnip_driver =
+      vulkan_device->properties().driverID == VK_DRIVER_ID_MESA_TURNIP;
+  gpl_enable_lto_ = use_graphics_pipeline_library_ && !is_turnip_driver;
+#endif
   if (use_graphics_pipeline_library_) {
     XELOGI(
         "VulkanPipelineCache: VK_EXT_graphics_pipeline_library enabled "
-        "(fastLinking={})",
-        vulkan_device->properties().graphicsPipelineLibraryFastLinking ? 1 : 0);
+        "(fastLinking={}, lto={})",
+        vulkan_device->properties().graphicsPipelineLibraryFastLinking ? 1 : 0,
+        gpl_enable_lto_ ? 1 : 0);
   }
 
   // Create tessellation shaders if tessellation is supported.
@@ -4126,7 +4137,7 @@ bool VulkanPipelineCache::EnsurePipelineCreated(
     // 2. Pre-Rasterization Shaders (VS)
     // 3. Fragment Shader (FS / optional depth-only FS)
     // 4. Fragment Output Interface (Color blend + MSAA + attachments)
-    const bool retain_lto = !creation_threads_.empty();
+    const bool retain_lto = gpl_enable_lto_ && !creation_threads_.empty();
     const VkPipelineCreateFlags lib_flags =
         descriptor_buffer_flag | VK_PIPELINE_CREATE_LIBRARY_BIT_KHR |
         (retain_lto
@@ -4139,11 +4150,15 @@ bool VulkanPipelineCache::EnsurePipelineCreated(
             uint64_t key,
             VkGraphicsPipelineLibraryFlagsEXT part_flag,
             VkGraphicsPipelineCreateInfo& part_ci) -> VkPipeline {
+      constexpr size_t kMaxGplLibEntries = 2048;
       {
         std::lock_guard<std::mutex> lock(gpl_mutex_);
         auto it = lib_map.find(key);
         if (it != lib_map.end()) {
           return it->second;
+        }
+        if (lib_map.size() >= kMaxGplLibEntries) {
+          return VK_NULL_HANDLE;
         }
       }
       VkGraphicsPipelineLibraryCreateInfoEXT gpl_info = {};
@@ -4448,7 +4463,7 @@ bool VulkanPipelineCache::EnsurePipelineCreated(
     }
     // If we published a fast-linked GPL pipeline, schedule a low-priority
     // background LTO link pass to hot-swap an optimized handle once idle.
-    if (gpl_fast_linked && !creation_threads_.empty() &&
+    if (gpl_enable_lto_ && gpl_fast_linked && !creation_threads_.empty() &&
         !creation_threads_shutdown_.load(std::memory_order_relaxed) &&
         !creation_arguments.pipeline->second.lto_queued.exchange(
             true, std::memory_order_acq_rel)) {

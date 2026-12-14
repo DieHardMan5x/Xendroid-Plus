@@ -497,13 +497,14 @@ int XSocket::Connect(const XSOCKADDR_IN* name, int name_len) {
   if (systemlink::IsConsole(dst_ip_host)) {
     sa_in.address_port = systemlink::HostPort(dst_guest_port);
   } else if (auto offset = net::NatTraversalService::Instance().PortOffset();
-             offset != 0 && cvars::network_mode == NETWORK_MODE::XBOXLIVE) {
+             offset != 0 &&
+             XLiveAPI::GetCurrentNetworkMode() == NETWORK_MODE::XBOXLIVE) {
     sa_in.address_port =
         net::NatTraversalService::Instance().TranslateGuestPort(dst_guest_port);
   }
 
   if (type_ == X_SOCK_DGRAM && !IsRfc1918OrLoopback(dst_ip_host) &&
-      cvars::network_mode == NETWORK_MODE::XBOXLIVE) {
+      XLiveAPI::GetCurrentNetworkMode() == NETWORK_MODE::XBOXLIVE) {
     MaybeSendHolePunch(dst_ip_host, sa_in.address_port.get());
   }
 
@@ -899,7 +900,7 @@ bool XSocket::TrySendRoutedUdp(const uint8_t* buf, uint32_t buf_len,
   uint16_t dst_host_port = dst_guest_port;
   if (systemlink::IsConsole(dst_ip_host)) {
     dst_host_port = systemlink::HostPort(dst_guest_port);
-  } else if (cvars::network_mode == NETWORK_MODE::XBOXLIVE) {
+  } else if (XLiveAPI::GetCurrentNetworkMode() == NETWORK_MODE::XBOXLIVE) {
     dst_host_port = net::NatTraversalService::Instance().TranslateGuestPort(
         dst_guest_port);
   }
@@ -976,7 +977,7 @@ bool XSocket::TrySendRoutedUdp(const uint8_t* buf, uint32_t buf_len,
 
   if (type_ == X_SOCK_DGRAM && !broadcast &&
       !IsRfc1918OrLoopback(dst_ip_host) &&
-      cvars::network_mode == NETWORK_MODE::XBOXLIVE) {
+      XLiveAPI::GetCurrentNetworkMode() == NETWORK_MODE::XBOXLIVE) {
     MaybeSendHolePunch(dst_ip_host, dst_host_port);
   }
 

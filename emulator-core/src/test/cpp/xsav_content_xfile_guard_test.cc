@@ -228,6 +228,19 @@ void TestSourceContracts(const fs::path& cpp_root) {
   XSAV_GUARD_CHECK(io_cc.find("device()->") == std::string::npos);
   XSAV_GUARD_CHECK(io_cc.find("if (!root_entry)") != std::string::npos);
   XSAV_GUARD_CHECK(io_cc.find("X_STATUS_FILE_CLOSED") != std::string::npos);
+
+  // 4. Deferred overlapped requests cleared on restore + SetThumbnail null-guards.
+  const size_t deferred_clear_pos =
+      prep_body.find("deferred_overlapped_requests_.clear()");
+  XSAV_GUARD_CHECK(deferred_clear_pos != std::string::npos);
+  const std::string xam_content_cc =
+      ReadText(xenia / "kernel/xam/xam_content.cc");
+  const std::string set_thumb_body = ExtractFunctionBody(
+      xam_content_cc, "dword_result_t XamContentSetThumbnail_entry(");
+  XSAV_GUARD_CHECK(set_thumb_body.find("!content_data_ptr") !=
+                   std::string::npos);
+  XSAV_GUARD_CHECK(set_thumb_body.find("buffer_size && !buffer_ptr") !=
+                   std::string::npos);
 }
 
 }  // namespace

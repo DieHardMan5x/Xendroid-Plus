@@ -209,13 +209,13 @@ void TestSourceWiring(const std::string& cpp_root) {
   assert(xam_net.find("util::UrlCrack") != std::string::npos);
   assert(xam_net.find("util::UrlDecode") != std::string::npos);
   assert(xam_net.find("libcurl") == std::string::npos);
-  assert(xam_net.find("cvars::network_mode != NETWORK_MODE::XBOXLIVE") !=
+  assert(xam_net.find("XLiveAPI::GetCurrentNetworkMode() != NETWORK_MODE::XBOXLIVE") !=
          std::string::npos);
   const auto title_xnaddr_pos =
       xam_net.find("dword_result_t NetDll_XNetGetTitleXnAddr_entry");
   const auto title_sl_pos = xam_net.find("IsSystemLinkLanMode()", title_xnaddr_pos);
   const auto title_off_pos =
-      xam_net.find("cvars::network_mode == NETWORK_MODE::OFFLINE", title_xnaddr_pos);
+      xam_net.find("XLiveAPI::GetCurrentNetworkMode() == NETWORK_MODE::OFFLINE", title_xnaddr_pos);
   assert(title_xnaddr_pos != std::string::npos &&
          title_sl_pos != std::string::npos &&
          title_off_pos != std::string::npos && title_sl_pos < title_off_pos);

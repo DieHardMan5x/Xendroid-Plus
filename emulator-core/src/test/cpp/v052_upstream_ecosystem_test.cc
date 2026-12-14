@@ -298,6 +298,50 @@ void TestSourceContracts(const fs::path& cpp_root) {
     }
     V052_CHECK(s.find("vulkan_shared_memory_host_visible_uncached") ==
                std::string::npos);
+    // Crysis 1 & 2 CryENGINE 3 integer HDR & preserve GPU writes (#212).
+    const char* crysis_titles[] = {"0x45410968", "0x454108E3"};
+    const char* crysis_quirks[] = {
+        "accurate_resolve_number_formats",
+        "resolve_copy_dest_number_packing",
+        "texture_integer_num_format",
+        "shared_memory_preserve_gpu_writes",
+    };
+    for (const char* tid : crysis_titles) {
+      for (const char* q : crysis_quirks) {
+        const std::string expected =
+            std::string("{") + tid + ", \"" + q + "\", true,";
+        V052_CHECK(s.find(expected) != std::string::npos);
+      }
+    }
+  }
+
+  // 14. Android/Turnip GPL LTO disabled, library map capped, ZeroFG/Win-FG guards (#203, #211).
+  {
+    const std::string pcache_h =
+        ReadFile(xenia / "gpu/vulkan/vulkan_pipeline_cache.h");
+    const std::string pcache_cc =
+        ReadFile(xenia / "gpu/vulkan/vulkan_pipeline_cache.cc");
+    V052_CHECK(pcache_h.find("bool gpl_enable_lto_ = false;") !=
+               std::string::npos);
+    V052_CHECK(pcache_cc.find("gpl_enable_lto_ = false;") !=
+               std::string::npos);
+    V052_CHECK(pcache_cc.find("gpl_enable_lto_ && !creation_threads_.empty()") !=
+               std::string::npos);
+    V052_CHECK(pcache_cc.find("gpl_enable_lto_ && gpl_fast_linked") !=
+               std::string::npos);
+    V052_CHECK(pcache_cc.find("kMaxGplLibEntries = 2048") !=
+               std::string::npos);
+
+    const std::string vp_cc =
+        ReadFile(xenia / "ui/vulkan/vulkan_presenter.cc");
+    V052_CHECK(vp_cc.find("if (!zerofg_independent_presenter_)") !=
+               std::string::npos);
+    V052_CHECK(vp_cc.find("RequestZeroFGMode(0)") != std::string::npos);
+
+    const std::string fg_inc =
+        ReadFile(xenia / "ui/vulkan/vulkan_framegen.inc");
+    V052_CHECK(fg_inc.find("VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT") !=
+               std::string::npos);
   }
 
   // 13. AAudio persistent backlog drain RT-safety (azahar 18c7ff1)

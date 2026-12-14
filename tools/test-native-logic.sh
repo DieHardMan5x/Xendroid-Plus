@@ -254,6 +254,22 @@ done
     "$cpp/xenia/src/xenia/kernel/net/stun_probe.cc" \
     -o "$build/netplay_url_xlive_test"
 "$build/netplay_url_xlive_test" "$cpp"
+# v0.5.2 pre-merge: XLiveAPI async init/cancel/shutdown controller & API address normalization.
+"${cxx[@]}" "${flags[@]}" -Werror -pthread "$test/xlive_init_controller_test.cc" \
+    -o "$build/xlive_init_controller_test"
+"$build/xlive_init_controller_test"
+# v0.5.2 pre-merge: Lossless.dll PeImage::open status classification (NotInstalled vs UnreadableFile vs NotPE).
+cat > "$build/lsfg_dxbc_stub.cc" <<'EOF'
+#include "lsfg_dxbc.h"
+namespace lsfg {
+bool translateDxbc(const uint8_t*, uint32_t, std::vector<uint32_t>&) { return false; }
+}
+EOF
+"${cxx[@]}" -std=c++20 -O1 -Wall -Wextra -Werror \
+    -I "$cpp/third_party/lsfg" -I "$test/stubs" \
+    "$test/lsfg_dll_status_test.cc" "$cpp/third_party/lsfg/lsfg_dll.cpp" "$build/lsfg_dxbc_stub.cc" \
+    -o "$build/lsfg_dll_status_test"
+"$build/lsfg_dll_status_test"
 # Host threads and APC delivery (Thread::QueueUserCallback) on the fork's Android
 # path (XE_PLATFORM_xendroid), so only with the NDK; Xenia's headers need clang.
 if [[ -n "${XENDROID_NDK:-}" ]]; then

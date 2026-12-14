@@ -1597,7 +1597,7 @@ void UserTracker::RefreshTitleSummary(uint64_t xuid, uint32_t title_id) {
 
 uint32_t UserTracker::GetLogonState() const {
   const NETWORK_MODE network_state =
-      static_cast<NETWORK_MODE>(cvars::network_mode);
+      static_cast<NETWORK_MODE>(XLiveAPI::GetCurrentNetworkMode());
 
   // What status do we return if we're not connected to any network?
   // if (network_state == NETWORK_MODE::OFFLINE) {
@@ -1697,7 +1697,8 @@ void UserTracker::PeriodicMaintenance(uint64_t xuid, size_t iteration_count) {
   const auto xbox_live_api = kernel_state()->GetXboxLiveAPI();
 
   // If we are in offline mode then don't try connecting to backend.
-  if (cvars::network_mode == NETWORK_MODE::OFFLINE) {
+  const int32_t network_mode_snapshot = XLiveAPI::GetCurrentNetworkMode();
+  if (network_mode_snapshot == NETWORK_MODE::OFFLINE) {
     return;
   }
 
@@ -1712,7 +1713,7 @@ void UserTracker::PeriodicMaintenance(uint64_t xuid, size_t iteration_count) {
     if (xbox_live_api->Heartbeat()) {
       // Refresh connection.
       if (!xbox_live_api->IsConnectedToServer() && !backend_avalability_) {
-        if (xbox_live_api->SelectNetworkMode(cvars::network_mode)) {
+        if (xbox_live_api->SelectNetworkMode(XLiveAPI::GetCurrentNetworkMode())) {
           auto* drawer = kernel_state()->emulator()->imgui_drawer();
           if (LoggedInToLive()) {
             if (drawer) {
@@ -1736,7 +1737,7 @@ void UserTracker::PeriodicMaintenance(uint64_t xuid, size_t iteration_count) {
     } else {
       if (xbox_live_api->IsConnectedToServer() && backend_avalability_) {
         const NETWORK_MODE current_mode =
-            static_cast<NETWORK_MODE>(cvars::network_mode);
+            static_cast<NETWORK_MODE>(XLiveAPI::GetCurrentNetworkMode());
 
         if (xbox_live_api->SelectNetworkMode(NETWORK_MODE::LAN)) {
           auto* drawer = kernel_state()->emulator()->imgui_drawer();
