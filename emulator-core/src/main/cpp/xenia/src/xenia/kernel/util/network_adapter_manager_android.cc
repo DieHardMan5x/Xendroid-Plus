@@ -80,7 +80,7 @@ std::vector<std::string> SplitList(std::string_view text) {
 
 NetworkAdapterManager::NetworkAdapterManager() = default;
 
-void NetworkAdapterManager::DiscoverAdapters() {
+void NetworkAdapterManager::DiscoverAdaptersLocked() {
   adapters_.clear();
 
   auto add_entry = [&](const std::string& id, const std::string& name,
@@ -159,16 +159,21 @@ void NetworkAdapterManager::DiscoverAdapters() {
 }
 
 void NetworkAdapterManager::Initialize() {
-  DiscoverAdapters();
+  std::lock_guard<std::mutex> lock(adapter_mutex_);
+  InitializeLocked();
+}
+
+void NetworkAdapterManager::InitializeLocked() {
+  DiscoverAdaptersLocked();
 
   if (adapters_.empty()) {
-    ResetSelectedAdapter();
+    ResetSelectedAdapterLocked();
     XELOGI("NetworkAdapterManager: No network interfaces available.");
     return;
   }
 
-  if (SelectSavedNetworkAdapter()) {
-    XELOGI("{}", GetSelectedAdapterDescription());
+  if (SelectSavedNetworkAdapterLocked()) {
+    XELOGI("{}", GetSelectedAdapterDescriptionLocked());
     return;
   }
 
@@ -180,16 +185,17 @@ void NetworkAdapterManager::Initialize() {
       break;
     }
   }
-  SelectAdapterByIdentifier(best->identifier);
-  XELOGI("{}", GetSelectedAdapterDescription());
+  SelectAdapterByIdentifierLocked(best->identifier);
+  XELOGI("{}", GetSelectedAdapterDescriptionLocked());
 }
 
 void NetworkAdapterManager::SelectBestInterface() {
-  ResetSelectedAdapter();
-  Initialize();
+  std::lock_guard<std::mutex> lock(adapter_mutex_);
+  ResetSelectedAdapterLocked();
+  InitializeLocked();
 }
 
-bool NetworkAdapterManager::SelectAdapterByIdentifier(
+bool NetworkAdapterManager::SelectAdapterByIdentifierLocked(
     const std::string& identifier) {
   for (const auto& entry : adapters_) {
     if (entry.identifier == identifier || entry.name == identifier) {
@@ -205,32 +211,43 @@ bool NetworkAdapterManager::SelectAdapterByIdentifier(
 
 void NetworkAdapterManager::SetSelectedAdapterIdentifier(
     const std::string adapter_identifier) {
-  ResetSelectedAdapter();
+  std::lock_guard<std::mutex> lock(adapter_mutex_);
+  ResetSelectedAdapterLocked();
   if (adapters_.empty()) {
-    DiscoverAdapters();
+    DiscoverAdaptersLocked();
   }
-  SelectAdapterByIdentifier(adapter_identifier);
-  XELOGI("{}", GetSelectedAdapterDescription());
+  SelectAdapterByIdentifierLocked(adapter_identifier);
+  XELOGI("{}", GetSelectedAdapterDescriptionLocked());
 }
 
 std::string NetworkAdapterManager::GetSelectedAdapterIdentifier() const {
+  std::lock_guard<std::mutex> lock(adapter_mutex_);
   return selected_identifier_.empty() ? cvars::network_interface
                                       : selected_identifier_;
 }
 
-std::string NetworkAdapterManager::GetSelectedAdapterDescription() const {
-  return fmt::format("Network Interface: {} {} {}",
-                     GetSelectedAdapterIdentifier(),
-                     GetSelectedAdapterLocalIPString(),
+std::string NetworkAdapterManager::GetSelectedAdapterDescriptionLocked() const {
+  const std::string& identifier =
+      selected_identifier_.empty() ? cvars::network_interface
+                                   : selected_identifier_;
+  return fmt::format("Network Interface: {} {} {}", identifier,
+                     ip_to_string(local_ip_),
                      is_WAN_routing_ ? "(WAN Routing)" : "(Non-WAN Routing)");
 }
 
+std::string NetworkAdapterManager::GetSelectedAdapterDescription() const {
+  std::lock_guard<std::mutex> lock(adapter_mutex_);
+  return GetSelectedAdapterDescriptionLocked();
+}
+
 std::string NetworkAdapterManager::GetSelectedAdapterLocalIPString() const {
+  std::lock_guard<std::mutex> lock(adapter_mutex_);
   return ip_to_string(local_ip_);
 }
 
 std::unordered_map<std::string, std::string>
 NetworkAdapterManager::GetAdaptersIdentifiers() const {
+  std::lock_guard<std::mutex> lock(adapter_mutex_);
   std::unordered_map<std::string, std::string> result;
   for (const auto& entry : adapters_) {
     result[entry.identifier] = entry.name;
@@ -239,14 +256,30 @@ NetworkAdapterManager::GetAdaptersIdentifiers() const {
 }
 
 bool NetworkAdapterManager::IsInterfaceSelected() const {
+  std::lock_guard<std::mutex> lock(adapter_mutex_);
   return local_ip_.sin_addr.s_addr != 0;
 }
 
-void NetworkAdapterManager::ResetSelectedAdapter() {
+sockaddr_in NetworkAdapterManager::GetSelectedAdapterLocalIP() const {
+  std::lock_guard<std::mutex> lock(adapter_mutex_);
+  return local_ip_;
+}
+
+bool NetworkAdapterManager::IsSelectedAdapterWANRouting() const {
+  std::lock_guard<std::mutex> lock(adapter_mutex_);
+  return is_WAN_routing_;
+}
+
+void NetworkAdapterManager::ResetSelectedAdapterLocked() {
   local_ip_ = {};
   is_WAN_routing_ = false;
   selected_identifier_.clear();
   OVERRIDE_string(network_interface, "");
+}
+
+void NetworkAdapterManager::ResetSelectedAdapter() {
+  std::lock_guard<std::mutex> lock(adapter_mutex_);
+  ResetSelectedAdapterLocked();
 }
 
 bool NetworkAdapterManager::IsInterfaceWANRouting(
@@ -255,11 +288,16 @@ bool NetworkAdapterManager::IsInterfaceWANRouting(
   return host_ip != 0 && (host_ip >> 24) != 127;
 }
 
-bool NetworkAdapterManager::SelectSavedNetworkAdapter() {
+bool NetworkAdapterManager::SelectSavedNetworkAdapterLocked() {
   if (cvars::network_interface.empty()) {
     return false;
   }
-  return SelectAdapterByIdentifier(cvars::network_interface);
+  return SelectAdapterByIdentifierLocked(cvars::network_interface);
+}
+
+bool NetworkAdapterManager::SelectSavedNetworkAdapter() {
+  std::lock_guard<std::mutex> lock(adapter_mutex_);
+  return SelectSavedNetworkAdapterLocked();
 }
 
 }  // namespace kernel

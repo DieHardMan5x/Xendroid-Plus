@@ -528,4 +528,20 @@ if (Test-Path $XliveInitSrc) {
   $Passed++
 }
 
+# v0.5.4: NetworkAdapterManager Android adapter discovery & lock-protected getters race test.
+$NetAdapterSrc = Join-Path $TestDir "network_adapter_manager_test.cc"
+if (Test-Path $NetAdapterSrc) {
+  $NetAdapterExe = Join-Path $BuildDir "network_adapter_manager_test.exe"
+  $NetAdapterStubs = Join-Path $TestDir "stubs_net_adapter"
+  $FmtInc = Join-Path $Xenia "third_party\fmt\include"
+  & $Compiler "-I" $NetAdapterStubs @CommonFlags "-I" $FmtInc "-DFMT_HEADER_ONLY" "-Werror" "-pthread" `
+    $NetAdapterSrc `
+    (Join-Path $XeniaSrc "xenia\kernel\util\network_adapter_manager_android.cc") `
+    "-lws2_32" -o $NetAdapterExe
+  if ($LASTEXITCODE -ne 0) { throw "Compile failed for network_adapter_manager_test" }
+  & $NetAdapterExe
+  if ($LASTEXITCODE -ne 0) { throw "Test failed: network_adapter_manager_test" }
+  $Passed++
+}
+
 Write-Output "test-native-logic.ps1: PASS ($Passed suite(s) passed on Windows host via $Compiler)"
