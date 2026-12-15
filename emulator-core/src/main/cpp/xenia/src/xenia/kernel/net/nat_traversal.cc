@@ -403,6 +403,10 @@ std::string NatTraversalService::GetStatusJson() const {
   return ss.str();
 }
 
+void NatTraversalService::PrepareForLaunch() {
+  shutting_down_.store(false);
+}
+
 void NatTraversalService::Shutdown() {
   shutting_down_.store(true);
   {

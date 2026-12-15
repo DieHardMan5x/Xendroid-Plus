@@ -37,6 +37,17 @@
 namespace xe {
 namespace kernel {
 
+// Host-width sentinel for an unopened/invalid native socket handle.
+// X_INVALID_SOCKET in xbox.h is 32-bit ((uint32_t)~0 == 0xFFFFFFFF) for the
+// Xbox 360 guest; POSIX int(-1) sign-extends to uint64_t(-1) and Win64
+// INVALID_SOCKET is ~0ULL, so host handles must never be compared against
+// X_INVALID_SOCKET.
+inline constexpr uint64_t kInvalidNativeSocket = static_cast<uint64_t>(-1);
+
+inline constexpr bool IsValidNativeSocket(uint64_t handle) {
+  return handle != kInvalidNativeSocket;
+}
+
 // A buffer of an overlapped send or receive, already translated to host
 // memory.
 struct HostBuffer {

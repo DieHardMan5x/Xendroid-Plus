@@ -265,6 +265,14 @@ done
     "$cpp/xenia/src/xenia/kernel/util/network_adapter_manager_android.cc" \
     -o "$build/network_adapter_manager_test"
 "$build/network_adapter_manager_test"
+# v0.5.5: HostTransport 64-bit native socket sentinel & non-blocking Accept EAGAIN behavior test.
+"${cxx[@]}" -I "$test/stubs_host_transport" "${flags[@]}" \
+    -Wno-sign-compare -Wno-unused-function -Werror -pthread \
+    "$test/host_transport_accept_test.cc" \
+    "$cpp/xenia/src/xenia/kernel/host_transport.cc" \
+    "$cpp/xenia/src/xenia/kernel/host_transport_posix.cc" \
+    -o "$build/host_transport_accept_test"
+"$build/host_transport_accept_test" "$cpp"
 # v0.5.2 pre-merge: Lossless.dll PeImage::open status classification (NotInstalled vs UnreadableFile vs NotPE).
 cat > "$build/lsfg_dxbc_stub.cc" <<'EOF'
 #include "lsfg_dxbc.h"

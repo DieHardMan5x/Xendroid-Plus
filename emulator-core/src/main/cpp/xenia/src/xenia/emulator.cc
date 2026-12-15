@@ -479,6 +479,8 @@ X_STATUS Emulator::Setup(
     input_driver_factory_ = input_driver_factory;
   }
 
+  kernel::net::NatTraversalService::Instance().PrepareForLaunch();
+
   // Initialize clock.
   // 360 uses a 50MHz clock.
   Clock::set_guest_tick_frequency(50000000);
@@ -3356,6 +3358,21 @@ void Emulator::MountStandardDrives(uint32_t cache_title_id) {
         fs->RegisterSymbolicLink("DEVKIT:", "\\DEVKIT");
         fs->RegisterSymbolicLink("e:", "\\DEVKIT");
       }
+    }
+  }
+
+  if (!fs->ResolvePath("\\XSTORAGE")) {
+    const auto xstorage_root = storage_root_ / "xstorage";
+    std::error_code xstorage_ec;
+    std::filesystem::create_directories(xstorage_root, xstorage_ec);
+    auto xstorage_device = std::make_unique<xe::vfs::HostPathDevice>(
+        "\\XSTORAGE", xstorage_root, false);
+    if (!xstorage_device->Initialize()) {
+      XELOGW("Unable to scan XSTORAGE path: {}", xstorage_root.string());
+    } else if (!fs->RegisterDevice(std::move(xstorage_device))) {
+      XELOGW("Unable to register XSTORAGE device");
+    } else {
+      fs->RegisterSymbolicLink("XSTORAGE:", "\\XSTORAGE\\");
     }
   }
 }

@@ -192,7 +192,7 @@ class XSocket : public XObject {
 
   SocketTransport* transport() const { return transport_.get(); }
   uint64_t native_handle() const {
-    return transport_ ? transport_->native_handle() : X_INVALID_SOCKET;
+    return transport_ ? transport_->native_handle() : kInvalidNativeSocket;
   }
   uint16_t bound_port() const { return bound_port_; }
   uint16_t host_bound_port() const {
