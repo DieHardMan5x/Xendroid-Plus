@@ -18,6 +18,7 @@
 #include "xenia/kernel/util/shim_utils.h"
 #include "xenia/kernel/xam/user_profile.h"
 #include "xenia/kernel/xam/user_settings.h"
+#include "xenia/kernel/xam/user_signin_util.h"
 #include "xenia/kernel/xam/xam_private.h"
 #include "xenia/kernel/xboxkrnl/xboxkrnl_modules.h"
 #include "xenia/kernel/xenumerator.h"
@@ -60,20 +61,10 @@ X_HRESULT_result_t XamUserGetXUID_entry(dword_t user_index, dword_t type_mask,
   const auto& user_profile =
       kernel_state()->xam_state()->GetUserProfile(user_index);
 
-  uint32_t result = X_E_NO_SUCH_USER;
   uint64_t xuid = 0;
-
-  if ((type_mask & X_USER_XUID_ONLINE)) {
-    xuid = user_profile->GetLogonXUID();
-    result = X_E_SUCCESS;
-  } else if ((type_mask & X_USER_XUID_OFFLINE)) {
-    xuid = user_profile->xuid();
-    result = X_E_SUCCESS;
-  }
-
-  if (type_mask == X_USER_XUID_GUEST) {
-    result = X_E_NO_SUCH_USER;
-  }
+  const X_HRESULT result = ResolveGetXuidResult(
+      user_profile->xuid(), user_profile->GetLogonXUID(),
+      user_profile->IsSignedInToLive(), type_mask, &xuid);
 
   *xuid_ptr = xuid;
   return result;
@@ -131,6 +122,7 @@ X_HRESULT_result_t XamUserGetSigninInfo_entry(
   }
 
   info_ptr.Zero();
+  info_ptr->sponsor_user_index = XUserIndexNone;
 
   if (user_index >= XUserMaxUserCount) {
     return X_E_INVALIDARG;

@@ -47,6 +47,7 @@ class HttpClient {
   static HttpResponse Delete(const std::string& url);
   static bool Heartbeat(const std::string& url);
   static void CancelAll();
+  static void Shutdown();
   static std::vector<HttpResponse> GetMulti(
       const std::vector<std::string>& urls,
       uint32_t per_request_timeout_sec = 0);

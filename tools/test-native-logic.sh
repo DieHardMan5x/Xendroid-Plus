@@ -273,6 +273,18 @@ done
     "$cpp/xenia/src/xenia/kernel/host_transport_posix.cc" \
     -o "$build/host_transport_accept_test"
 "$build/host_transport_accept_test" "$cpp"
+# v0.5.6: Persistent POSIX worker pool for JNI calls originating on guest fibers.
+"${cxx[@]}" "${flags[@]}" -Werror -pthread "$test/jni_worker_pool_test.cc" \
+    -o "$build/jni_worker_pool_test"
+"$build/jni_worker_pool_test"
+# v0.5.6: XamLoaderLaunchTitle target resolution (XLAUNCH_KEYWORD_DEFAULT_APP "" vs DASH).
+"${cxx[@]}" "${flags[@]}" -Werror "$test/xam_loader_util_test.cc" \
+    -o "$build/xam_loader_util_test"
+"$build/xam_loader_util_test"
+# v0.5.6: XStorage backend compatibility filtering (RDR TU0 vs 2014 TMS archive).
+"${cxx[@]}" "${flags[@]}" -Werror "$test/xstorage_compat_test.cc" \
+    -o "$build/xstorage_compat_test"
+"$build/xstorage_compat_test"
 # v0.5.2 pre-merge: Lossless.dll PeImage::open status classification (NotInstalled vs UnreadableFile vs NotPE).
 cat > "$build/lsfg_dxbc_stub.cc" <<'EOF'
 #include "lsfg_dxbc.h"

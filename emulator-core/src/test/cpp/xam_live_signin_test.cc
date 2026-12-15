@@ -187,6 +187,81 @@ int main() {
   expect(unique_xuids.size() == 4,
          "profiles sharing mac[2..5] or zero low bits derive distinct online XUIDs");
 
+  // 5. Startup kXNotifyLive notification helper (Halo: Reach / Live titles).
+  {
+    const auto offline_disabled =
+        ResolveLiveStartupNotifications(false, kNetworkModeXboxLive);
+    expect(offline_disabled.connection_status == 0x001510F1u &&
+               offline_disabled.link_state == 0u,
+           "network_enabled=false emits disconnected + link down");
+
+    const auto offline_mode =
+        ResolveLiveStartupNotifications(true, kNetworkModeOffline);
+    expect(offline_mode.connection_status == 0x001510F1u &&
+               offline_mode.link_state == 0u,
+           "Offline mode emits disconnected + link down");
+
+    const auto lan_mode = ResolveLiveStartupNotifications(true, kNetworkModeLan);
+    expect(lan_mode.connection_status == 0x001510F1u &&
+               lan_mode.link_state == 1u,
+           "LAN mode emits disconnected + link up");
+
+    const auto live_mode =
+        ResolveLiveStartupNotifications(true, kNetworkModeXboxLive);
+    expect(live_mode.connection_status == 0x001510F0u &&
+               live_mode.link_state == 1u,
+           "Xbox Live mode emits connection established + link up");
+
+    const auto invalid_mode = ResolveLiveStartupNotifications(true, 99);
+    expect(invalid_mode.connection_status == 0x001510F1u &&
+               invalid_mode.link_state == 0u,
+           "Out-of-range network_mode falls back to disconnected + link down");
+  }
+
+  // 6. XamUserGetXUID resolution (#236 Halo 3 regression guard).
+  {
+    uint64_t out_xuid = 0xDEADBEEFULL;
+    expect(ResolveGetXuidResult(kOfflineXuid, derived_online, false,
+                                X_USER_XUID_ONLINE, &out_xuid) ==
+                   X_E_NO_SUCH_USER &&
+               out_xuid == 0,
+           "offline user querying X_USER_XUID_ONLINE gets X_E_NO_SUCH_USER and 0");
+
+    expect(ResolveGetXuidResult(kOfflineXuid, derived_online, false,
+                                X_USER_XUID_ONLINE | X_USER_XUID_OFFLINE,
+                                &out_xuid) == X_E_SUCCESS &&
+               out_xuid == kOfflineXuid,
+           "offline user querying ONLINE|OFFLINE gets offline XUID");
+
+    expect(ResolveGetXuidResult(kOfflineXuid, derived_online, true,
+                                X_USER_XUID_ONLINE | X_USER_XUID_OFFLINE,
+                                &out_xuid) == X_E_SUCCESS &&
+               out_xuid == derived_online,
+           "Live user querying ONLINE|OFFLINE prefers online XUID");
+
+    expect(ResolveGetXuidResult(kOfflineXuid, derived_online, true,
+                                X_USER_XUID_OFFLINE, &out_xuid) == X_E_SUCCESS &&
+               out_xuid == kOfflineXuid,
+           "Live user querying X_USER_XUID_OFFLINE gets offline XUID");
+
+    out_xuid = 0x1234ULL;
+    expect(ResolveGetXuidResult(kOfflineXuid, derived_online, true,
+                                X_USER_XUID_GUEST, &out_xuid) ==
+                   X_E_NO_SUCH_USER &&
+               out_xuid == 0,
+           "X_USER_XUID_GUEST returns X_E_NO_SUCH_USER and zeroes out_xuid");
+
+    expect(ResolveGetXuidResult(kOfflineXuid, derived_online, true,
+                                X_USER_XUID_ONLINE, nullptr) == X_E_SUCCESS,
+           "ResolveGetXuidResult handles null out_xuid cleanly on success (Live)");
+    expect(ResolveGetXuidResult(kOfflineXuid, derived_online, false,
+                                X_USER_XUID_OFFLINE, nullptr) == X_E_SUCCESS,
+           "ResolveGetXuidResult handles null out_xuid cleanly on success (offline)");
+    expect(ResolveGetXuidResult(kOfflineXuid, derived_online, false,
+                                X_USER_XUID_ONLINE, nullptr) == X_E_NO_SUCH_USER,
+           "ResolveGetXuidResult handles null out_xuid cleanly on X_E_NO_SUCH_USER");
+  }
+
   if (failures == 0) {
     std::printf("xam_live_signin_test: ok\n");
   }

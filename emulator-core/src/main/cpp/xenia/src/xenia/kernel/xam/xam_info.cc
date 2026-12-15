@@ -7,6 +7,8 @@
  ******************************************************************************
  */
 
+#include <filesystem>
+#include <system_error>
 #include <thread>
 
 #include "xenia/base/clock.h"
@@ -22,6 +24,7 @@
 #include "xenia/kernel/util/shim_utils.h"
 #include "xenia/kernel/xam/xam.h"
 #include "xenia/kernel/xam/xam_live_hive.h"
+#include "xenia/kernel/xam/xam_loader_util.h"
 #include "xenia/kernel/xam/xam_module.h"
 #include "xenia/kernel/xam/xam_private.h"
 #include "xenia/kernel/xboxkrnl/xboxkrnl_error.h"
@@ -500,42 +503,55 @@ dword_result_t XamLoaderGetLaunchData_entry(lpvoid_t buffer_ptr,
 }
 DECLARE_XAM_EXPORT1(XamLoaderGetLaunchData, kNone, kSketchy);
 
-void XamLoaderLaunchTitle_entry(lpstring_t raw_name_ptr, dword_t flags) {
+void XamLoaderLaunchTitle_entry(lpstring_t raw_name_ptr, dword_t flags,
+                                const ppc_context_t& ctx) {
   // Unowned, this frame never unwinds.
   auto* xam = kernel_state()->GetKernelModule<XamModule>("xam.xex").get();
 
   auto& loader_data = xam->loader_data();
   loader_data.launch_flags = flags;
 
-  // A null or empty path means exit to dashboard.
-  const std::string path = raw_name_ptr ? raw_name_ptr.value() : std::string();
-  if (!path.empty()) {
-    loader_data.launch_data_present = true;
+  // In the Xbox 360 XDK:
+  // - nullptr / small-integer sentinels (< 0x10000) == XLAUNCH_KEYWORD_DASH
+  //   -> exit to dashboard.
+  // - Non-null empty string "" == XLAUNCH_KEYWORD_DEFAULT_APP -> relaunch the
+  //   current title's default executable (used e.g. by Red Dead Redemption).
+  const uint32_t raw_name_addr = raw_name_ptr.guest_address();
+  const std::string raw_name =
+      (raw_name_ptr && raw_name_addr >= 0x10000u) ? raw_name_ptr.value()
+                                                  : std::string();
+  const std::string last_launch_utf8 =
+      xe::path_to_utf8(kernel_state()->emulator()->last_launch_path());
+  const std::string& base_host =
+      !loader_data.host_path.empty() ? loader_data.host_path : last_launch_utf8;
+  bool has_default_xex_sibling = false;
+  if (raw_name_addr >= 0x10000u && raw_name.empty() &&
+      IsXexExtension(base_host)) {
+    std::error_code ec;
+    has_default_xex_sibling = std::filesystem::exists(
+        xe::to_path(base_host).parent_path() / "default.xex", ec);
+  }
 
-    std::filesystem::path host_path = loader_data.host_path;
-    std::string launch_path = xe::path_to_utf8(path);
+  const auto resolved = ResolveLaunchTitleTarget(
+      raw_name_addr, raw_name, loader_data.host_path, last_launch_utf8,
+      has_default_xex_sibling);
 
-    XELOGI("XamLoaderLaunchTitle: original host_path={}, launch_path={}",
-           loader_data.host_path, launch_path);
+  const uint32_t caller_lr = ctx.value() ? static_cast<uint32_t>(ctx->lr) : 0u;
+  const uint32_t caller_sp =
+      ctx.value() ? static_cast<uint32_t>(ctx->r[1]) : 0u;
+  XELOGI(
+      "XamLoaderLaunchTitle: raw_name_addr={:08X}, raw_name='{}', flags={:08X}, "
+      "lr={:08X}, sp={:08X}, launch_data_size={}, resolved_host='{}', "
+      "resolved_module='{}'",
+      raw_name_addr, raw_name, flags.value(), caller_lr, caller_sp,
+      loader_data.launch_data.size(), resolved.host_path,
+      resolved.launch_module);
 
-    // Remove common guest path prefixes (case-insensitive since Xbox
-    // paths are case-insensitive, games may pass e.g. "GAME:\")
-    auto remove_prefix = [&launch_path](std::string_view prefix) {
-      if (xe::utf8::starts_with_case(launch_path, prefix)) {
-        launch_path = launch_path.substr(prefix.length());
-      }
-    };
-    remove_prefix("game:\\");
-    remove_prefix("d:\\");
+  if (resolved.action != LaunchTitleAction::kExitToDashboard) {
+    loader_data.launch_data_present = !loader_data.launch_data.empty();
 
-    if (host_path.extension() == ".xex") {
-      host_path.remove_filename();
-      host_path = host_path / launch_path;
-      launch_path = "";
-    }
-
-    XELOGI("XamLoaderLaunchTitle: normalized host_path={}, launch_path={}",
-           xe::path_to_utf8(host_path), launch_path);
+    std::filesystem::path host_path = xe::to_path(resolved.host_path);
+    std::string launch_path = resolved.launch_module;
 
     // Handle title launch in-process via full Shutdown/Setup cycle. Disabled
     // on macOS — pthread_cancel there doesn't run C++ destructors, so
@@ -621,7 +637,10 @@ void XamLoaderLaunchTitle_entry(lpstring_t raw_name_ptr, dword_t flags) {
     kernel_state()->TerminateTitle();  // Does not return.
   }
 
-  XELOGI("XamLoaderLaunchTitle: game requested exit to dashboard");
+  XELOGI(
+      "XamLoaderLaunchTitle: game requested exit to dashboard "
+      "(raw_name_addr={:08X}, flags={:08X})",
+      raw_name_addr, flags.value());
   kernel_state()->ExitToDashboard();
 }
 DECLARE_XAM_EXPORT1(XamLoaderLaunchTitle, kNone, kSketchy);

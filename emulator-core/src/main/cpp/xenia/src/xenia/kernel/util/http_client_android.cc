@@ -15,6 +15,7 @@
 
 #include "xenia/base/logging.h"
 #include "xenia/base/string.h"
+#include "xenia/kernel/util/jni_worker_pool.h"
 
 #if defined(__ANDROID__)
 extern JavaVM* g_jvm;
@@ -94,6 +95,79 @@ struct BridgeJniCache {
 BridgeJniCache& GetBridgeCache() {
   static BridgeJniCache cache;
   return cache;
+}
+
+std::atomic<util::NativeWorkerPool*> g_http_pool{nullptr};
+std::atomic<util::NativeWorkerPool*> g_cancel_pool{nullptr};
+std::mutex g_pool_init_mutex;
+bool g_shutdown_started = false;
+
+bool ClearException(JNIEnv* env);
+bool EnsureBridgeInit(JNIEnv* env);
+
+void AttachWorkerThread(const char* thread_name) {
+  if (!g_jvm) {
+    return;
+  }
+  JNIEnv* env = nullptr;
+  if (g_jvm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) ==
+      JNI_EDETACHED) {
+    JavaVMAttachArgs args{JNI_VERSION_1_6, thread_name, nullptr};
+    g_jvm->AttachCurrentThread(&env, &args);
+  }
+}
+
+void DetachWorkerThread() {
+  if (!g_jvm) {
+    return;
+  }
+  JNIEnv* env = nullptr;
+  if (g_jvm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) == JNI_OK) {
+    g_jvm->DetachCurrentThread();
+  }
+}
+
+util::NativeWorkerPool* GetOrCreatePool(
+    std::atomic<util::NativeWorkerPool*>& slot, size_t thread_count,
+    const char* thread_name) {
+  std::lock_guard<std::mutex> lock(g_pool_init_mutex);
+  if (g_shutdown_started) {
+    return nullptr;
+  }
+  if (auto* existing = slot.load(std::memory_order_relaxed)) {
+    return existing;
+  }
+  auto* created = new util::NativeWorkerPool(
+      thread_count, [thread_name]() { AttachWorkerThread(thread_name); },
+      []() { DetachWorkerThread(); });
+  slot.store(created, std::memory_order_release);
+  return created;
+}
+
+template <typename Fn, typename FallbackFn>
+auto RunOnHttpPool(Fn&& fn, FallbackFn&& fallback) {
+  auto* pool = GetOrCreatePool(g_http_pool, 4, "XeniaHttpWorker");
+  if (!pool) {
+    return fallback();
+  }
+  return pool->RunOrFallback(
+      [fn = std::forward<Fn>(fn), fallback]() mutable {
+        ScopedJniEnv jni;
+        if (!jni || !EnsureBridgeInit(jni.get())) {
+          return fallback();
+        }
+        JNIEnv* env = jni.get();
+        const bool pushed = (env->PushLocalFrame(32) == JNI_OK);
+        if (!pushed) {
+          ClearException(env);
+        }
+        auto result = fn(env);
+        if (pushed) {
+          env->PopLocalFrame(nullptr);
+        }
+        return result;
+      },
+      fallback);
 }
 
 bool ClearException(JNIEnv* env) {
@@ -260,246 +334,303 @@ void HttpClient::InitJni(JNIEnv* env) {
 }
 
 HttpResponse HttpClient::Get(const std::string& url, uint32_t timeout_sec) {
-  HttpResponse res;
-  ScopedJniEnv jni;
-  if (!jni || !EnsureBridgeInit(jni.get())) {
+  auto unavailable = []() {
+    HttpResponse res;
     res.error = "JNI environment unavailable";
     return res;
-  }
-  JNIEnv* env = jni.get();
-  auto& cache = GetBridgeCache();
+  };
+  return RunOnHttpPool(
+      [&url, timeout_sec](JNIEnv* env) {
+        HttpResponse res;
+        auto& cache = GetBridgeCache();
 
-  jstring jurl = StdStringToJString(env, url);
-  if (!jurl) {
-    ClearException(env);
-    res.error = "Failed to allocate URL string";
-    return res;
-  }
+        jstring jurl = StdStringToJString(env, url);
+        if (!jurl) {
+          ClearException(env);
+          res.error = "Failed to allocate URL string";
+          return res;
+        }
 
-  jobject jresp = env->CallStaticObjectMethod(
-      cache.bridge_cls, cache.mid_get, jurl, static_cast<jint>(timeout_sec));
-  env->DeleteLocalRef(jurl);
-  if (ClearException(env)) {
-    if (jresp) env->DeleteLocalRef(jresp);
-    res.error = "Java exception in XLiveHttpBridge.get";
-    return res;
-  }
+        jobject jresp = env->CallStaticObjectMethod(
+            cache.bridge_cls, cache.mid_get, jurl,
+            static_cast<jint>(timeout_sec));
+        env->DeleteLocalRef(jurl);
+        if (ClearException(env)) {
+          if (jresp) env->DeleteLocalRef(jresp);
+          res.error = "Java exception in XLiveHttpBridge.get";
+          return res;
+        }
 
-  res = ParseJavaHttpResponse(env, jresp);
-  if (jresp) {
-    env->DeleteLocalRef(jresp);
-  }
-  return res;
+        res = ParseJavaHttpResponse(env, jresp);
+        if (jresp) {
+          env->DeleteLocalRef(jresp);
+        }
+        return res;
+      },
+      unavailable);
 }
 
 HttpResponse HttpClient::PostJson(const std::string& url,
                                   const std::string& json_body) {
-  HttpResponse res;
-  ScopedJniEnv jni;
-  if (!jni || !EnsureBridgeInit(jni.get())) {
+  auto unavailable = []() {
+    HttpResponse res;
     res.error = "JNI environment unavailable";
     return res;
-  }
-  JNIEnv* env = jni.get();
-  auto& cache = GetBridgeCache();
+  };
+  return RunOnHttpPool(
+      [&url, &json_body](JNIEnv* env) {
+        HttpResponse res;
+        auto& cache = GetBridgeCache();
 
-  jstring jurl = StdStringToJString(env, url);
-  jstring jbody = StdStringToJString(env, json_body);
-  if (!jurl || !jbody) {
-    if (jurl) env->DeleteLocalRef(jurl);
-    if (jbody) env->DeleteLocalRef(jbody);
-    ClearException(env);
-    res.error = "Failed to allocate JNI strings";
-    return res;
-  }
+        jstring jurl = StdStringToJString(env, url);
+        jstring jbody = StdStringToJString(env, json_body);
+        if (!jurl || !jbody) {
+          if (jurl) env->DeleteLocalRef(jurl);
+          if (jbody) env->DeleteLocalRef(jbody);
+          ClearException(env);
+          res.error = "Failed to allocate JNI strings";
+          return res;
+        }
 
-  jobject jresp = env->CallStaticObjectMethod(cache.bridge_cls,
-                                              cache.mid_post_json, jurl, jbody);
-  env->DeleteLocalRef(jurl);
-  env->DeleteLocalRef(jbody);
-  if (ClearException(env)) {
-    if (jresp) env->DeleteLocalRef(jresp);
-    res.error = "Java exception in XLiveHttpBridge.postJson";
-    return res;
-  }
+        jobject jresp = env->CallStaticObjectMethod(
+            cache.bridge_cls, cache.mid_post_json, jurl, jbody);
+        env->DeleteLocalRef(jurl);
+        env->DeleteLocalRef(jbody);
+        if (ClearException(env)) {
+          if (jresp) env->DeleteLocalRef(jresp);
+          res.error = "Java exception in XLiveHttpBridge.postJson";
+          return res;
+        }
 
-  res = ParseJavaHttpResponse(env, jresp);
-  if (jresp) {
-    env->DeleteLocalRef(jresp);
-  }
-  return res;
+        res = ParseJavaHttpResponse(env, jresp);
+        if (jresp) {
+          env->DeleteLocalRef(jresp);
+        }
+        return res;
+      },
+      unavailable);
 }
 
 HttpResponse HttpClient::PostBinary(const std::string& url, const uint8_t* data,
                                     size_t size) {
-  HttpResponse res;
-  ScopedJniEnv jni;
-  if (!jni || !EnsureBridgeInit(jni.get())) {
+  auto unavailable = []() {
+    HttpResponse res;
     res.error = "JNI environment unavailable";
     return res;
-  }
-  JNIEnv* env = jni.get();
-  auto& cache = GetBridgeCache();
+  };
+  return RunOnHttpPool(
+      [&url, data, size](JNIEnv* env) {
+        HttpResponse res;
+        auto& cache = GetBridgeCache();
 
-  jstring jurl = StdStringToJString(env, url);
-  jbyteArray jdata = env->NewByteArray(static_cast<jsize>(size));
-  if (!jurl || !jdata) {
-    if (jurl) env->DeleteLocalRef(jurl);
-    if (jdata) env->DeleteLocalRef(jdata);
-    ClearException(env);
-    res.error = "Failed to allocate JNI binary buffer";
-    return res;
-  }
-  if (size > 0 && data) {
-    env->SetByteArrayRegion(jdata, 0, static_cast<jsize>(size),
-                            reinterpret_cast<const jbyte*>(data));
-  }
+        jstring jurl = StdStringToJString(env, url);
+        jbyteArray jdata = env->NewByteArray(static_cast<jsize>(size));
+        if (!jurl || !jdata) {
+          if (jurl) env->DeleteLocalRef(jurl);
+          if (jdata) env->DeleteLocalRef(jdata);
+          ClearException(env);
+          res.error = "Failed to allocate JNI binary buffer";
+          return res;
+        }
+        if (size > 0 && data) {
+          env->SetByteArrayRegion(jdata, 0, static_cast<jsize>(size),
+                                  reinterpret_cast<const jbyte*>(data));
+        }
 
-  jobject jresp = env->CallStaticObjectMethod(
-      cache.bridge_cls, cache.mid_post_binary, jurl, jdata);
-  env->DeleteLocalRef(jurl);
-  env->DeleteLocalRef(jdata);
-  if (ClearException(env)) {
-    if (jresp) env->DeleteLocalRef(jresp);
-    res.error = "Java exception in XLiveHttpBridge.postBinary";
-    return res;
-  }
+        jobject jresp = env->CallStaticObjectMethod(
+            cache.bridge_cls, cache.mid_post_binary, jurl, jdata);
+        env->DeleteLocalRef(jurl);
+        env->DeleteLocalRef(jdata);
+        if (ClearException(env)) {
+          if (jresp) env->DeleteLocalRef(jresp);
+          res.error = "Java exception in XLiveHttpBridge.postBinary";
+          return res;
+        }
 
-  res = ParseJavaHttpResponse(env, jresp);
-  if (jresp) {
-    env->DeleteLocalRef(jresp);
-  }
-  return res;
+        res = ParseJavaHttpResponse(env, jresp);
+        if (jresp) {
+          env->DeleteLocalRef(jresp);
+        }
+        return res;
+      },
+      unavailable);
 }
 
 HttpResponse HttpClient::Delete(const std::string& url) {
-  HttpResponse res;
-  ScopedJniEnv jni;
-  if (!jni || !EnsureBridgeInit(jni.get())) {
+  auto unavailable = []() {
+    HttpResponse res;
     res.error = "JNI environment unavailable";
     return res;
-  }
-  JNIEnv* env = jni.get();
-  auto& cache = GetBridgeCache();
+  };
+  return RunOnHttpPool(
+      [&url](JNIEnv* env) {
+        HttpResponse res;
+        auto& cache = GetBridgeCache();
 
-  jstring jurl = StdStringToJString(env, url);
-  if (!jurl) {
-    ClearException(env);
-    res.error = "Failed to allocate URL string";
-    return res;
-  }
+        jstring jurl = StdStringToJString(env, url);
+        if (!jurl) {
+          ClearException(env);
+          res.error = "Failed to allocate URL string";
+          return res;
+        }
 
-  jobject jresp =
-      env->CallStaticObjectMethod(cache.bridge_cls, cache.mid_delete, jurl);
-  env->DeleteLocalRef(jurl);
-  if (ClearException(env)) {
-    if (jresp) env->DeleteLocalRef(jresp);
-    res.error = "Java exception in XLiveHttpBridge.delete";
-    return res;
-  }
+        jobject jresp = env->CallStaticObjectMethod(cache.bridge_cls,
+                                                    cache.mid_delete, jurl);
+        env->DeleteLocalRef(jurl);
+        if (ClearException(env)) {
+          if (jresp) env->DeleteLocalRef(jresp);
+          res.error = "Java exception in XLiveHttpBridge.delete";
+          return res;
+        }
 
-  res = ParseJavaHttpResponse(env, jresp);
-  if (jresp) {
-    env->DeleteLocalRef(jresp);
-  }
-  return res;
+        res = ParseJavaHttpResponse(env, jresp);
+        if (jresp) {
+          env->DeleteLocalRef(jresp);
+        }
+        return res;
+      },
+      unavailable);
 }
 
 bool HttpClient::Heartbeat(const std::string& url) {
-  ScopedJniEnv jni;
-  if (!jni || !EnsureBridgeInit(jni.get())) {
-    return false;
-  }
-  JNIEnv* env = jni.get();
-  auto& cache = GetBridgeCache();
+  return RunOnHttpPool(
+      [&url](JNIEnv* env) {
+        auto& cache = GetBridgeCache();
 
-  jstring jurl = StdStringToJString(env, url);
-  if (!jurl) {
-    ClearException(env);
-    return false;
-  }
+        jstring jurl = StdStringToJString(env, url);
+        if (!jurl) {
+          ClearException(env);
+          return false;
+        }
 
-  jboolean ok =
-      env->CallStaticBooleanMethod(cache.bridge_cls, cache.mid_heartbeat, jurl);
-  env->DeleteLocalRef(jurl);
-  if (ClearException(env)) {
-    return false;
-  }
-  return ok == JNI_TRUE;
+        jboolean ok = env->CallStaticBooleanMethod(cache.bridge_cls,
+                                                   cache.mid_heartbeat, jurl);
+        env->DeleteLocalRef(jurl);
+        if (ClearException(env)) {
+          return false;
+        }
+        return ok == JNI_TRUE;
+      },
+      []() { return false; });
 }
 
 std::vector<HttpResponse> HttpClient::GetMulti(
     const std::vector<std::string>& urls, uint32_t per_request_timeout_sec) {
-  std::vector<HttpResponse> out(urls.size());
   if (urls.empty()) {
-    return out;
+    return {};
   }
-  ScopedJniEnv jni;
-  if (!jni || !EnsureBridgeInit(jni.get())) {
+  auto unavailable = [&urls]() {
+    std::vector<HttpResponse> out(urls.size());
     for (auto& r : out) {
       r.error = "JNI environment unavailable";
     }
     return out;
-  }
-  JNIEnv* env = jni.get();
-  auto& cache = GetBridgeCache();
+  };
+  return RunOnHttpPool(
+      [&urls, per_request_timeout_sec](JNIEnv* env) {
+        std::vector<HttpResponse> out(urls.size());
+        auto& cache = GetBridgeCache();
 
-  jobjectArray jurls =
-      env->NewObjectArray(static_cast<jsize>(urls.size()), cache.string_cls,
-                          nullptr);
-  if (!jurls) {
-    ClearException(env);
-    return out;
-  }
-  for (size_t i = 0; i < urls.size(); ++i) {
-    jstring jurl = StdStringToJString(env, urls[i]);
-    if (jurl) {
-      env->SetObjectArrayElement(jurls, static_cast<jsize>(i), jurl);
-      env->DeleteLocalRef(jurl);
-    }
-  }
+        jobjectArray jurls = env->NewObjectArray(
+            static_cast<jsize>(urls.size()), cache.string_cls, nullptr);
+        if (!jurls) {
+          ClearException(env);
+          return out;
+        }
+        for (size_t i = 0; i < urls.size(); ++i) {
+          jstring jurl = StdStringToJString(env, urls[i]);
+          if (!jurl) {
+            ClearException(env);
+            env->DeleteLocalRef(jurls);
+            for (auto& r : out) {
+              r.error = "Failed to allocate URL string";
+            }
+            return out;
+          }
+          env->SetObjectArrayElement(jurls, static_cast<jsize>(i), jurl);
+          env->DeleteLocalRef(jurl);
+          if (ClearException(env)) {
+            env->DeleteLocalRef(jurls);
+            for (auto& r : out) {
+              r.error = "Java exception populating URL array";
+            }
+            return out;
+          }
+        }
 
-  auto jresps = static_cast<jobjectArray>(env->CallStaticObjectMethod(
-      cache.bridge_cls, cache.mid_get_multi, jurls,
-      static_cast<jint>(per_request_timeout_sec)));
-  env->DeleteLocalRef(jurls);
-  if (ClearException(env) || !jresps) {
-    if (jresps) env->DeleteLocalRef(jresps);
-    return out;
-  }
+        auto jresps = static_cast<jobjectArray>(env->CallStaticObjectMethod(
+            cache.bridge_cls, cache.mid_get_multi, jurls,
+            static_cast<jint>(per_request_timeout_sec)));
+        env->DeleteLocalRef(jurls);
+        if (ClearException(env) || !jresps) {
+          if (jresps) env->DeleteLocalRef(jresps);
+          return out;
+        }
 
-  const jsize len = env->GetArrayLength(jresps);
-  const size_t count = std::min<size_t>(urls.size(), static_cast<size_t>(len));
-  for (size_t i = 0; i < count; ++i) {
-    const bool pushed = (env->PushLocalFrame(16) == JNI_OK);
-    if (!pushed) {
-      ClearException(env);
-    }
-    jobject jresp = env->GetObjectArrayElement(jresps, static_cast<jsize>(i));
-    if (ClearException(env)) {
-      if (jresp) env->DeleteLocalRef(jresp);
-      if (pushed) env->PopLocalFrame(nullptr);
-      continue;
-    }
-    out[i] = ParseJavaHttpResponse(env, jresp);
-    if (pushed) {
-      env->PopLocalFrame(nullptr);
-    } else if (jresp) {
-      env->DeleteLocalRef(jresp);
-    }
-  }
-  env->DeleteLocalRef(jresps);
-  return out;
+        const jsize len = env->GetArrayLength(jresps);
+        const size_t count =
+            std::min<size_t>(urls.size(), static_cast<size_t>(len));
+        for (size_t i = 0; i < count; ++i) {
+          const bool pushed = (env->PushLocalFrame(16) == JNI_OK);
+          if (!pushed) {
+            ClearException(env);
+          }
+          jobject jresp =
+              env->GetObjectArrayElement(jresps, static_cast<jsize>(i));
+          if (ClearException(env)) {
+            if (jresp) env->DeleteLocalRef(jresp);
+            if (pushed) env->PopLocalFrame(nullptr);
+            continue;
+          }
+          out[i] = ParseJavaHttpResponse(env, jresp);
+          if (pushed) {
+            env->PopLocalFrame(nullptr);
+          } else if (jresp) {
+            env->DeleteLocalRef(jresp);
+          }
+        }
+        env->DeleteLocalRef(jresps);
+        return out;
+      },
+      unavailable);
 }
 
 void HttpClient::CancelAll() {
-  ScopedJniEnv jni;
-  if (!jni || !EnsureBridgeInit(jni.get())) {
+  auto* cancel_pool = GetOrCreatePool(g_cancel_pool, 1, "XeniaHttpCancel");
+  if (!cancel_pool) {
     return;
   }
-  auto& cache = GetBridgeCache();
-  jni.get()->CallStaticVoidMethod(cache.bridge_cls, cache.mid_cancel_all);
-  ClearException(jni.get());
+  cancel_pool->RunVoid([]() {
+    ScopedJniEnv jni;
+    if (!jni || !EnsureBridgeInit(jni.get())) {
+      return;
+    }
+    JNIEnv* env = jni.get();
+    const bool pushed = (env->PushLocalFrame(8) == JNI_OK);
+    if (!pushed) {
+      ClearException(env);
+    }
+    auto& cache = GetBridgeCache();
+    env->CallStaticVoidMethod(cache.bridge_cls, cache.mid_cancel_all);
+    ClearException(env);
+    if (pushed) {
+      env->PopLocalFrame(nullptr);
+    }
+  });
+}
+
+void HttpClient::Shutdown() {
+  CancelAll();
+  {
+    std::lock_guard<std::mutex> lock(g_pool_init_mutex);
+    g_shutdown_started = true;
+  }
+  if (auto* http_pool = g_http_pool.load(std::memory_order_acquire)) {
+    http_pool->Shutdown();
+  }
+  if (auto* cancel_pool = g_cancel_pool.load(std::memory_order_acquire)) {
+    cancel_pool->Shutdown();
+  }
 }
 
 #else
@@ -523,6 +654,8 @@ HttpResponse HttpClient::Delete(const std::string&) {
 bool HttpClient::Heartbeat(const std::string&) { return false; }
 
 void HttpClient::CancelAll() {}
+
+void HttpClient::Shutdown() {}
 
 std::vector<HttpResponse> HttpClient::GetMulti(
     const std::vector<std::string>& urls, uint32_t) {

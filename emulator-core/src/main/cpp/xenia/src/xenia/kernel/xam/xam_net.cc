@@ -777,7 +777,7 @@ dword_result_t NetDll_XNetServerToInAddr_entry(dword_t caller,
     return X_WSA_ERROR::X_WSANOTINITIALISED;
   }
 
-  if (!server_addr || !service_id) {
+  if (!server_addr || !service_id || !pina) {
     return X_WSA_ERROR::X_WSAEINVAL;
   }
 
@@ -882,6 +882,10 @@ dword_result_t NetDll_XNetXnAddrToInAddr_entry(dword_t caller,
     }
     in_addr->s_addr = ntohl(address);
     return X_ERROR_SUCCESS;
+  }
+
+  if (!xn_addr || !in_addr) {
+    return X_WSA_ERROR::X_WSAEINVAL;
   }
 
   in_addr.Zero();
@@ -1116,6 +1120,10 @@ dword_result_t NetDll_XNetDnsLookup_entry(dword_t caller, lpstring_t host,
   }
 
   const uint32_t dns_address = kernel_memory()->SystemHeapAlloc(sizeof(XNDNS));
+  if (!dns_address) {
+    *dns_ptr = 0;
+    return X_WSA_ERROR::X_WSAENOBUFS;
+  }
   XNDNS* dns = kernel_memory()->TranslateVirtual<XNDNS*>(dns_address);
 
   *dns_ptr = dns_address;
@@ -1136,7 +1144,14 @@ dword_result_t NetDll_XNetDnsLookup_entry(dword_t caller, lpstring_t host,
 
   const std::string host_name = host.value();
 
-  auto run = [=](std::stop_token stop_token) {
+  std::stop_source stop_source;
+  const std::stop_token stop_token = stop_source.get_token();
+  {
+    std::unique_lock lock(dns_lookup_mutex);
+    dns_lookup_threads[dns_address] = std::move(stop_source);
+  }
+
+  auto run = [dns, host_name, event_handle, stop_token]() {
     if (stop_token.stop_requested()) {
       return;
     }
@@ -1169,7 +1184,9 @@ dword_result_t NetDll_XNetDnsLookup_entry(dword_t caller, lpstring_t host,
           dns->status = X_WSA_ERROR::X_WSANO_DATA;
           break;
       }
-      xboxkrnl::xeNtSetEvent(event_handle, nullptr);
+      if (event_handle) {
+        xboxkrnl::xeNtSetEvent(event_handle, nullptr);
+      }
       if (addr_info) {
         freeaddrinfo(addr_info);
       }
@@ -1194,14 +1211,12 @@ dword_result_t NetDll_XNetDnsLookup_entry(dword_t caller, lpstring_t host,
 
     freeaddrinfo(addr_info);
 
-    xboxkrnl::xeNtSetEvent(event_handle, nullptr);
+    if (event_handle) {
+      xboxkrnl::xeNtSetEvent(event_handle, nullptr);
+    }
   };
 
-  std::jthread dns_lookup_thread(run);
-
-  std::unique_lock lock(dns_lookup_mutex);
-  dns_lookup_threads[dns_address] = dns_lookup_thread.get_stop_source();
-
+  std::thread dns_lookup_thread(std::move(run));
   dns_lookup_thread.detach();
 
   return X_ERROR_SUCCESS;
@@ -2318,6 +2333,11 @@ dword_result_t NetDll_getsockopt_entry(dword_t caller, dword_t socket_handle,
   if (!socket) {
     XThread::SetLastError(X_WSA_ERROR::X_WSAENOTSOCK);
     return -1;
+  }
+
+  if (!optlen) {
+    XThread::SetLastError(X_WSA_ERROR::X_WSAEFAULT);
+    return X_SOCKET_ERROR;
   }
 
   uint32_t native_len = *optlen;
