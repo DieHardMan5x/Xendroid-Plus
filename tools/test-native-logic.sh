@@ -277,6 +277,10 @@ done
 "${cxx[@]}" "${flags[@]}" -Werror -pthread "$test/jni_worker_pool_test.cc" \
     -o "$build/jni_worker_pool_test"
 "$build/jni_worker_pool_test"
+# v0.5.6: XamLoaderLaunchTitle target resolution (XLAUNCH_KEYWORD_DEFAULT_APP "" vs DASH).
+"${cxx[@]}" "${flags[@]}" -Werror "$test/xam_loader_util_test.cc" \
+    -o "$build/xam_loader_util_test"
+"$build/xam_loader_util_test"
 # v0.5.2 pre-merge: Lossless.dll PeImage::open status classification (NotInstalled vs UnreadableFile vs NotPE).
 cat > "$build/lsfg_dxbc_stub.cc" <<'EOF'
 #include "lsfg_dxbc.h"

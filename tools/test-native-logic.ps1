@@ -568,4 +568,15 @@ if (Test-Path $JniPoolSrc) {
   $Passed++
 }
 
+# v0.5.6: XamLoaderLaunchTitle target resolution (XLAUNCH_KEYWORD_DEFAULT_APP "" vs DASH).
+$XamLoaderSrc = Join-Path $TestDir "xam_loader_util_test.cc"
+if (Test-Path $XamLoaderSrc) {
+  $XamLoaderExe = Join-Path $BuildDir "xam_loader_util_test.exe"
+  & $Compiler @CommonFlags "-Werror" $XamLoaderSrc -o $XamLoaderExe
+  if ($LASTEXITCODE -ne 0) { throw "Compile failed for xam_loader_util_test" }
+  & $XamLoaderExe
+  if ($LASTEXITCODE -ne 0) { throw "Test failed: xam_loader_util_test" }
+  $Passed++
+}
+
 Write-Output "test-native-logic.ps1: PASS ($Passed suite(s) passed on Windows host via $Compiler)"
