@@ -166,6 +166,15 @@ void TestSourceContracts(const std::filesystem::path& repo_cpp_dir) {
   assert(nat.find("shutting_down_.store(false)", prep_pos) != std::string::npos);
 
   assert(xlivebase.find("ComputeXStoragePageRange") != std::string::npos);
+
+  // Android initial boot mounts XSTORAGE: in xendroid_emu.cpp as well.
+  const std::string xendroid_emu =
+      ReadTextFile(repo_cpp_dir / "xendroid_emu.cpp");
+  assert(xendroid_emu.find("!fs->ResolvePath(\"\\\\XSTORAGE\")") !=
+         std::string::npos);
+  assert(xendroid_emu.find(
+             "RegisterSymbolicLink(\"XSTORAGE:\", \"\\\\XSTORAGE\")") !=
+         std::string::npos);
 }
 
 #ifndef _WIN32

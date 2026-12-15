@@ -951,6 +951,21 @@ void EmulatorApp::emu_thr_main() {
         }
     }
 
+    if (!fs->ResolvePath("\\XSTORAGE")) {
+        const auto xstorage_root = emu->storage_root() / "xstorage";
+        std::error_code xstorage_ec;
+        std::filesystem::create_directories(xstorage_root, xstorage_ec);
+        auto xstorage_device = std::make_unique<xe::vfs::HostPathDevice>(
+                "\\XSTORAGE", xstorage_root, false);
+        if (!xstorage_device->Initialize()) {
+            XELOGW("Unable to scan XSTORAGE path: {}", xstorage_root.string());
+        } else if (!fs->RegisterDevice(std::move(xstorage_device))) {
+            XELOGW("Unable to register XSTORAGE device");
+        } else {
+            fs->RegisterSymbolicLink("XSTORAGE:", "\\XSTORAGE");
+        }
+    }
+
 // Set a debug handler.
 // This will respond to debugging requests so we can open the debug UI.
     /*if (cvars::debug) {
