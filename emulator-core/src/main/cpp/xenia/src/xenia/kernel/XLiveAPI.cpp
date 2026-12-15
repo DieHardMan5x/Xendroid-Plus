@@ -1024,8 +1024,8 @@ void XLiveAPI::DownloadPortMappings() {
     if (IsInitCancelled()) {
       break;
     }
-    net::NatTraversalService::Instance().EnsureUpnpMapping(mapped_port, "", "",
-                                                           "UDP");
+    net::NatTraversalService::Instance().EnsureUpnpMappingAsync(
+        mapped_port, "", "", "UDP");
   }
 
   XELOGI("Requested Port Mappings");

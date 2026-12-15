@@ -81,7 +81,7 @@ class HostTransport final : public SocketTransport {
   // How much data the host has queued to receive, or 0 if it can't tell.
   uint64_t QueuedReceiveBytes() const;
 
-  uint64_t native_handle_ = X_INVALID_SOCKET;
+  uint64_t native_handle_ = kInvalidNativeSocket;
   bool datagram_ = false;
 
   bool event_select_active_ = false;

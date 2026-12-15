@@ -92,6 +92,7 @@ class NatTraversalService {
                           int interval_ms = 50);
 
   std::string GetStatusJson() const;
+  void PrepareForLaunch();
   void Shutdown();
 
  private:

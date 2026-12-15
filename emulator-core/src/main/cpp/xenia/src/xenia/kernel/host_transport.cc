@@ -24,11 +24,28 @@ namespace {
 
 // Every transport is a HostTransport until another kind exists.
 uint64_t HandleOf(const SocketTransport* transport) {
-  return static_cast<const HostTransport*>(transport)->native_handle();
+  return transport
+             ? static_cast<const HostTransport*>(transport)->native_handle()
+             : kInvalidNativeSocket;
+}
+
+bool IsSelectableNativeSocket(uint64_t handle) {
+  if (!IsValidNativeSocket(handle)) {
+    return false;
+  }
+#ifndef XE_PLATFORM_WIN32
+  if (handle >= FD_SETSIZE) {
+    return false;
+  }
+#endif
+  return true;
 }
 
 // Winsock's FD_ISSET takes a non-const set.
 bool IsSet(uint64_t handle, const fd_set& set) {
+  if (!IsSelectableNativeSocket(handle)) {
+    return false;
+  }
   return FD_ISSET(handle, const_cast<fd_set*>(&set));
 }
 
@@ -47,11 +64,23 @@ std::unique_ptr<SocketTransport> HostTransport::Accept(sockaddr* addr,
   // FD_ACCEPT is signalled again for the next pending connection.
   read_armed_ = true;
 
-  const uint64_t accepted = accept(native_handle_, addr, len);
-  if (accepted == X_INVALID_SOCKET) {
+#ifdef XE_PLATFORM_WIN32
+  const SOCKET raw_accepted =
+      accept(static_cast<SOCKET>(native_handle_), addr, len);
+  if (raw_accepted == INVALID_SOCKET) {
     ReportHostError(X_SOCKET_ERROR);
     return nullptr;
   }
+  const uint64_t accepted = static_cast<uint64_t>(raw_accepted);
+#else
+  const int raw_accepted =
+      accept(static_cast<int>(native_handle_), addr, len);
+  if (raw_accepted < 0) {
+    ReportHostError(X_SOCKET_ERROR);
+    return nullptr;
+  }
+  const uint64_t accepted = static_cast<uint64_t>(raw_accepted);
+#endif
 
   return std::make_unique<HostTransport>(accepted, datagram_);
 }
@@ -130,12 +159,18 @@ TransportSelect::TransportSelect(bool use_read, bool use_write, bool use_except)
 
 void TransportSelect::AddRead(SocketTransport* transport) {
   const uint64_t handle = HandleOf(transport);
+  if (!IsSelectableNativeSocket(handle)) {
+    return;
+  }
   FD_SET(handle, &read_);
   highest_ = std::max(highest_, static_cast<int>(handle));
 }
 
 void TransportSelect::AddWrite(SocketTransport* transport) {
   const uint64_t handle = HandleOf(transport);
+  if (!IsSelectableNativeSocket(handle)) {
+    return;
+  }
   FD_SET(handle, &write_);
   FD_SET(handle, &except_);
   highest_ = std::max(highest_, static_cast<int>(handle));
@@ -143,12 +178,18 @@ void TransportSelect::AddWrite(SocketTransport* transport) {
 
 void TransportSelect::AddWriteWake(SocketTransport* transport) {
   const uint64_t handle = HandleOf(transport);
+  if (!IsSelectableNativeSocket(handle)) {
+    return;
+  }
   FD_SET(handle, &write_);
   highest_ = std::max(highest_, static_cast<int>(handle));
 }
 
 void TransportSelect::AddExcept(SocketTransport* transport) {
   const uint64_t handle = HandleOf(transport);
+  if (!IsSelectableNativeSocket(handle)) {
+    return;
+  }
   FD_SET(handle, &except_);
   except_handles_.push_back(handle);
   highest_ = std::max(highest_, static_cast<int>(handle));

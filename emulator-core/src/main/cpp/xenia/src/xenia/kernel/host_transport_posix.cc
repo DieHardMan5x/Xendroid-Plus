@@ -118,22 +118,29 @@ HostTransport::~HostTransport() { StopEventWatcher(); }
 bool HostTransport::Open(int af, int type, int protocol) {
   datagram_ = type == XSocket::X_SOCK_DGRAM;
 
-  native_handle_ = socket(af, type, protocol);
-  if (native_handle_ == X_INVALID_SOCKET) {
+  const int fd = socket(af, type, protocol);
+  if (fd < 0) {
+    native_handle_ = kInvalidNativeSocket;
     ReportHostError(X_SOCKET_ERROR);
     return false;
   }
+  native_handle_ = static_cast<uint64_t>(fd);
 
   return true;
 }
 
 int HostTransport::Close() {
   StopEventWatcher();
-  return ReportHostError(close(static_cast<int>(native_handle_)));
+  if (!IsValidNativeSocket(native_handle_)) {
+    return X_ERROR_SUCCESS;
+  }
+  const int fd = static_cast<int>(native_handle_);
+  native_handle_ = kInvalidNativeSocket;
+  return ReportHostError(close(fd));
 }
 
 void HostTransport::SetNonBlocking(bool enable) {
-  if (native_handle_ == X_INVALID_SOCKET) {
+  if (!IsValidNativeSocket(native_handle_)) {
     return;
   }
   const int fd = static_cast<int>(native_handle_);
@@ -572,6 +579,11 @@ int HostTransport::ReceiveBuffer(const HostBuffer& buffer, sockaddr* from,
 }
 
 int HostTransport::Select(bool write, long timeout_us) {
+  if (!IsValidNativeSocket(native_handle_) || native_handle_ >= FD_SETSIZE) {
+    XSocket::XWSASetLastError(X_WSA_ERROR::X_WSAENOTSOCK);
+    return X_SOCKET_ERROR;
+  }
+
   fd_set fds = {};
   FD_ZERO(&fds);
 

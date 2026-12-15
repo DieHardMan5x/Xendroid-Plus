@@ -544,4 +544,17 @@ if (Test-Path $NetAdapterSrc) {
   $Passed++
 }
 
+# v0.5.5: HostTransport 64-bit native socket sentinel & GoW3 Netplay contracts.
+$HostAcceptSrc = Join-Path $TestDir "host_transport_accept_test.cc"
+if (Test-Path $HostAcceptSrc) {
+  $HostAcceptExe = Join-Path $BuildDir "host_transport_accept_test.exe"
+  $HostAcceptStubs = Join-Path $TestDir "stubs_host_transport"
+  & $Compiler "-I" $HostAcceptStubs @CommonFlags "-Werror" `
+    $HostAcceptSrc -o $HostAcceptExe
+  if ($LASTEXITCODE -ne 0) { throw "Compile failed for host_transport_accept_test" }
+  & $HostAcceptExe $Cpp
+  if ($LASTEXITCODE -ne 0) { throw "Test failed: host_transport_accept_test" }
+  $Passed++
+}
+
 Write-Output "test-native-logic.ps1: PASS ($Passed suite(s) passed on Windows host via $Compiler)"
