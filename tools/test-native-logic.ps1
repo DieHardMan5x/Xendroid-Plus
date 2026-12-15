@@ -557,4 +557,15 @@ if (Test-Path $HostAcceptSrc) {
   $Passed++
 }
 
+# v0.5.6: Persistent POSIX worker pool for JNI calls originating on guest fibers.
+$JniPoolSrc = Join-Path $TestDir "jni_worker_pool_test.cc"
+if (Test-Path $JniPoolSrc) {
+  $JniPoolExe = Join-Path $BuildDir "jni_worker_pool_test.exe"
+  & $Compiler @CommonFlags "-Werror" "-pthread" $JniPoolSrc -o $JniPoolExe
+  if ($LASTEXITCODE -ne 0) { throw "Compile failed for jni_worker_pool_test" }
+  & $JniPoolExe
+  if ($LASTEXITCODE -ne 0) { throw "Test failed: jni_worker_pool_test" }
+  $Passed++
+}
+
 Write-Output "test-native-logic.ps1: PASS ($Passed suite(s) passed on Windows host via $Compiler)"

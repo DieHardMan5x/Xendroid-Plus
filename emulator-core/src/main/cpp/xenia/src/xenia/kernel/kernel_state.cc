@@ -12,6 +12,7 @@
 #include <ranges>
 #include <unordered_set>
 
+#include "xenia/kernel/XLiveAPI.h"
 #include "xenia/kernel/kernel_state.h"
 
 #include <mutex>
@@ -25,6 +26,7 @@
 #include "xenia/kernel/guest_scheduler.h"
 #include "xenia/kernel/user_module.h"
 #include "xenia/kernel/util/shim_utils.h"
+#include "xenia/kernel/xam/user_signin_util.h"
 #include "xenia/kernel/xam/xam_module.h"
 #include "xenia/kernel/xboxkrnl/xboxkrnl_memory.h"
 #include "xenia/kernel/xboxkrnl/xboxkrnl_module.h"
@@ -53,6 +55,7 @@ DEFINE_uint32(kernel_build_version, 17559, "Define current kernel version",
 UPDATE_from_any(kernel_build_version, 2026, 12, 13, 18);
 
 DECLARE_string(cl);
+DECLARE_bool(network_enabled);
 
 namespace xe {
 namespace kernel {
@@ -1348,10 +1351,13 @@ void KernelState::RegisterNotifyListener(XNotifyListener* listener) {
   }
   if (!has_notified_live_startup_ && listener->mask() & kXNotifyLive) {
     has_notified_live_startup_ = true;
-    // X_ONLINE_S_LOGON_DISCONNECTED
+    const auto startup_notif = xam::ResolveLiveStartupNotifications(
+        cvars::network_enabled,
+        static_cast<int32_t>(XLiveAPI::GetCurrentNetworkMode()));
     listener->EnqueueNotification(kXNotificationLiveConnectionChanged,
-                                  0x001510F1L);
-    listener->EnqueueNotification(kXNotificationLiveLinkStateChanged, 0);
+                                  startup_notif.connection_status);
+    listener->EnqueueNotification(kXNotificationLiveLinkStateChanged,
+                                  startup_notif.link_state);
   }
 
   if (!has_notified_xmp_startup_ && listener->mask() & kXNotifyXmp) {

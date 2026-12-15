@@ -94,10 +94,14 @@ uint32_t XLiveBaseApp::GetDispatchMessageID(uint32_t message,
 
   const GenericUnmarshaller unmarshaller(kernel_state_, buffer_ptr);
   XLivebaseAsyncTask task = unmarshaller.GetAsyncTask();
+  const auto* async_task = task.GetXLiveAsyncTask();
+  if (!async_task) {
+    return message;
+  }
   SchemaInMemory title_schema = task.GetTitleSchema();
 
   const std::string function_name =
-      schema.GetOrdinalFunctionName(task.GetXLiveAsyncTask()->ordinal);
+      schema.GetOrdinalFunctionName(async_task->ordinal);
 
   XELOGD("{}({:08X}, {:08X})",
          function_name.empty() ? "Unknown" : function_name, buffer_ptr,

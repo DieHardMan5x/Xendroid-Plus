@@ -485,8 +485,9 @@ int XSocket::Connect(const XSOCKADDR_IN* name, int name_len) {
     return X_SOCKET_ERROR;
   }
 
-  if (!name->address_ip.s_addr) {
-    XWSASetLastError(X_WSA_ERROR::X_WSAEADDRNOTAVAIL);
+  if (!name || !name->address_ip.s_addr) {
+    XWSASetLastError(!name ? X_WSA_ERROR::X_WSAEFAULT
+                          : X_WSA_ERROR::X_WSAEADDRNOTAVAIL);
     return X_SOCKET_ERROR;
   }
 
@@ -528,6 +529,10 @@ int XSocket::Connect(const XSOCKADDR_IN* name, int name_len) {
 }
 
 int XSocket::Bind(const XSOCKADDR_IN* name, int name_len) {
+  if (!name) {
+    XWSASetLastError(X_WSA_ERROR::X_WSAEFAULT);
+    return X_SOCKET_ERROR;
+  }
   const uint16_t original_port = name->address_port.get();
   if (type_ == X_SOCK_DGRAM && IsReservedDatagramPort(original_port)) {
     XWSASetLastError(X_WSA_ERROR::X_WSAEADDRINUSE);

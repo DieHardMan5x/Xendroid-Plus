@@ -33,7 +33,60 @@ inline constexpr uint64_t DeriveOfflineLiveXuid(uint64_t offline_xuid) {
   return (0x9ULL << 48) | (low ? low : 1ULL);
 }
 
+inline constexpr int32_t kNetworkModeOffline = 0;
+inline constexpr int32_t kNetworkModeLan = 1;
 inline constexpr int32_t kNetworkModeXboxLive = 2;
+
+struct LiveStartupNotifications {
+  uint32_t connection_status;
+  uint32_t link_state;
+};
+
+inline constexpr LiveStartupNotifications ResolveLiveStartupNotifications(
+    bool network_enabled, int32_t network_mode) {
+  constexpr uint32_t kOnlineConnectionEstablished = 0x001510F0u;
+  constexpr uint32_t kOnlineDisconnected = 0x001510F1u;
+  if (!network_enabled) {
+    return {kOnlineDisconnected, 0u};
+  }
+  switch (network_mode) {
+    case kNetworkModeLan:
+      return {kOnlineDisconnected, 1u};
+    case kNetworkModeXboxLive:
+      return {kOnlineConnectionEstablished, 1u};
+    case kNetworkModeOffline:
+    default:
+      return {kOnlineDisconnected, 0u};
+  }
+}
+
+inline X_HRESULT ResolveGetXuidResult(uint64_t offline_xuid, uint64_t logon_xuid,
+                                      bool signed_in_to_live,
+                                      uint32_t type_mask, uint64_t* out_xuid) {
+  if (out_xuid) {
+    *out_xuid = 0;
+  }
+  // Only a user signed in to Live exposes an online XUID.
+  uint32_t types = X_USER_XUID_OFFLINE;
+  if (signed_in_to_live) {
+    types |= X_USER_XUID_ONLINE;
+  }
+  types &= type_mask;
+
+  if (types & X_USER_XUID_ONLINE) {
+    if (out_xuid) {
+      *out_xuid = logon_xuid;
+    }
+    return X_E_SUCCESS;
+  }
+  if (types & X_USER_XUID_OFFLINE) {
+    if (out_xuid) {
+      *out_xuid = offline_xuid;
+    }
+    return X_E_SUCCESS;
+  }
+  return X_E_NO_SUCH_USER;
+}
 
 // Enables Xbox Live sign-in in memory (with deterministic 0x0009... online XUID
 // and Gold tier) whenever the title quirk `live_signin` is set OR the user

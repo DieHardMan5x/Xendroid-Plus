@@ -273,6 +273,10 @@ done
     "$cpp/xenia/src/xenia/kernel/host_transport_posix.cc" \
     -o "$build/host_transport_accept_test"
 "$build/host_transport_accept_test" "$cpp"
+# v0.5.6: Persistent POSIX worker pool for JNI calls originating on guest fibers.
+"${cxx[@]}" "${flags[@]}" -Werror -pthread "$test/jni_worker_pool_test.cc" \
+    -o "$build/jni_worker_pool_test"
+"$build/jni_worker_pool_test"
 # v0.5.2 pre-merge: Lossless.dll PeImage::open status classification (NotInstalled vs UnreadableFile vs NotPE).
 cat > "$build/lsfg_dxbc_stub.cc" <<'EOF'
 #include "lsfg_dxbc.h"
