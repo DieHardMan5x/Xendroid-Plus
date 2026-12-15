@@ -962,7 +962,7 @@ void EmulatorApp::emu_thr_main() {
         } else if (!fs->RegisterDevice(std::move(xstorage_device))) {
             XELOGW("Unable to register XSTORAGE device");
         } else {
-            fs->RegisterSymbolicLink("XSTORAGE:", "\\XSTORAGE");
+            fs->RegisterSymbolicLink("XSTORAGE:", "\\XSTORAGE\\");
         }
     }
 

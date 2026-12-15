@@ -3372,7 +3372,7 @@ void Emulator::MountStandardDrives(uint32_t cache_title_id) {
     } else if (!fs->RegisterDevice(std::move(xstorage_device))) {
       XELOGW("Unable to register XSTORAGE device");
     } else {
-      fs->RegisterSymbolicLink("XSTORAGE:", "\\XSTORAGE");
+      fs->RegisterSymbolicLink("XSTORAGE:", "\\XSTORAGE\\");
     }
   }
 }

@@ -154,7 +154,7 @@ void TestSourceContracts(const std::filesystem::path& repo_cpp_dir) {
   const std::string emu =
       ReadTextFile(repo_cpp_dir / "xenia" / "src" / "xenia" / "emulator.cc");
   assert(emu.find("!fs->ResolvePath(\"\\\\XSTORAGE\")") != std::string::npos);
-  assert(emu.find("RegisterSymbolicLink(\"XSTORAGE:\", \"\\\\XSTORAGE\")") !=
+  assert(emu.find("RegisterSymbolicLink(\"XSTORAGE:\", \"\\\\XSTORAGE\\\\\")") !=
          std::string::npos);
   assert(emu.find("NatTraversalService::Instance().PrepareForLaunch()") !=
          std::string::npos);
@@ -173,7 +173,7 @@ void TestSourceContracts(const std::filesystem::path& repo_cpp_dir) {
   assert(xendroid_emu.find("!fs->ResolvePath(\"\\\\XSTORAGE\")") !=
          std::string::npos);
   assert(xendroid_emu.find(
-             "RegisterSymbolicLink(\"XSTORAGE:\", \"\\\\XSTORAGE\")") !=
+             "RegisterSymbolicLink(\"XSTORAGE:\", \"\\\\XSTORAGE\\\\\")") !=
          std::string::npos);
 }
 
