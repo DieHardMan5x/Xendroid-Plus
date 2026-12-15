@@ -96,15 +96,21 @@ void TestAsyncStartAndIdempotency() {
   (void)t0;
 }
 
-void TestIdlePermanentStopSkipsCancelCallback() {
+void TestIdlePermanentStopCancelsOnceForInFlightMaintenance() {
   XLiveInitController controller;
   std::atomic<int> cancel_callbacks{0};
   controller.Stop(true, [&]() {
     cancel_callbacks.fetch_add(1, std::memory_order_relaxed);
   });
-  assert(cancel_callbacks.load(std::memory_order_relaxed) == 0);
+  assert(cancel_callbacks.load(std::memory_order_relaxed) == 1);
   assert(controller.IsShutdownRequested());
   assert(!controller.StartAsync([]() {}));
+
+  // Repeat permanent Stop(true) (e.g. from destructor) is idempotent.
+  controller.Stop(true, [&]() {
+    cancel_callbacks.fetch_add(1, std::memory_order_relaxed);
+  });
+  assert(cancel_callbacks.load(std::memory_order_relaxed) == 1);
 }
 
 void TestTransientStopAllowsReconnectAndPermanentStopBlocksRestart() {
@@ -280,14 +286,212 @@ void TestConcurrentStartAsyncAndStopRace() {
   }
 }
 
+void TestMaintenanceLateBootSuccessDetectsSubsequentDrop() {
+  using xe::kernel::net::XLiveMaintenanceAction;
+  using xe::kernel::net::XLiveMaintenanceController;
+  using xe::kernel::net::XLiveMaintenanceStepInput;
+
+  XLiveMaintenanceController ctrl;
+  int heartbeat_calls = 0;
+  auto probe_true = [&]() {
+    ++heartbeat_calls;
+    return true;
+  };
+  auto probe_false = [&]() {
+    ++heartbeat_calls;
+    return false;
+  };
+
+  // iteration_count == 0 while Init() is still Pending (> 5s boot): must skip.
+  XLiveMaintenanceStepInput s0{};
+  s0.network_enabled = true;
+  s0.init_pending = true;
+  s0.desired_mode = 2;
+  s0.current_mode = 2;
+  s0.connected_to_server = false;
+  s0.heartbeat_tick = true;
+  assert(ctrl.Step(s0, probe_true) == XLiveMaintenanceAction::kNone);
+  assert(!ctrl.IsBackendAvailable());
+  assert(heartbeat_calls == 0);
+
+  // Init finishes before t=10s; even on a steady tick (no reconnect needed),
+  // backend_available_ must be promoted to true.
+  XLiveMaintenanceStepInput s1{};
+  s1.network_enabled = true;
+  s1.init_pending = false;
+  s1.desired_mode = 2;
+  s1.current_mode = 2;
+  s1.connected_to_server = true;
+  s1.heartbeat_tick = false;
+  assert(ctrl.Step(s1, probe_true) == XLiveMaintenanceAction::kNone);
+  assert(ctrl.IsBackendAvailable());
+
+  // Healthy heartbeat tick keeps backend available with zero transitions.
+  s1.heartbeat_tick = true;
+  assert(ctrl.Step(s1, probe_true) == XLiveMaintenanceAction::kNone);
+  assert(ctrl.IsBackendAvailable());
+  assert(heartbeat_calls == 1);
+
+  // Subsequent drop on heartbeat tick must detect outage and downgrade to LAN.
+  assert(ctrl.Step(s1, probe_false) == XLiveMaintenanceAction::kDowngradeToLan);
+  ctrl.RecordDowngradeResult(false);
+  assert(!ctrl.IsBackendAvailable());
+
+  // Heartbeat recovers -> reconnects back to XBOXLIVE (mode 2).
+  XLiveMaintenanceStepInput s2{};
+  s2.network_enabled = true;
+  s2.init_pending = false;
+  s2.desired_mode = 2;
+  s2.current_mode = 1;
+  s2.connected_to_server = false;
+  s2.heartbeat_tick = true;
+  assert(ctrl.Step(s2, probe_true) ==
+         XLiveMaintenanceAction::kAttemptReconnect);
+  ctrl.RecordReconnectResult(true, true);
+  assert(ctrl.IsBackendAvailable());
+  assert(ctrl.ConsecutiveReconnectFailures() == 0);
+}
+
+void TestMaintenanceImmediateDropAfterSlowInitWithoutNonHeartbeatTick() {
+  using xe::kernel::net::XLiveMaintenanceAction;
+  using xe::kernel::net::XLiveMaintenanceController;
+  using xe::kernel::net::XLiveMaintenanceStepInput;
+
+  XLiveMaintenanceController ctrl;
+  // At t=5s, Init is still Pending.
+  XLiveMaintenanceStepInput pending{};
+  pending.network_enabled = true;
+  pending.init_pending = true;
+  pending.desired_mode = 2;
+  pending.current_mode = 2;
+  pending.connected_to_server = false;
+  pending.heartbeat_tick = true;
+  assert(ctrl.Step(pending, []() { return false; }) ==
+         XLiveMaintenanceAction::kNone);
+  assert(!ctrl.IsBackendAvailable());
+
+  // Init completes right before t=10s (no intermediate non-heartbeat tick), and
+  // the very first post-init tick is already a failing heartbeat_tick.
+  // Because connected_to_server is true, Step() must promote backend_available_
+  // and immediately emit kDowngradeToLan.
+  XLiveMaintenanceStepInput drop{};
+  drop.network_enabled = true;
+  drop.init_pending = false;
+  drop.desired_mode = 2;
+  drop.current_mode = 2;
+  drop.connected_to_server = true;
+  drop.heartbeat_tick = true;
+  assert(ctrl.Step(drop, []() { return false; }) ==
+         XLiveMaintenanceAction::kDowngradeToLan);
+}
+
+void TestMaintenanceReconnectExponentialBackoffAndReset() {
+  using xe::kernel::net::XLiveMaintenanceAction;
+  using xe::kernel::net::XLiveMaintenanceController;
+  using xe::kernel::net::XLiveMaintenanceStepInput;
+
+  assert(XLiveMaintenanceController::BackoffTicksForFailures(0) == 0);
+  assert(XLiveMaintenanceController::BackoffTicksForFailures(1) == 1);
+  assert(XLiveMaintenanceController::BackoffTicksForFailures(2) == 2);
+  assert(XLiveMaintenanceController::BackoffTicksForFailures(3) == 4);
+  assert(XLiveMaintenanceController::BackoffTicksForFailures(4) == 8);
+  assert(XLiveMaintenanceController::BackoffTicksForFailures(5) == 16);
+  assert(XLiveMaintenanceController::BackoffTicksForFailures(10) == 16);
+
+  XLiveMaintenanceController ctrl;
+  XLiveMaintenanceStepInput in{};
+  in.network_enabled = true;
+  in.init_pending = false;
+  in.desired_mode = 2;
+  in.current_mode = 1;
+  in.connected_to_server = false;
+  in.heartbeat_tick = true;
+
+  auto hb_ok = []() { return true; };
+
+  // Failure 0: immediate attempt.
+  assert(ctrl.Step(in, hb_ok) == XLiveMaintenanceAction::kAttemptReconnect);
+  ctrl.RecordReconnectResult(false, false);
+  assert(ctrl.ConsecutiveReconnectFailures() == 1);
+
+  // Backoff = 1 skip, then attempt.
+  assert(ctrl.Step(in, hb_ok) == XLiveMaintenanceAction::kNone);
+  assert(ctrl.Step(in, hb_ok) == XLiveMaintenanceAction::kAttemptReconnect);
+  ctrl.RecordReconnectResult(false, false);
+  assert(ctrl.ConsecutiveReconnectFailures() == 2);
+
+  // Backoff = 2 skips, then attempt.
+  assert(ctrl.Step(in, hb_ok) == XLiveMaintenanceAction::kNone);
+  assert(ctrl.Step(in, hb_ok) == XLiveMaintenanceAction::kNone);
+  assert(ctrl.Step(in, hb_ok) == XLiveMaintenanceAction::kAttemptReconnect);
+  ctrl.RecordReconnectResult(true, true);
+  assert(ctrl.ConsecutiveReconnectFailures() == 0);
+  assert(ctrl.IsBackendAvailable());
+
+  // Heartbeat() == false resets accumulated backoff so immediate recovery fires
+  // on the next healthy heartbeat tick without waiting on stale skips.
+  assert(ctrl.Step(in, hb_ok) == XLiveMaintenanceAction::kAttemptReconnect);
+  ctrl.RecordReconnectResult(false, false);
+  assert(ctrl.ConsecutiveReconnectFailures() == 1);
+  assert(ctrl.Step(in, []() { return false; }) ==
+         XLiveMaintenanceAction::kNone);
+  assert(ctrl.ConsecutiveReconnectFailures() == 0);
+  assert(ctrl.Step(in, hb_ok) == XLiveMaintenanceAction::kAttemptReconnect);
+  ctrl.RecordReconnectResult(false, false);
+  assert(ctrl.ConsecutiveReconnectFailures() == 1);
+
+  // Explicit Reset() (called on StopPeriodicMaintenance) clears availability
+  // and reconnect backoff cleanly for a subsequent sign-in session.
+  XLiveMaintenanceStepInput synced = in;
+  synced.current_mode = 2;
+  synced.connected_to_server = true;
+  synced.heartbeat_tick = false;
+  assert(ctrl.Step(synced, hb_ok) == XLiveMaintenanceAction::kNone);
+  assert(ctrl.IsBackendAvailable());
+  ctrl.Reset();
+  assert(!ctrl.IsBackendAvailable());
+  assert(ctrl.ConsecutiveReconnectFailures() == 0);
+  assert(ctrl.Step(in, hb_ok) == XLiveMaintenanceAction::kAttemptReconnect);
+}
+
+void TestMaintenanceIgnoresOfflineOrDisabledNetwork() {
+  using xe::kernel::net::XLiveMaintenanceAction;
+  using xe::kernel::net::XLiveMaintenanceController;
+  using xe::kernel::net::XLiveMaintenanceStepInput;
+
+  XLiveMaintenanceController ctrl;
+  int calls = 0;
+  auto probe = [&]() {
+    ++calls;
+    return true;
+  };
+
+  XLiveMaintenanceStepInput disabled{};
+  disabled.network_enabled = false;
+  disabled.desired_mode = 2;
+  disabled.heartbeat_tick = true;
+  assert(ctrl.Step(disabled, probe) == XLiveMaintenanceAction::kNone);
+
+  XLiveMaintenanceStepInput offline{};
+  offline.network_enabled = true;
+  offline.desired_mode = 0;
+  offline.heartbeat_tick = true;
+  assert(ctrl.Step(offline, probe) == XLiveMaintenanceAction::kNone);
+  assert(calls == 0);
+}
+
 }  // namespace
 
 int main() {
   TestAsyncStartAndIdempotency();
   TestTransientStopAllowsReconnectAndPermanentStopBlocksRestart();
-  TestIdlePermanentStopSkipsCancelCallback();
+  TestIdlePermanentStopCancelsOnceForInFlightMaintenance();
   TestConcurrentStartAsyncAndStopRace();
   TestNormalizeApiAddressThreadSafety();
+  TestMaintenanceLateBootSuccessDetectsSubsequentDrop();
+  TestMaintenanceImmediateDropAfterSlowInitWithoutNonHeartbeatTick();
+  TestMaintenanceReconnectExponentialBackoffAndReset();
+  TestMaintenanceIgnoresOfflineOrDisabledNetwork();
   std::puts("xlive_init_controller_test: PASS");
   return 0;
 }

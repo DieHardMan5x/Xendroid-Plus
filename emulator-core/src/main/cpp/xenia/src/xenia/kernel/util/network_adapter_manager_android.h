@@ -10,6 +10,7 @@
 #ifndef XENIA_KERNEL_UTIL_NETWORK_ADAPTER_MANAGER_ANDROID_H_
 #define XENIA_KERNEL_UTIL_NETWORK_ADAPTER_MANAGER_ANDROID_H_
 
+#include <mutex>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -41,6 +42,10 @@ class NetworkAdapterManager : public NetworkAdapterManagerInterface {
 
   bool IsInterfaceSelected() const override;
 
+  sockaddr_in GetSelectedAdapterLocalIP() const override;
+
+  bool IsSelectedAdapterWANRouting() const override;
+
  private:
   void ResetSelectedAdapter() override;
 
@@ -55,9 +60,14 @@ class NetworkAdapterManager : public NetworkAdapterManagerInterface {
     bool wan_routing = false;
   };
 
-  void DiscoverAdapters();
-  bool SelectAdapterByIdentifier(const std::string& identifier);
+  void InitializeLocked();
+  void DiscoverAdaptersLocked();
+  bool SelectAdapterByIdentifierLocked(const std::string& identifier);
+  void ResetSelectedAdapterLocked();
+  bool SelectSavedNetworkAdapterLocked();
+  std::string GetSelectedAdapterDescriptionLocked() const;
 
+  mutable std::mutex adapter_mutex_;
   std::vector<AdapterEntry> adapters_;
   std::string selected_identifier_;
 };

@@ -43,9 +43,9 @@ class NetworkAdapterManagerInterface {
 
   virtual bool IsInterfaceSelected() const = 0;
 
-  sockaddr_in GetSelectedAdapterLocalIP() const { return local_ip_; }
+  virtual sockaddr_in GetSelectedAdapterLocalIP() const { return local_ip_; }
 
-  bool IsSelectedAdapterWANRouting() const { return is_WAN_routing_; }
+  virtual bool IsSelectedAdapterWANRouting() const { return is_WAN_routing_; }
 
  protected:
   virtual void ResetSelectedAdapter() = 0;

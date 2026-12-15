@@ -568,9 +568,10 @@ X_STATUS Emulator::Setup(
   patcher_ = std::make_unique<xe::patcher::Patcher>(storage_root_ / "patches");
 
   XELOGI("{}: Initializing Kernel...", __func__);
-  xbox_live_api_ = std::make_unique<kernel::XLiveAPI>();
   network_adapter_manager_ =
       std::make_unique<kernel::NetworkAdapterManager>();
+  network_adapter_manager_->Initialize();
+  xbox_live_api_ = std::make_unique<kernel::XLiveAPI>();
   // Shared kernel state.
   kernel_state_ = std::make_unique<xe::kernel::KernelState>(this);
 #define LOAD_KERNEL_MODULE(t) \

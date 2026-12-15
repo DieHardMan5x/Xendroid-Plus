@@ -258,6 +258,13 @@ done
 "${cxx[@]}" "${flags[@]}" -Werror -pthread "$test/xlive_init_controller_test.cc" \
     -o "$build/xlive_init_controller_test"
 "$build/xlive_init_controller_test"
+# v0.5.4: NetworkAdapterManager Android adapter discovery & lock-protected getters race test.
+"${cxx[@]}" -I "$test/stubs_net_adapter" "${flags[@]}" \
+    -I "$cpp/xenia/third_party/fmt/include" -DFMT_HEADER_ONLY -Werror -pthread \
+    "$test/network_adapter_manager_test.cc" \
+    "$cpp/xenia/src/xenia/kernel/util/network_adapter_manager_android.cc" \
+    -o "$build/network_adapter_manager_test"
+"$build/network_adapter_manager_test"
 # v0.5.2 pre-merge: Lossless.dll PeImage::open status classification (NotInstalled vs UnreadableFile vs NotPE).
 cat > "$build/lsfg_dxbc_stub.cc" <<'EOF'
 #include "lsfg_dxbc.h"

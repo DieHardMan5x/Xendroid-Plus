@@ -1731,72 +1731,84 @@ void UserTracker::PeriodicMaintenance(uint64_t xuid, size_t iteration_count) {
   }
 
   const auto xbox_live_api = kernel_state()->GetXboxLiveAPI();
+  if (!xbox_live_api || !cvars::network_enabled) {
+    return;
+  }
 
-  // If we are in offline mode then don't try connecting to backend.
-  const int32_t network_mode_snapshot = XLiveAPI::GetCurrentNetworkMode();
-  if (network_mode_snapshot == NETWORK_MODE::OFFLINE) {
+  // Keep tracking the user's intended online mode across transient downgrades
+  // to LAN so maintenance can recover XBOXLIVE when connectivity returns.
+  const int32_t desired_mode = xbox_live_api->GetDesiredNetworkMode();
+  if (desired_mode == NETWORK_MODE::OFFLINE) {
+    return;
+  }
+
+  if (xbox_live_api->GetInitState() == XLiveAPI::InitState::Pending) {
     return;
   }
 
   // Check heartbeat every 10s.
   const auto heartbeat_modulo = 10s / periodic_maintenance_interval_;
 
-  if (iteration_count == 0) {
-    backend_avalability_ = xbox_live_api->Heartbeat();
-  }
+  net::XLiveMaintenanceStepInput step_in;
+  step_in.network_enabled = cvars::network_enabled;
+  step_in.init_pending =
+      xbox_live_api->GetInitState() == XLiveAPI::InitState::Pending;
+  step_in.desired_mode = desired_mode;
+  step_in.current_mode = XLiveAPI::GetCurrentNetworkMode();
+  step_in.connected_to_server = xbox_live_api->IsConnectedToServer();
+  step_in.heartbeat_tick = (iteration_count % heartbeat_modulo) == 0;
 
-  if (!(iteration_count % heartbeat_modulo)) {
-    if (xbox_live_api->Heartbeat()) {
-      // Refresh connection.
-      if (!xbox_live_api->IsConnectedToServer() && !backend_avalability_) {
-        if (xbox_live_api->SelectNetworkMode(XLiveAPI::GetCurrentNetworkMode())) {
-          auto* drawer = kernel_state()->emulator()->imgui_drawer();
-          if (LoggedInToLive()) {
-            if (drawer) {
-              new xe::ui::HostNotificationWindow(
-                  drawer, "Connected to Xbox Live", "Xbox Live", 0);
-            } else {
-              XELOGI("Connected to Xbox Live");
-            }
-          } else {
-            if (drawer) {
-              new xe::ui::HostNotificationWindow(
-                  drawer, "Xbox Live is now available", "Xbox Live", 0);
-            } else {
-              XELOGI("Xbox Live is now available");
-            }
-          }
+  const auto action = live_maintenance_.Step(
+      step_in, [&]() { return xbox_live_api->Heartbeat(); });
+
+  if (action == net::XLiveMaintenanceAction::kAttemptReconnect) {
+    const bool switched = xbox_live_api->SelectNetworkMode(
+        static_cast<uint32_t>(desired_mode), false);
+    const bool connected_after = xbox_live_api->IsConnectedToServer();
+    if (switched && connected_after) {
+      auto* drawer = kernel_state()->emulator()->imgui_drawer();
+      if (LoggedInToLive()) {
+        if (drawer) {
+          new xe::ui::HostNotificationWindow(
+              drawer, "Connected to Xbox Live", "Xbox Live", 0);
+        } else {
+          XELOGI("Connected to Xbox Live");
         }
-
-        backend_avalability_ = true;
-      }
-    } else {
-      if (xbox_live_api->IsConnectedToServer() && backend_avalability_) {
-        const NETWORK_MODE current_mode =
-            static_cast<NETWORK_MODE>(XLiveAPI::GetCurrentNetworkMode());
-
-        if (xbox_live_api->SelectNetworkMode(NETWORK_MODE::LAN)) {
-          auto* drawer = kernel_state()->emulator()->imgui_drawer();
-          if (current_mode == NETWORK_MODE::XBOXLIVE) {
-            if (drawer) {
-              new xe::ui::HostNotificationWindow(
-                  drawer, "Disconnected from Xbox Live", "Xbox Live", 0);
-            } else {
-              XELOGI("Disconnected from Xbox Live");
-            }
-          } else {
-            if (drawer) {
-              new xe::ui::HostNotificationWindow(
-                  drawer, "Xbox Live is unavailable", "Xbox Live", 0);
-            } else {
-              XELOGI("Xbox Live is unavailable");
-            }
-          }
-
-          backend_avalability_ = false;
+      } else {
+        if (drawer) {
+          new xe::ui::HostNotificationWindow(
+              drawer, "Xbox Live is now available", "Xbox Live", 0);
+        } else {
+          XELOGI("Xbox Live is now available");
         }
       }
     }
+    live_maintenance_.RecordReconnectResult(switched, connected_after);
+  } else if (action == net::XLiveMaintenanceAction::kDowngradeToLan) {
+    const NETWORK_MODE current_mode =
+        static_cast<NETWORK_MODE>(XLiveAPI::GetCurrentNetworkMode());
+    const bool switched =
+        xbox_live_api->SelectNetworkMode(NETWORK_MODE::LAN, false);
+    if (switched) {
+      auto* drawer = kernel_state()->emulator()->imgui_drawer();
+      if (current_mode == NETWORK_MODE::XBOXLIVE) {
+        if (drawer) {
+          new xe::ui::HostNotificationWindow(
+              drawer, "Disconnected from Xbox Live", "Xbox Live", 0);
+        } else {
+          XELOGI("Disconnected from Xbox Live");
+        }
+      } else {
+        if (drawer) {
+          new xe::ui::HostNotificationWindow(
+              drawer, "Xbox Live is unavailable", "Xbox Live", 0);
+        } else {
+          XELOGI("Xbox Live is unavailable");
+        }
+      }
+    }
+    live_maintenance_.RecordDowngradeResult(
+        xbox_live_api->IsConnectedToServer());
   }
 
   if (!xbox_live_api->IsConnectedToServer()) {
@@ -1908,6 +1920,7 @@ void UserTracker::StopPeriodicMaintenance(uint64_t xuid) const {
   if (user->GetPeriodicMaintenanceTask()) {
     XELOGD(fmt::format("Stopped Periodic Maintenance: {:016X}", xuid));
     user->SetPeriodicMaintenanceTask({});
+    live_maintenance_.Reset();
   }
 }
 

@@ -88,9 +88,11 @@ class XLiveAPI {
 
   void BroadcastNetworkStatus() const;
 
-  void SetNetworkMode(uint32_t mode) const;
+  void SetNetworkMode(uint32_t mode);
 
-  bool SelectNetworkMode(uint32_t mode);
+  bool SelectNetworkMode(uint32_t mode, bool update_desired = true);
+
+  int32_t GetDesiredNetworkMode() const;
 
   void SetXHttp(bool state) const;
 
@@ -325,6 +327,8 @@ class XLiveAPI {
   sockaddr_in online_ip_ = {};
 
   std::atomic<InitState> initialized_{InitState::Pending};
+  std::atomic<int32_t> desired_network_mode_{NETWORK_MODE::OFFLINE};
+  std::atomic<uint64_t> mode_epoch_{0};
   net::XLiveInitController init_controller_;
   std::mutex network_state_mutex_;
 

@@ -18,6 +18,7 @@
 
 #include "xenia/xbox.h"
 
+#include "xenia/kernel/net/xlive_init_controller.h"
 #include "xenia/kernel/xam/user_profile.h"
 #include "xenia/kernel/xam/user_settings.h"
 
@@ -188,7 +189,7 @@ class UserTracker {
   std::set<uint64_t> tracked_xuids_;
 
   const std::chrono::seconds periodic_maintenance_interval_ = 5s;
-  std::atomic<bool> backend_avalability_ = false;
+  mutable net::XLiveMaintenanceController live_maintenance_;
 
   struct CaseInsensitive {
     bool operator()(const std::u16string lhs, const std::u16string rhs) const {

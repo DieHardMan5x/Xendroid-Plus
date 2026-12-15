@@ -327,10 +327,71 @@ void TestSourceWiring(const std::string& cpp_root) {
   const std::string refresh_mode =
       extract_between(xlive, "NETWORK_MODE XLiveAPI::RefreshNetworkMode(",
                       "XLiveAPI::InitState XLiveAPI::GetInitState()");
-  assert(refresh_mode.find("if (notify_live_change && !IsInitCancelled())") !=
+  assert(refresh_mode.find("adapter_manager->Initialize();") !=
+         std::string::npos);
+  assert(refresh_mode.find("wait_step < 260") != std::string::npos);
+  assert(refresh_mode.find("ProbeNat(") != std::string::npos);
+  assert(refresh_mode.find("mode_epoch_.load") != std::string::npos);
+  assert(refresh_mode.find("if (notify_live_change && !cancelled && !IsInitCancelled())") !=
          std::string::npos);
   assert(refresh_mode.find("NotifyLiveSigninChangeIfNeeded(prev_live)") !=
          std::string::npos);
+
+  const std::string get_whoami = extract_between(
+      xlive, "sockaddr_in XLiveAPI::Getwhoami(", "void XLiveAPI::DownloadPortMappings()");
+  assert(get_whoami.find("Get(endpoint, 12)") != std::string::npos);
+
+  const std::string get_xnaddr = extract_between(
+      xlive, "void XLiveAPI::IpGetConsoleXnAddr(",
+      "void XLiveAPI::GetXnAddrFromSessionObject(");
+  const std::string get_xnaddr_live = extract_between(
+      get_xnaddr, "if (user_tracker->LoggedInToLive() && xbl_api)",
+      "else if (GetCurrentNetworkMode() == NETWORK_MODE::LAN");
+  assert(get_xnaddr_live.find("adapter_local_ip.sin_addr") !=
+         std::string::npos);
+
+  assert(xlive.find("desired_network_mode_") != std::string::npos);
+  assert(xlive.find("XLiveAPI::GetDesiredNetworkMode()") != std::string::npos);
+  assert(xlive.find("mode_epoch_") != std::string::npos);
+
+  const std::string emulator_cc =
+      ReadFile(cpp_root + "/xenia/src/xenia/emulator.cc");
+  assert(emulator_cc.find("network_adapter_manager_->Initialize();") !=
+         std::string::npos);
+
+  const std::string adapter_hdr = ReadFile(
+      cpp_root + "/xenia/src/xenia/kernel/util/network_adapter_manager_android.h");
+  assert(adapter_hdr.find("GetSelectedAdapterLocalIP() const override;") !=
+         std::string::npos);
+  assert(adapter_hdr.find("IsSelectedAdapterWANRouting() const override;") !=
+         std::string::npos);
+
+  const std::string adapter_mgr = ReadFile(
+      cpp_root + "/xenia/src/xenia/kernel/util/network_adapter_manager_android.cc");
+  assert(adapter_mgr.find("adapter_mutex_") != std::string::npos);
+
+  const std::string periodic_maint = extract_between(
+      user_tracker, "void UserTracker::PeriodicMaintenance(",
+      "if (!xbox_live_api->IsConnectedToServer())");
+  assert(periodic_maint.find("GetDesiredNetworkMode()") != std::string::npos);
+  assert(periodic_maint.find("InitState::Pending") != std::string::npos);
+  assert(periodic_maint.find("live_maintenance_.Step(") != std::string::npos);
+  const auto recover_pos = periodic_maint.find("SelectNetworkMode(");
+  assert(recover_pos != std::string::npos);
+  assert(periodic_maint.find("static_cast<uint32_t>(desired_mode), false)",
+                             recover_pos) != std::string::npos);
+  assert(periodic_maint.find("SelectNetworkMode(NETWORK_MODE::LAN, false)") !=
+         std::string::npos);
+
+  const std::string stop_maint = extract_between(
+      user_tracker, "void UserTracker::StopPeriodicMaintenance(",
+      "void UserTracker::SetupDefaultProfileSettings(");
+  assert(stop_maint.find("live_maintenance_.Reset()") != std::string::npos);
+
+  const std::string xlive_dtor = extract_between(
+      xlive, "XLiveAPI::~XLiveAPI()", "void XLiveAPI::IpGetConsoleXnAddr(");
+  assert(xlive_dtor.find("SetCurrentNetworkMode(") != std::string::npos);
+  assert(xlive_dtor.find("desired_network_mode_.load") != std::string::npos);
 }
 
 }  // namespace
