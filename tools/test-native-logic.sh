@@ -281,6 +281,10 @@ done
 "${cxx[@]}" "${flags[@]}" -Werror "$test/xam_loader_util_test.cc" \
     -o "$build/xam_loader_util_test"
 "$build/xam_loader_util_test"
+# v0.5.6: XStorage backend compatibility filtering (RDR TU0 vs 2014 TMS archive).
+"${cxx[@]}" "${flags[@]}" -Werror "$test/xstorage_compat_test.cc" \
+    -o "$build/xstorage_compat_test"
+"$build/xstorage_compat_test"
 # v0.5.2 pre-merge: Lossless.dll PeImage::open status classification (NotInstalled vs UnreadableFile vs NotPE).
 cat > "$build/lsfg_dxbc_stub.cc" <<'EOF'
 #include "lsfg_dxbc.h"

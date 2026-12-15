@@ -30,6 +30,7 @@
 #include "xenia/kernel/xam/unmarshaller/xstorage_download_unmarshaller.h"
 #include "xenia/kernel/xam/unmarshaller/xstorage_enumerate_unmarshaller.h"
 #include "xenia/kernel/xam/unmarshaller/xstorage_upload_unmarshaller.h"
+#include "xenia/kernel/xam/xstorage_compat.h"
 #include "xenia/kernel/xam/xstorage_pagination.h"
 #include "xenia/kernel/xam/unmarshaller/xstring_verify_unmarshaller.h"
 #include "xenia/kernel/xam/unmarshaller/xuser_estimate_rank_for_ratings_unmarshaller.h"
@@ -72,6 +73,36 @@ template <std::ranges::viewable_range R>
 auto Paginate(R&& items, uint32_t start_index, uint32_t max_count) {
   return std::views::all(std::forward<R>(items)) |
          std::views::drop(start_index) | std::views::take(max_count);
+}
+
+struct ActiveXexBuildStamp {
+  uint32_t title_id = 0;
+  uint32_t pe_timestamp = 0;
+  uint32_t version_value = 0;
+  uint32_t base_version_value = 0;
+};
+
+ActiveXexBuildStamp GetActiveXexBuildStamp(KernelState* kernel_state) {
+  ActiveXexBuildStamp stamp;
+  if (!kernel_state) {
+    return stamp;
+  }
+  stamp.title_id = kernel_state->title_id();
+  auto exec_module = kernel_state->GetExecutableModule();
+  if (exec_module &&
+      exec_module->module_format() == UserModule::kModuleFormatXex) {
+    xex2_opt_checksum_timedatestamp* opt_ts = nullptr;
+    if (XSUCCEEDED(exec_module->GetOptHeader(XEX_HEADER_CHECKSUM_TIMESTAMP,
+                                             &opt_ts)) &&
+        opt_ts) {
+      stamp.pe_timestamp = opt_ts->timedatestamp;
+    }
+  }
+  if (auto* exec_info = kernel_state->GetExecutionInfo()) {
+    stamp.version_value = exec_info->version_value;
+    stamp.base_version_value = exec_info->base_version_value;
+  }
+  return stamp;
 }
 
 }  // namespace
@@ -1312,6 +1343,21 @@ X_HRESULT XLiveBaseApp::XStorageEnumerate(uint32_t buffer_ptr) {
       (cvars::xstorage_user_data_backend ||
        facility_type != X_STORAGE_FACILITY::FACILITY_PER_USER_TITLE);
 
+  const ActiveXexBuildStamp xex_stamp = GetActiveXexBuildStamp(kernel_state_);
+  if (route_backend && xam::ShouldSkipIncompatibleBackendXStorage(
+                           xex_stamp.title_id, host_enumeration_path_base,
+                           xex_stamp.pe_timestamp, xex_stamp.version_value,
+                           xex_stamp.base_version_value)) {
+    XELOGW(
+        "{}: skipping incompatible backend XStorage '{}' for title {:08X} "
+        "(xex timestamp={:08X}, version={:08X}, base={:08X}); falling back "
+        "to local XSTORAGE:",
+        __func__, host_enumeration_path_base, xex_stamp.title_id,
+        xex_stamp.pe_timestamp, xex_stamp.version_value,
+        xex_stamp.base_version_value);
+    route_backend = false;
+  }
+
   bool enumerated_backend = false;
 
   if (route_backend) {
@@ -1322,72 +1368,138 @@ X_HRESULT XLiveBaseApp::XStorageEnumerate(uint32_t buffer_ptr) {
     const uint32_t max_items = static_cast<uint32_t>(
         std::min<uint64_t>(requested_end, UINT32_MAX));
 
-    const auto enumeration_result =
+    auto enumeration_result =
         kernel_state_->GetXboxLiveAPI()->XStorageEnumerate(
             host_enumeration_path_base, max_items);
 
-    const auto& enumerated_files = enumeration_result.first;
+    auto* enumerated_files = enumeration_result.first.get();
     enumerated_backend =
-        enumeration_result.second && static_cast<bool>(enumerated_files);
+        enumeration_result.second && (enumerated_files != nullptr);
 
     if (enumerated_backend) {
-      const auto& backend_items = enumerated_files->Items();
-      const xam::XStoragePageRange page = xam::ComputeXStoragePageRange(
-          backend_items.size(), unmarshaller.StartingIndex(),
-          unmarshaller.MaxResultsToReturn(), available_to_return_items);
+      const auto filter_compatible =
+          [&](const XStorageFilesInfoObjectJSON& files,
+              std::vector<const XStorageFileInfoObjectJSON*>& out_items)
+          -> uint32_t {
+        out_items.clear();
+        const auto& raw_items = files.Items();
+        out_items.reserve(raw_items.size());
+        uint32_t skipped = 0;
+        for (const auto& item : raw_items) {
+          if (xam::ShouldSkipIncompatibleBackendXStorage(
+                  xex_stamp.title_id, item.FilePath(), xex_stamp.pe_timestamp,
+                  xex_stamp.version_value, xex_stamp.base_version_value)) {
+            ++skipped;
+            continue;
+          }
+          out_items.push_back(&item);
+        }
+        return skipped;
+      };
 
-      for (size_t page_offset = 0; page_offset < page.count; ++page_offset) {
-        const auto& entry = backend_items[page.start_index + page_offset];
-        const uint32_t item_index = static_cast<uint32_t>(page_offset);
+      std::vector<const XStorageFileInfoObjectJSON*> compatible_items;
+      uint32_t skipped_incompatible =
+          filter_compatible(*enumerated_files, compatible_items);
 
-      std::string filename = utf8::find_name_from_path(entry.FilePath(), '/');
+      // If filtering incompatible entries left fewer items than the requested
+      // window while more items exist on the server, refetch once with extra
+      // headroom so compatible trailing entries are not hidden when max_items
+      // is small (e.g. max_items == 1).
+      if (skipped_incompatible > 0 &&
+          compatible_items.size() < max_items &&
+          enumerated_files->TotalNumItems() > enumerated_files->Items().size()) {
+        const uint32_t retry_max = static_cast<uint32_t>(std::min<uint64_t>(
+            static_cast<uint64_t>(max_items) + skipped_incompatible,
+            enumerated_files->TotalNumItems()));
+        auto retry_result = kernel_state_->GetXboxLiveAPI()->XStorageEnumerate(
+            host_enumeration_path_base, retry_max);
+        if (retry_result.second && retry_result.first) {
+          enumeration_result = std::move(retry_result);
+          enumerated_files = enumeration_result.first.get();
+          skipped_incompatible =
+              filter_compatible(*enumerated_files, compatible_items);
+        }
+      }
 
-      // Path must use /
-      std::u16string guest_backend_item_path = xe::to_utf16(
-          ConvertHostServerPathToGuestServerPath(entry.FilePath()));
+      if (skipped_incompatible > 0) {
+        XELOGW(
+            "{}: filtered {} incompatible backend XStorage item(s) for title "
+            "{:08X} (xex timestamp={:08X}, version={:08X}, base={:08X})",
+            __func__, skipped_incompatible, xex_stamp.title_id,
+            xex_stamp.pe_timestamp, xex_stamp.version_value,
+            xex_stamp.base_version_value);
+        if (compatible_items.empty() &&
+            enumerated_files->TotalNumItems() <= skipped_incompatible) {
+          enumerated_backend = false;
+        }
+      }
 
-      char16_t* item_path_ptr =
-          std::to_address(items_path_name_array_ptr +
-                          (item_index * (X_ONLINE_MAX_PATHNAME_LENGTH)));
+      if (enumerated_backend) {
+        const xam::XStoragePageRange page = xam::ComputeXStoragePageRange(
+            compatible_items.size(), unmarshaller.StartingIndex(),
+            unmarshaller.MaxResultsToReturn(), available_to_return_items);
 
-      uint32_t item_path_address = memory_->HostToGuestVirtual(item_path_ptr);
+        for (size_t page_offset = 0; page_offset < page.count; ++page_offset) {
+          const auto& entry = *compatible_items[page.start_index + page_offset];
+          const uint32_t item_index = static_cast<uint32_t>(page_offset);
 
-      xe::string_util::copy_and_swap_truncating(
-          item_path_ptr, guest_backend_item_path, X_ONLINE_MAX_PATHNAME_LENGTH);
+          std::string filename =
+              utf8::find_name_from_path(entry.FilePath(), '/');
 
-      items_array_ptr[item_index].path_name = static_cast<uint16_t>(
-          xe::string_util::size_in_bytes(guest_backend_item_path));
-      items_array_ptr[item_index].path_name_ptr = item_path_address;
+          // Path must use /
+          std::u16string guest_backend_item_path = xe::to_utf16(
+              ConvertHostServerPathToGuestServerPath(entry.FilePath()));
 
-      items_array_ptr[item_index].title_id = entry.TitleID();
-      items_array_ptr[item_index].title_version = entry.TitleVersion();
-      items_array_ptr[item_index].owner_puid = entry.OwnerPUID();
-      items_array_ptr[item_index].country_id = entry.CountryID();
-      items_array_ptr[item_index].content_type = entry.ContentType();
-      items_array_ptr[item_index].storage_size =
-          entry.StorageSize();  // XStorageDownloadToMemory -> buffer_size
-                                // 464F07ED
-      items_array_ptr[item_index].installed_size =
-          entry.InstalledSize();  // XStorageDownloadToMemory -> buffer_size
-                                  // 45410914
-      items_array_ptr[item_index].ft_created =
-          static_cast<uint64_t>(entry.Created());
-      items_array_ptr[item_index].ft_last_modified =
-          static_cast<uint64_t>(entry.LastModified());
+          char16_t* item_path_ptr =
+              std::to_address(items_path_name_array_ptr +
+                              (item_index * (X_ONLINE_MAX_PATHNAME_LENGTH)));
 
-      results_ptr->num_items_returned += 1;
+          uint32_t item_path_address =
+              memory_->HostToGuestVirtual(item_path_ptr);
 
-      XELOGI("{}: Added storage item: {}", __func__, filename);
+          xe::string_util::copy_and_swap_truncating(
+              item_path_ptr, guest_backend_item_path,
+              X_ONLINE_MAX_PATHNAME_LENGTH);
+
+          items_array_ptr[item_index].path_name = static_cast<uint16_t>(
+              xe::string_util::size_in_bytes(guest_backend_item_path));
+          items_array_ptr[item_index].path_name_ptr = item_path_address;
+
+          items_array_ptr[item_index].title_id = entry.TitleID();
+          items_array_ptr[item_index].title_version = entry.TitleVersion();
+          items_array_ptr[item_index].owner_puid = entry.OwnerPUID();
+          items_array_ptr[item_index].country_id = entry.CountryID();
+          items_array_ptr[item_index].content_type = entry.ContentType();
+          items_array_ptr[item_index].storage_size =
+              entry.StorageSize();  // XStorageDownloadToMemory -> buffer_size
+                                    // 464F07ED
+          items_array_ptr[item_index].installed_size =
+              entry.InstalledSize();  // XStorageDownloadToMemory -> buffer_size
+                                      // 45410914
+          items_array_ptr[item_index].ft_created =
+              static_cast<uint64_t>(entry.Created());
+          items_array_ptr[item_index].ft_last_modified =
+              static_cast<uint64_t>(entry.LastModified());
+
+          results_ptr->num_items_returned += 1;
+
+          XELOGI("{}: Added storage item: {}", __func__, filename);
+        }
+
+        // 544307D1 reads the first item whenever the total is non-zero.
+        const uint32_t num_items_returned = results_ptr->num_items_returned;
+        const uint32_t raw_total = enumerated_files->TotalNumItems();
+        const uint32_t adjusted_total =
+            raw_total > skipped_incompatible
+                ? (raw_total - skipped_incompatible)
+                : 0;
+        const uint32_t total_num_items =
+            std::max(adjusted_total, num_items_returned);
+
+        results_ptr->total_num_items = num_items_returned ? total_num_items : 0;
+        result = X_E_SUCCESS;
+      }
     }
-
-    // 544307D1 reads the first item whenever the total is non-zero.
-    const uint32_t num_items_returned = results_ptr->num_items_returned;
-    const uint32_t total_num_items =
-        std::max(enumerated_files->TotalNumItems(), num_items_returned);
-
-    results_ptr->total_num_items = num_items_returned ? total_num_items : 0;
-    result = X_E_SUCCESS;
-  }
   }
 
   if (!route_backend || !enumerated_backend) {
@@ -1739,6 +1851,24 @@ X_HRESULT XLiveBaseApp::XStorageDownloadToMemory(uint32_t buffer_ptr,
       cvars::xstorage_backend &&
       (cvars::xstorage_user_data_backend ||
        facility_type != X_STORAGE_FACILITY::FACILITY_PER_USER_TITLE);
+
+  if (route_backend &&
+      facility_type == X_STORAGE_FACILITY::FACILITY_PER_TITLE) {
+    const ActiveXexBuildStamp xex_stamp = GetActiveXexBuildStamp(kernel_state_);
+    if (xam::ShouldSkipIncompatibleBackendXStorage(
+            xex_stamp.title_id, host_item_to_download_base,
+            xex_stamp.pe_timestamp, xex_stamp.version_value,
+            xex_stamp.base_version_value)) {
+      XELOGW(
+          "{}: skipping incompatible backend XStorage '{}' for title {:08X} "
+          "(xex timestamp={:08X}, version={:08X}, base={:08X}); falling back "
+          "to local XSTORAGE:",
+          __func__, host_item_to_download_base, xex_stamp.title_id,
+          xex_stamp.pe_timestamp, xex_stamp.version_value,
+          xex_stamp.base_version_value);
+      route_backend = false;
+    }
+  }
 
   if (route_backend) {
     const std::string host_item_to_download_path =

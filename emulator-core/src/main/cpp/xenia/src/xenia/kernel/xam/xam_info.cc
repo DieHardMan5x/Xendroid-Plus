@@ -503,7 +503,8 @@ dword_result_t XamLoaderGetLaunchData_entry(lpvoid_t buffer_ptr,
 }
 DECLARE_XAM_EXPORT1(XamLoaderGetLaunchData, kNone, kSketchy);
 
-void XamLoaderLaunchTitle_entry(lpstring_t raw_name_ptr, dword_t flags) {
+void XamLoaderLaunchTitle_entry(lpstring_t raw_name_ptr, dword_t flags,
+                                const ppc_context_t& ctx) {
   // Unowned, this frame never unwinds.
   auto* xam = kernel_state()->GetKernelModule<XamModule>("xam.xex").get();
 
@@ -535,10 +536,15 @@ void XamLoaderLaunchTitle_entry(lpstring_t raw_name_ptr, dword_t flags) {
       raw_name_addr, raw_name, loader_data.host_path, last_launch_utf8,
       has_default_xex_sibling);
 
+  const uint32_t caller_lr = ctx.value() ? static_cast<uint32_t>(ctx->lr) : 0u;
+  const uint32_t caller_sp =
+      ctx.value() ? static_cast<uint32_t>(ctx->r[1]) : 0u;
   XELOGI(
       "XamLoaderLaunchTitle: raw_name_addr={:08X}, raw_name='{}', flags={:08X}, "
-      "resolved_host='{}', resolved_module='{}'",
-      raw_name_addr, raw_name, flags.value(), resolved.host_path,
+      "lr={:08X}, sp={:08X}, launch_data_size={}, resolved_host='{}', "
+      "resolved_module='{}'",
+      raw_name_addr, raw_name, flags.value(), caller_lr, caller_sp,
+      loader_data.launch_data.size(), resolved.host_path,
       resolved.launch_module);
 
   if (resolved.action != LaunchTitleAction::kExitToDashboard) {

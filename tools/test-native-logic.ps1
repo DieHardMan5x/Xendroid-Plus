@@ -579,4 +579,15 @@ if (Test-Path $XamLoaderSrc) {
   $Passed++
 }
 
+# v0.5.6: XStorage backend compatibility filtering (RDR TU0 vs 2014 TMS archive).
+$XStorageCompatSrc = Join-Path $TestDir "xstorage_compat_test.cc"
+if (Test-Path $XStorageCompatSrc) {
+  $XStorageCompatExe = Join-Path $BuildDir "xstorage_compat_test.exe"
+  & $Compiler @CommonFlags "-Werror" $XStorageCompatSrc -o $XStorageCompatExe
+  if ($LASTEXITCODE -ne 0) { throw "Compile failed for xstorage_compat_test" }
+  & $XStorageCompatExe
+  if ($LASTEXITCODE -ne 0) { throw "Test failed: xstorage_compat_test" }
+  $Passed++
+}
+
 Write-Output "test-native-logic.ps1: PASS ($Passed suite(s) passed on Windows host via $Compiler)"
