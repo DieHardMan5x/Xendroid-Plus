@@ -216,11 +216,18 @@ int XSocket::Close() {
   }
 
   if (upnp_mapped_ && upnp_state_) {
-    upnp_state_->cancelled.store(true);
-    const uint16_t ext_port = upnp_state_->port.exchange(0);
-    if (ext_port != 0) {
-      net::NatTraversalService::Instance().RemoveUpnpMappingAsync(
-          ext_port, GetUPnPProtocol());
+    std::vector<uint16_t> ports_to_remove;
+    {
+      std::lock_guard<std::mutex> lock(upnp_state_->mutex);
+      upnp_state_->cancelled = true;
+      ports_to_remove.swap(upnp_state_->ports);
+    }
+    const std::string proto = GetUPnPProtocol();
+    for (const uint16_t ext_port : ports_to_remove) {
+      if (ext_port != 0) {
+        net::NatTraversalService::Instance().RemoveUpnpMappingAsync(ext_port,
+                                                                     proto);
+      }
     }
     upnp_mapped_ = false;
     upnp_state_.reset();
@@ -495,18 +502,34 @@ int XSocket::Connect(const XSOCKADDR_IN* name, int name_len) {
   const uint32_t dst_ip_host = ntohl(sa_in.address_ip.s_addr);
   const uint16_t dst_guest_port = sa_in.address_port.get();
 
-  if (systemlink::IsConsole(dst_ip_host)) {
-    sa_in.address_port = systemlink::HostPort(dst_guest_port);
-  } else if (auto offset = net::NatTraversalService::Instance().PortOffset();
-             offset != 0 &&
-             XLiveAPI::GetCurrentNetworkMode() == NETWORK_MODE::XBOXLIVE) {
-    sa_in.address_port =
-        net::NatTraversalService::Instance().TranslateGuestPort(dst_guest_port);
-  }
-
-  if (type_ == X_SOCK_DGRAM && !IsRfc1918OrLoopback(dst_ip_host) &&
-      XLiveAPI::GetCurrentNetworkMode() == NETWORK_MODE::XBOXLIVE) {
-    MaybeSendHolePunch(dst_ip_host, sa_in.address_port.get());
+  if (type_ == X_SOCK_DGRAM) {
+    if (systemlink::IsConsole(dst_ip_host)) {
+      sa_in.address_port = systemlink::HostPort(dst_guest_port);
+    } else if (XLiveAPI::GetCurrentNetworkMode() == NETWORK_MODE::XBOXLIVE) {
+      const net::XboxLiveSendPlan plan = ResolveXboxLiveUdpSendPlan(
+          dst_ip_host, dst_guest_port, /*consume_dual_send=*/false);
+      sa_in.address_port = plan.primary_port;
+      if (!IsRfc1918OrLoopback(dst_ip_host)) {
+        MaybeSendHolePunch(dst_ip_host, plan.primary_port);
+        if (plan.is_dual_send && plan.secondary_port != 0) {
+          MaybeSendHolePunch(dst_ip_host, plan.secondary_port);
+        }
+      }
+    }
+  } else {
+    // Stream sockets (HTTP/XHTTP on TCP 80/443 or LAN/Live) must only use
+    // explicit server port mappings and never shift privileged TCP ports.
+    if (systemlink::IsConsole(dst_ip_host)) {
+      sa_in.address_port = systemlink::HostPort(dst_guest_port);
+    } else if (XLiveAPI::GetCurrentNetworkMode() == NETWORK_MODE::XBOXLIVE &&
+               kernel_state() && kernel_state()->GetXboxLiveAPI()) {
+      const uint16_t mapped =
+          kernel_state()->GetXboxLiveAPI()->GetMappedConnectPort(
+              dst_guest_port);
+      if (mapped != 0) {
+        sa_in.address_port = mapped;
+      }
+    }
   }
 
   sockaddr addr = sa_in.to_host();
@@ -539,12 +562,20 @@ int XSocket::Bind(const XSOCKADDR_IN* name, int name_len) {
     return X_SOCKET_ERROR;
   }
 
-  const uint16_t shifted_port = systemlink::HostPort(original_port);
-  const uint16_t host_port =
-      (shifted_port != original_port)
-          ? shifted_port
-          : net::NatTraversalService::Instance().TranslateGuestPort(
-                original_port);
+  const bool is_xbox_live =
+      (XLiveAPI::GetCurrentNetworkMode() == NETWORK_MODE::XBOXLIVE);
+  uint16_t host_port = original_port;
+  if (original_port != 0) {
+    uint16_t mapped_bind = 0;
+    if (is_xbox_live && kernel_state() && kernel_state()->GetXboxLiveAPI()) {
+      mapped_bind =
+          kernel_state()->GetXboxLiveAPI()->GetMappedBindPort(original_port);
+    }
+    const uint16_t pre_offset_port =
+        (mapped_bind != 0) ? mapped_bind : original_port;
+    host_port =
+        net::NatTraversalService::Instance().TranslateGuestPort(pre_offset_port);
+  }
   port_shifted_ = (host_port != original_port);
   if (port_shifted_) {
     XELOGW("XSocket::Bind: remapping guest port {} -> host port {}",
@@ -603,24 +634,38 @@ int XSocket::Bind(const XSOCKADDR_IN* name, int name_len) {
   if ((cvars::upnp || systemlink::UpnpEnabled()) && host_bound_port_ != 0) {
     const uint16_t bind_port = host_bound_port_;
     const std::string proto = GetUPnPProtocol();
-    upnp_mapped_ = true;
-    auto state = std::make_shared<AsyncUpnpState>();
-    upnp_state_ = state;
-    net::NatTraversalService::Instance().EnsureUpnpMappingAsync(
-        bind_port, "", "", proto, [bind_port, proto, state](bool ok, uint16_t mapped_port) {
-          if (!ok) {
-            return;
-          }
-          const uint16_t effective_ext = mapped_port ? mapped_port : bind_port;
-          state->port.store(effective_ext);
-          if (state->cancelled.load()) {
-            const uint16_t claim = state->port.exchange(0);
-            if (claim != 0) {
-              net::NatTraversalService::Instance().RemoveUpnpMapping(claim,
-                                                                     proto);
-            }
-          }
-        });
+    const auto mapping_specs = net::ComputeUpnpMappingPlan(
+        bound_port_, bind_port, net::NatTraversalService::Instance().PortOffset(),
+        is_xbox_live);
+    if (!mapping_specs.empty()) {
+      upnp_mapped_ = true;
+      auto state = std::make_shared<AsyncUpnpState>();
+      upnp_state_ = state;
+      for (const auto& spec : mapping_specs) {
+        net::NatTraversalService::Instance().EnsureUpnpMappingAsync(
+            spec.internal_port, "", "", proto,
+            [spec, proto, state](bool ok, uint16_t mapped_port) {
+              if (!ok) {
+                return;
+              }
+              const uint16_t effective_ext =
+                  mapped_port ? mapped_port : spec.external_port;
+              bool already_cancelled = false;
+              {
+                std::lock_guard<std::mutex> lock(state->mutex);
+                already_cancelled = state->cancelled;
+                if (!already_cancelled && effective_ext != 0) {
+                  state->ports.push_back(effective_ext);
+                }
+              }
+              if (already_cancelled && effective_ext != 0) {
+                net::NatTraversalService::Instance().RemoveUpnpMapping(
+                    effective_ext, proto);
+              }
+            },
+            spec.external_port);
+      }
+    }
   }
 
   return X_ERROR_SUCCESS;
@@ -682,8 +727,25 @@ object_ref<XSocket> XSocket::Accept(XSOCKADDR_IN* name, int* name_len) {
   if (is_name_and_name_len_available) {
     name->to_guest(&sa);
     const uint32_t peer_ip = ntohl(name->address_ip.s_addr);
+    const uint16_t raw_port = name->address_port.get();
     if (systemlink::IsConsole(peer_ip)) {
-      name->address_port = systemlink::GuestPort(name->address_port.get());
+      name->address_port = systemlink::GuestPort(raw_port);
+    } else if (XLiveAPI::GetCurrentNetworkMode() == NETWORK_MODE::XBOXLIVE) {
+      uint16_t rev = 0;
+      if (kernel_state() && kernel_state()->GetXboxLiveAPI()) {
+        rev = kernel_state()->GetXboxLiveAPI()->GetReverseMappedConnectPort(
+            raw_port);
+        if (rev == 0) {
+          rev = kernel_state()->GetXboxLiveAPI()->GetReverseMappedBindPort(
+              raw_port);
+        }
+      }
+      if (type_ == X_SOCK_DGRAM) {
+        name->address_port =
+            net::TranslateXboxLiveInboundPort(raw_port, rev);
+      } else if (rev != 0) {
+        name->address_port = rev;
+      }
     }
     *name_len = xe::byte_swap(addrlen);
   }
@@ -808,9 +870,14 @@ bool XSocket::ProcessReceivedDatagram(uint8_t* buf, uint32_t buf_len,
     return true;
   }
 
-  // Drop non-blocking UDP hole-punch keepalives ("XDPN") before guest reads.
+  // Learn peer port even from UDP hole-punch keepalives ("XDPN") before drop.
   if (recv_len == 4 && buf[0] == 'X' && buf[1] == 'D' && buf[2] == 'P' &&
       buf[3] == 'N') {
+    if (!systemlink::IsConsole(sender_ip) &&
+        XLiveAPI::GetCurrentNetworkMode() == NETWORK_MODE::XBOXLIVE &&
+        sender_ip != 0 && sender_port != 0) {
+      RecordAndTranslateXboxLiveInboundPort(sender_ip, sender_port);
+    }
     *out_drop = true;
     return true;
   }
@@ -829,6 +896,11 @@ bool XSocket::ProcessReceivedDatagram(uint8_t* buf, uint32_t buf_len,
   if (systemlink::IsConsole(sender_ip)) {
     reinterpret_cast<sockaddr_in*>(from_sa)->sin_port =
         htons(systemlink::GuestPort(sender_port));
+  } else if (XLiveAPI::GetCurrentNetworkMode() == NETWORK_MODE::XBOXLIVE &&
+             sender_port != 0) {
+    const uint16_t guest_port =
+        RecordAndTranslateXboxLiveInboundPort(sender_ip, sender_port);
+    reinterpret_cast<sockaddr_in*>(from_sa)->sin_port = htons(guest_port);
   }
   return false;
 }
@@ -899,23 +971,94 @@ void XSocket::MaybeSendHolePunch(uint32_t dst_ipv4_host,
       0);
 }
 
+net::XboxLiveSendPlan XSocket::ResolveXboxLiveUdpSendPlan(
+    uint32_t dest_ipv4_host, uint16_t guest_dest_port, bool consume_dual_send) {
+  uint16_t mapped_port = 0;
+  if (kernel_state() && kernel_state()->GetXboxLiveAPI()) {
+    mapped_port = kernel_state()->GetXboxLiveAPI()->GetMappedConnectPort(
+        guest_dest_port);
+  }
+  if (mapped_port == 0) {
+    mapped_port =
+        net::NatTraversalService::Instance().TranslateGuestPort(guest_dest_port);
+  }
+
+  const uint64_t key =
+      (static_cast<uint64_t>(dest_ipv4_host) << 16) | guest_dest_port;
+  std::lock_guard<std::mutex> lock(peer_port_mutex_);
+  uint16_t learned_peer = 0;
+  if (auto it = learned_peer_ports_.find(key); it != learned_peer_ports_.end()) {
+    learned_peer = it->second;
+  }
+  uint32_t prior_dual = 0;
+  if (auto it = dual_send_counts_.find(key); it != dual_send_counts_.end()) {
+    prior_dual = it->second;
+  }
+  const net::XboxLiveSendPlan plan = net::ComputeXboxLiveSendPlan(
+      guest_dest_port, mapped_port, learned_peer, prior_dual);
+  if (consume_dual_send && plan.is_dual_send) {
+    if (dual_send_counts_.size() >= 256) {
+      dual_send_counts_.clear();
+    }
+    dual_send_counts_[key] = prior_dual + 1;
+  }
+  return plan;
+}
+
+uint16_t XSocket::RecordAndTranslateXboxLiveInboundPort(
+    uint32_t sender_ipv4_host, uint16_t actual_src_port) {
+  uint16_t reverse_mapped = 0;
+  if (kernel_state() && kernel_state()->GetXboxLiveAPI()) {
+    reverse_mapped =
+        kernel_state()->GetXboxLiveAPI()->GetReverseMappedConnectPort(
+            actual_src_port);
+    if (reverse_mapped == 0) {
+      reverse_mapped =
+          kernel_state()->GetXboxLiveAPI()->GetReverseMappedBindPort(
+              actual_src_port);
+    }
+  }
+  const uint16_t guest_port =
+      net::TranslateXboxLiveInboundPort(actual_src_port, reverse_mapped);
+  if (sender_ipv4_host != 0 && guest_port != 0 && actual_src_port != 0) {
+    const uint64_t key =
+        (static_cast<uint64_t>(sender_ipv4_host) << 16) | guest_port;
+    std::lock_guard<std::mutex> lock(peer_port_mutex_);
+    if (learned_peer_ports_.size() >= 256) {
+      learned_peer_ports_.clear();
+    }
+    learned_peer_ports_[key] = actual_src_port;
+  }
+  return guest_port;
+}
+
 bool XSocket::TrySendRoutedUdp(const uint8_t* buf, uint32_t buf_len,
                                const XSOCKADDR_IN& to, int* out_bytes_or_err,
-                               sockaddr* out_addr, bool* out_is_broadcast) {
+                               sockaddr* out_addr, bool* out_is_broadcast,
+                               uint16_t* out_mirror_port) {
+  if (out_mirror_port) {
+    *out_mirror_port = 0;
+  }
   const uint32_t dst_ip_host = ntohl(to.address_ip.s_addr);
   const uint16_t dst_guest_port = to.address_port.get();
-
-  uint16_t dst_host_port = dst_guest_port;
-  if (systemlink::IsConsole(dst_ip_host)) {
-    dst_host_port = systemlink::HostPort(dst_guest_port);
-  } else if (XLiveAPI::GetCurrentNetworkMode() == NETWORK_MODE::XBOXLIVE) {
-    dst_host_port = net::NatTraversalService::Instance().TranslateGuestPort(
-        dst_guest_port);
-  }
 
   const bool broadcast =
       systemlink::Enabled() && systemlink::IsBroadcast(dst_ip_host);
   *out_is_broadcast = broadcast;
+
+  uint16_t dst_host_port = dst_guest_port;
+  uint16_t mirror_port = 0;
+  if (systemlink::IsConsole(dst_ip_host)) {
+    dst_host_port = systemlink::HostPort(dst_guest_port);
+  } else if (!broadcast &&
+             XLiveAPI::GetCurrentNetworkMode() == NETWORK_MODE::XBOXLIVE) {
+    const net::XboxLiveSendPlan plan = ResolveXboxLiveUdpSendPlan(
+        dst_ip_host, dst_guest_port, /*consume_dual_send=*/true);
+    dst_host_port = plan.primary_port;
+    if (plan.is_dual_send) {
+      mirror_port = plan.secondary_port;
+    }
+  }
 
   if (type_ == X_SOCK_DGRAM && systemlink::P2pShouldWrap(dst_ip_host)) {
     if (buf_len > systemlink::p2p::kMaxPayload) {
@@ -987,6 +1130,13 @@ bool XSocket::TrySendRoutedUdp(const uint8_t* buf, uint32_t buf_len,
       !IsRfc1918OrLoopback(dst_ip_host) &&
       XLiveAPI::GetCurrentNetworkMode() == NETWORK_MODE::XBOXLIVE) {
     MaybeSendHolePunch(dst_ip_host, dst_host_port);
+    if (mirror_port != 0 && mirror_port != dst_host_port) {
+      MaybeSendHolePunch(dst_ip_host, mirror_port);
+    }
+  }
+
+  if (out_mirror_port && mirror_port != dst_host_port) {
+    *out_mirror_port = mirror_port;
   }
 
   XSOCKADDR_IN target = to;
@@ -1098,16 +1248,26 @@ int XSocket::PollWSASendTo(bool wait, WSASendToData send_async_data,
   int routed_ret = 0;
   bool is_broadcast = false;
 
+  uint16_t mirror_port = 0;
+
   if (send_async_data.to) {
     if (type_ == X_SOCK_DGRAM) {
       routed_handled = TrySendRoutedUdp(
           flat_payload.data(), static_cast<uint32_t>(flat_payload.size()),
-          *send_async_data.to, &routed_ret, &saddr, &is_broadcast);
+          *send_async_data.to, &routed_ret, &saddr, &is_broadcast, &mirror_port);
     } else {
       XSOCKADDR_IN target = *send_async_data.to;
       const uint32_t dst_ip = ntohl(target.address_ip.s_addr);
       if (systemlink::IsConsole(dst_ip)) {
         target.address_port = systemlink::HostPort(target.address_port.get());
+      } else if (XLiveAPI::GetCurrentNetworkMode() == NETWORK_MODE::XBOXLIVE &&
+                 kernel_state() && kernel_state()->GetXboxLiveAPI()) {
+        const uint16_t mapped =
+            kernel_state()->GetXboxLiveAPI()->GetMappedConnectPort(
+                target.address_port.get());
+        if (mapped != 0) {
+          target.address_port = mapped;
+        }
       }
       saddr = target.to_host();
       RouteLoopbackToBoundInterface(&saddr);
@@ -1131,6 +1291,14 @@ int XSocket::PollWSASendTo(bool wait, WSASendToData send_async_data,
       SendBroadcastFanOut(
           flat_payload.data(), static_cast<uint32_t>(flat_payload.size()),
           ntohs(reinterpret_cast<const sockaddr_in*>(&saddr)->sin_port));
+    } else if (result == X_ERROR_SUCCESS && mirror_port != 0 && !is_broadcast &&
+               !flat_payload.empty() && saddr_ptr) {
+      sockaddr_in mirror_sin = *reinterpret_cast<const sockaddr_in*>(&saddr);
+      mirror_sin.sin_port = htons(mirror_port);
+      transport_->SendTo(flat_payload.data(),
+                         static_cast<uint32_t>(flat_payload.size()),
+                         reinterpret_cast<const sockaddr*>(&mirror_sin),
+                         sizeof(mirror_sin));
     }
   }
 
@@ -1708,12 +1876,13 @@ int XSocket::SendTo(uint8_t* buf, uint32_t buf_len, uint32_t flags,
   sockaddr addr = {};
   sockaddr* addr_ptr = nullptr;
   bool is_broadcast = false;
+  uint16_t mirror_port = 0;
 
   if (to) {
     if (type_ == X_SOCK_DGRAM) {
       int routed_ret = 0;
       if (TrySendRoutedUdp(buf, buf_len, *to, &routed_ret, &addr,
-                           &is_broadcast)) {
+                           &is_broadcast, &mirror_port)) {
         BindImplicitly();
         return routed_ret;
       }
@@ -1722,6 +1891,14 @@ int XSocket::SendTo(uint8_t* buf, uint32_t buf_len, uint32_t flags,
       const uint32_t dst_ip = ntohl(target.address_ip.s_addr);
       if (systemlink::IsConsole(dst_ip)) {
         target.address_port = systemlink::HostPort(target.address_port.get());
+      } else if (XLiveAPI::GetCurrentNetworkMode() == NETWORK_MODE::XBOXLIVE &&
+                 kernel_state() && kernel_state()->GetXboxLiveAPI()) {
+        const uint16_t mapped =
+            kernel_state()->GetXboxLiveAPI()->GetMappedConnectPort(
+                target.address_port.get());
+        if (mapped != 0) {
+          target.address_port = mapped;
+        }
       }
       addr = target.to_host();
       RouteLoopbackToBoundInterface(&addr);
@@ -1738,6 +1915,12 @@ int XSocket::SendTo(uint8_t* buf, uint32_t buf_len, uint32_t flags,
     SendBroadcastFanOut(
         buf, buf_len,
         ntohs(reinterpret_cast<const sockaddr_in*>(addr_ptr)->sin_port));
+  } else if (ret >= 0 && mirror_port != 0 && !is_broadcast && addr_ptr) {
+    sockaddr_in mirror_sin = *reinterpret_cast<const sockaddr_in*>(addr_ptr);
+    mirror_sin.sin_port = htons(mirror_port);
+    transport_->SendTo(buf, buf_len,
+                       reinterpret_cast<const sockaddr*>(&mirror_sin),
+                       sizeof(mirror_sin));
   }
 
   if (ret >= 0 && systemlink::Enabled() && to) {
@@ -1798,8 +1981,24 @@ int XSocket::GetPeerName(XSOCKADDR_IN* name, socklen_t* name_len) {
 
   name->to_guest(&addr);
   const uint32_t peer_ip = ntohl(name->address_ip.s_addr);
+  const uint16_t raw_port = name->address_port.get();
   if (systemlink::IsConsole(peer_ip)) {
-    name->address_port = systemlink::GuestPort(name->address_port.get());
+    name->address_port = systemlink::GuestPort(raw_port);
+  } else if (XLiveAPI::GetCurrentNetworkMode() == NETWORK_MODE::XBOXLIVE) {
+    uint16_t rev = 0;
+    if (kernel_state() && kernel_state()->GetXboxLiveAPI()) {
+      rev = kernel_state()->GetXboxLiveAPI()->GetReverseMappedConnectPort(
+          raw_port);
+      if (rev == 0) {
+        rev = kernel_state()->GetXboxLiveAPI()->GetReverseMappedBindPort(
+            raw_port);
+      }
+    }
+    if (type_ == X_SOCK_DGRAM) {
+      name->address_port = net::TranslateXboxLiveInboundPort(raw_port, rev);
+    } else if (rev != 0) {
+      name->address_port = rev;
+    }
   }
   return X_ERROR_SUCCESS;
 }
@@ -1818,7 +2017,9 @@ int XSocket::GetSockName(XSOCKADDR_IN* name, socklen_t* name_len) {
   }
 
   name->to_guest(&addr);
-  if (port_shifted_) {
+  if (port_shifted_ && bound_port_ != 0) {
+    name->address_port = bound_port_;
+  } else if (port_shifted_) {
     name->address_port = systemlink::GuestPort(name->address_port.get());
   }
   return X_ERROR_SUCCESS;

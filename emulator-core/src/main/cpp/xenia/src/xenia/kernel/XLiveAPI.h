@@ -130,6 +130,12 @@ class XLiveAPI {
 
   uint16_t GetMappedConnectPort(uint16_t external_port) const;
   uint16_t GetMappedBindPort(uint16_t guest_port) const;
+  uint16_t GetReverseMappedConnectPort(uint16_t host_port) const;
+  uint16_t GetReverseMappedBindPort(uint16_t host_port) const;
+
+  std::string ResolvePublicIpString() const;
+  static void CachePeerXnAddr(uint32_t ip_net_order, uint64_t mac_u64,
+                              uint64_t session_id);
 
   void clearXnaddrCache();
 

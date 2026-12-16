@@ -646,4 +646,15 @@ foreach ($Entry in @(
   $Passed++
 }
 
+# v0.6.0 Wave 1.5: Netplay session discovery, port routing, UPnP & UDP loopback E2E.
+$V060NetplaySrc = Join-Path $TestDir "v060_netplay_session_join_e2e_test.cc"
+if (Test-Path $V060NetplaySrc) {
+  $V060NetplayExe = Join-Path $BuildDir "v060_netplay_session_join_e2e_test.exe"
+  & $Compiler @CommonFlags "-Werror" $V060NetplaySrc "-lws2_32" -o $V060NetplayExe
+  if ($LASTEXITCODE -ne 0) { throw "Compile failed for v060_netplay_session_join_e2e_test" }
+  & $V060NetplayExe $Cpp
+  if ($LASTEXITCODE -ne 0) { throw "Test failed: v060_netplay_session_join_e2e_test" }
+  $Passed++
+}
+
 Write-Output "test-native-logic.ps1: PASS ($Passed suite(s) passed on Windows host via $Compiler)"

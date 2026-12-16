@@ -59,18 +59,21 @@ class NatTraversalService {
       bool check_upnp = true);
   stun::ProbeResult LastStunResult() const;
 
-  // Discovers UPnP IGD and maps internal_port -> external port (with offset).
+  // Discovers UPnP IGD and maps internal_port -> preferred_external_port (or
+  // internal_port when preferred_external_port == 0, without adding offset).
   bool EnsureUpnpMapping(uint16_t internal_port,
                          const std::string& local_v4 = "",
                          const std::string& local_v6 = "",
                          const std::string& protocol = "UDP",
-                         uint16_t* mapped_external_port_out = nullptr);
+                         uint16_t* mapped_external_port_out = nullptr,
+                         uint16_t preferred_external_port = 0);
   bool RemoveUpnpMapping(uint16_t external_port,
                          const std::string& protocol = "UDP");
   void EnsureUpnpMappingAsync(
       uint16_t internal_port, const std::string& local_v4 = "",
       const std::string& local_v6 = "", const std::string& protocol = "UDP",
-      std::function<void(bool, uint16_t)> on_done = {});
+      std::function<void(bool, uint16_t)> on_done = {},
+      uint16_t preferred_external_port = 0);
   void RemoveUpnpMappingAsync(uint16_t external_port,
                               const std::string& protocol = "UDP");
   bool UpnpMapped() const;

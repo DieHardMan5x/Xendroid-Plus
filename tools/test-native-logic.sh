@@ -307,6 +307,8 @@ EOF
 "$build/v060_live_patch_controller_test"
 "${cxx[@]}" "${flags[@]}" -Werror "$test/v060_pm4_nop_skipper_test.cc" -o "$build/v060_pm4_nop_skipper_test"
 "$build/v060_pm4_nop_skipper_test"
+"${cxx[@]}" "${flags[@]}" -Werror "$test/v060_netplay_session_join_e2e_test.cc" -o "$build/v060_netplay_session_join_e2e_test"
+"$build/v060_netplay_session_join_e2e_test" "$cpp"
 for entry in \
     "v060_audio_pacer_exact_test:0" \
     "v060_batched_log_sink_test:1" \

@@ -170,14 +170,9 @@ std::string NatTraversalService::ProbeNatWithUpnpJson(
 bool NatTraversalService::EnsureUpnpMapping(
     uint16_t internal_port, const std::string& local_v4,
     const std::string& local_v6, const std::string& protocol,
-    uint16_t* mapped_external_port_out) {
+    uint16_t* mapped_external_port_out, uint16_t preferred_external_port) {
   if (internal_port == 0) {
     return false;
-  }
-  uint16_t offset = 0;
-  {
-    std::lock_guard<std::mutex> lock(mutex_);
-    offset = port_offset_;
   }
   if (!local_v6.empty()) {
     upnp_.SetLocalIpv6(local_v6);
@@ -188,9 +183,8 @@ bool NatTraversalService::EnsureUpnpMapping(
       return false;
     }
   }
-  const uint32_t pref = static_cast<uint32_t>(internal_port) + offset;
   const uint16_t preferred_ext =
-      (pref > 0 && pref <= 65535u) ? static_cast<uint16_t>(pref) : internal_port;
+      (preferred_external_port != 0) ? preferred_external_port : internal_port;
   const bool ok = upnp_.AddPortMapping(internal_port, preferred_ext, protocol,
                                        "Xendroid System Link",
                                        mapped_external_port_out);
@@ -209,7 +203,8 @@ bool NatTraversalService::RemoveUpnpMapping(uint16_t external_port,
 void NatTraversalService::EnsureUpnpMappingAsync(
     uint16_t internal_port, const std::string& local_v4,
     const std::string& local_v6, const std::string& protocol,
-    std::function<void(bool, uint16_t)> on_done) {
+    std::function<void(bool, uint16_t)> on_done,
+    uint16_t preferred_external_port) {
   if (internal_port == 0 || shutting_down_.load()) {
     return;
   }
@@ -221,7 +216,7 @@ void NatTraversalService::EnsureUpnpMappingAsync(
     ++active_async_ops_;
   }
   std::thread([this, internal_port, local_v4, local_v6, protocol,
-               on_done = std::move(on_done)]() {
+               on_done = std::move(on_done), preferred_external_port]() {
     struct ScopeGuard {
       NatTraversalService* svc;
       ~ScopeGuard() {
@@ -239,7 +234,7 @@ void NatTraversalService::EnsureUpnpMappingAsync(
     const bool ok =
         !shutting_down_.load() &&
         EnsureUpnpMapping(internal_port, local_v4, local_v6, protocol,
-                          &mapped_port);
+                          &mapped_port, preferred_external_port);
     if (on_done && !shutting_down_.load()) {
       on_done(ok, mapped_port);
     }

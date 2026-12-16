@@ -84,8 +84,11 @@ void Property::WriteToGuest(XUSER_PROPERTY* property) const {
     property->data.data.binary.size =
         static_cast<uint32_t>(extended_data_.size());
 
-    memcpy(kernel_memory()->TranslateVirtual(property->data.data.binary.ptr),
-           extended_data_.data(), extended_data_.size());
+    if (!extended_data_.empty() && property->data.data.binary.ptr) {
+      std::memcpy(
+          kernel_memory()->TranslateVirtual(property->data.data.binary.ptr),
+          extended_data_.data(), extended_data_.size());
+    }
   } else {
     memcpy(&property->data, &data_, sizeof(X_USER_DATA));
   }

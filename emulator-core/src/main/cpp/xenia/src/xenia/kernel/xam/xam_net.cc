@@ -26,6 +26,7 @@
 #include "xenia/kernel/guest_scheduler.h"
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/net/nat_traversal.h"
+#include "xenia/kernel/net/netplay_session_routing.h"
 #include "xenia/kernel/systemlink.h"
 #include "xenia/kernel/util/net_utils.h"
 #include "xenia/kernel/util/network_adapter_manager_interface.h"
@@ -942,7 +943,38 @@ dword_result_t NetDll_XNetXnAddrToInAddr_entry(dword_t caller,
   }
 
   if (mode == NETWORK_MODE::XBOXLIVE) {
-    in_addr->s_addr = xn_addr->inaOnline.s_addr;
+    uint32_t self_pub_net = 0;
+    uint32_t self_lan_net = 0;
+    if (kernel_state() && kernel_state()->GetXboxLiveAPI()) {
+      self_pub_net =
+          kernel_state()->GetXboxLiveAPI()->OnlineIP().sin_addr.s_addr;
+      if (self_pub_net == 0) {
+        const std::string resolved_pub =
+            kernel_state()->GetXboxLiveAPI()->ResolvePublicIpString();
+        ::in_addr parsed = {};
+        if (inet_pton(AF_INET, resolved_pub.c_str(), &parsed) == 1) {
+          self_pub_net = parsed.s_addr;
+        }
+      }
+    }
+    if (const std::optional<::in_addr> iface = GetBoundInterfaceAddress()) {
+      self_lan_net = iface->s_addr;
+    }
+
+    if (net::ShouldPreferLanHairpinIp(ntohl(self_pub_net),
+                                      ntohl(xn_addr->inaOnline.s_addr),
+                                      ntohl(self_lan_net),
+                                      ntohl(xn_addr->ina.s_addr))) {
+      in_addr->s_addr = xn_addr->ina.s_addr;
+    } else {
+      in_addr->s_addr = xn_addr->inaOnline.s_addr;
+    }
+  }
+
+  if (in_addr->s_addr != 0) {
+    XLiveAPI::CachePeerXnAddr(in_addr->s_addr,
+                              MacAddress(xn_addr->abEnet).to_uint64(),
+                              xid ? XNKIDtoUint64(xid) : 0);
   }
 
   return X_ERROR_SUCCESS;
@@ -1781,7 +1813,7 @@ dword_result_t NetDll_XNetQosLookup_entry(
     }
 
     // If COMPLETE or TARGET_CONTACTED flag is then set event.
-    if (qos->count > 0) {
+    if (qos->count > 0 && event_handle) {
       xboxkrnl::xeNtSetEvent(event_handle, nullptr);
     }
   };
@@ -2450,12 +2482,6 @@ dword_result_t NetDll_bind_entry(dword_t caller, dword_t socket_handle,
     return -1;
   }
 
-  const auto network_adapter =
-      kernel_state()->emulator()->GetNetworkAdapterManager();
-
-  const std::string local_ip =
-      network_adapter->GetSelectedAdapterLocalIPString();
-
   int status = socket->Bind(name, namelen);
   if (status == X_SOCKET_ERROR) {
     XThread::SetLastError(socket->XWSAGetLastError());
@@ -2464,18 +2490,7 @@ dword_result_t NetDll_bind_entry(dword_t caller, dword_t socket_handle,
     return -1;
   }
 
-  uint16_t upnp_internal_port = socket->host_bound_port();
-  if (cvars::upnp && name) {
-    const uint16_t mapped_internal_port =
-        kernel_state()->GetXboxLiveAPI()->GetMappedBindPort(name->address_port);
-    if (mapped_internal_port) {
-      upnp_internal_port = mapped_internal_port;
-      net::NatTraversalService::Instance().EnsureUpnpMappingAsync(
-          upnp_internal_port, local_ip, "", socket->GetUPnPProtocol());
-    }
-  }
-
-  XELOGNET("Bind port {}", upnp_internal_port);
+  XELOGNET("Bind port {}", socket->host_bound_port());
 
   return 0;
 }

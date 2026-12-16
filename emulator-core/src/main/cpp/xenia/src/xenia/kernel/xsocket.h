@@ -20,10 +20,12 @@
 #include <mutex>
 #include <queue>
 #include <set>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
 #include "xenia/base/byte_order.h"
+#include "xenia/kernel/net/netplay_session_routing.h"
 #include "xenia/kernel/socket_transport.h"
 #include "xenia/kernel/xobject.h"
 
@@ -287,10 +289,16 @@ class XSocket : public XObject {
   // directly (P2P ICE or XDR1 relay), false when transport_ send should proceed.
   bool TrySendRoutedUdp(const uint8_t* buf, uint32_t buf_len,
                         const XSOCKADDR_IN& to, int* out_bytes_or_err,
-                        sockaddr* out_addr, bool* out_is_broadcast);
+                        sockaddr* out_addr, bool* out_is_broadcast,
+                        uint16_t* out_mirror_port = nullptr);
   void SendBroadcastFanOut(const uint8_t* buf, uint32_t buf_len,
                            uint16_t dst_host_port);
   void MaybeSendHolePunch(uint32_t dst_ipv4_host, uint16_t dst_host_port);
+  net::XboxLiveSendPlan ResolveXboxLiveUdpSendPlan(uint32_t dest_ipv4_host,
+                                                   uint16_t guest_dest_port,
+                                                   bool consume_dual_send);
+  uint16_t RecordAndTranslateXboxLiveInboundPort(uint32_t sender_ipv4_host,
+                                                 uint16_t actual_src_port);
 
   // Unwraps XDP2/XDL2 loopback and XDR1 relay datagrams, checks OwnBroadcast.
   bool ProcessReceivedDatagram(uint8_t* buf, uint32_t buf_len, int* bytes_io,
@@ -316,11 +324,16 @@ class XSocket : public XObject {
   uint16_t host_bound_port_ = 0;
   bool port_shifted_ = false;
   struct AsyncUpnpState {
-    std::atomic<uint16_t> port{0};
-    std::atomic<bool> cancelled{false};
+    std::mutex mutex;
+    std::vector<uint16_t> ports;
+    bool cancelled = false;
   };
   bool upnp_mapped_ = false;
   std::shared_ptr<AsyncUpnpState> upnp_state_;
+
+  std::mutex peer_port_mutex_;
+  std::unordered_map<uint64_t, uint16_t> learned_peer_ports_;
+  std::unordered_map<uint64_t, uint32_t> dual_send_counts_;
 
   bool broadcast_socket_ = false;
   bool listening_ = false;
