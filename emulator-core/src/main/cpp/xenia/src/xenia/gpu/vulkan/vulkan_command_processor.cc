@@ -137,6 +137,9 @@ DECLARE_bool(vulkan_shared_memory_bda);
 DECLARE_bool(vulkan_msaa_4x_as_2x2);
 DECLARE_bool(occlusion_query_full_counters);
 DECLARE_bool(occlusion_query_viz);
+DECLARE_string(readback_resolve);
+DECLARE_uint32(zerofg_fps_limit);
+DECLARE_path(storage_root);
 
 DEFINE_bool(
     vulkan_memexport_vs_compute, true,
@@ -441,6 +444,15 @@ DEFINE_int32(
     "created. Prevents Qualcomm kgsl ringbuffer allocation failures (-12) on "
     "fragmented 4-6 GB devices. -1: on Qualcomm proprietary 50 with <= 4.5 GB "
     "RAM, 200 with <= 6.5 GB RAM, 0 with more; 0 on other drivers.",
+    "GPU");
+
+DEFINE_int32(
+    vulkan_submission_max_resolves, -1,
+    "End and submit the current command buffer once it reaches this many "
+    "resolves (outside an open render pass). Prevents kgsl GPU timeout / "
+    "VK_ERROR_DEVICE_LOST during resolve bursts (>= 24 resolves/submission, "
+    "e.g. Forza Horizon 2 on Adreno 830/Turnip). -1: 24 on Adreno 8xx Turnip, "
+    "0 elsewhere.",
     "GPU");
 
 DEFINE_int32(
@@ -1238,6 +1250,7 @@ void VulkanCommandProcessor::ClearCaches() {
   if (pipeline_cache_) {
     pipeline_cache_->InvalidateShaderLoadWatchCache();
   }
+  ps_writes_color_every_path_cache_.clear();
 }
 
 void VulkanCommandProcessor::WaitUntilGpuIdleForBench() {
@@ -1483,6 +1496,7 @@ bool VulkanCommandProcessor::Restore(ByteStream* stream) {
   uma_readback_last_read_frame_.clear();
   uma_readbacks_in_submission_ = false;
   uma_readback_signal_submission_ = 0;
+  ps_writes_color_every_path_cache_.clear();
   ResetMemexportPages();
   sysconst_dirty_tracker_.InvalidateAll();
   sysconst_memo_.valid = false;
@@ -3213,6 +3227,21 @@ bool VulkanCommandProcessor::SetupContext() {
       XELOGI("Vulkan: submissions ended at {} commands (RAM={} MiB)",
              submission_max_commands_, ram_mb);
     }
+    submission_max_resolves_ = EffectiveSubmissionMaxResolves(
+        uint32_t(device_properties.driverID), device_properties.deviceName,
+        cvars::vulkan_submission_max_resolves);
+    submission_resolve_cap_cuts_ = 0;
+    if (submission_max_resolves_) {
+      XELOGI("Vulkan: submissions capped at {} resolves ({})",
+             submission_max_resolves_, device_properties.deviceName);
+    }
+  }
+  {
+    VkPhysicalDeviceProperties phys_props = {};
+    vulkan_device->vulkan_instance()->functions().vkGetPhysicalDeviceProperties(
+        vulkan_device->physical_device(), &phys_props);
+    viewport_subpixel_bits_ = phys_props.limits.viewportSubPixelBits;
+    fractional_viewport_origin_supported_ = viewport_subpixel_bits_ >= 4;
   }
 
   // Per-submission GPU timestamps for frame time breakdown diagnostics,
@@ -3406,6 +3435,7 @@ void VulkanCommandProcessor::ShutdownContext() {
   uma_readback_last_read_frame_.clear();
   uma_readbacks_in_submission_ = false;
   uma_readback_signal_submission_ = 0;
+  ps_writes_color_every_path_cache_.clear();
 
   ShutdownZPDQueryResources();
   zpd_host_query_pool_.reset();
@@ -8574,6 +8604,54 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
             ? draw_util::GetNormalizedColorMask(
                   regs, pixel_shader->writes_color_targets())
             : 0;
+    // has207/xenia-edge cbefe2b6e: if >= 2 active color targets share an EDRAM
+    // base, prefer the latest target guaranteed written on every PS path.
+    if (normalized_color_mask && pixel_shader) {
+      uint32_t active_color_bits = 0;
+      for (uint32_t i = 0; i < xenos::kMaxColorRenderTargets; ++i) {
+        if (normalized_color_mask & (uint32_t(0b1111) << (4 * i))) {
+          active_color_bits |= uint32_t(1) << i;
+        }
+      }
+      if ((active_color_bits & (active_color_bits - 1)) != 0) {
+        bool any_alias = false;
+        uint32_t bases[xenos::kMaxColorRenderTargets] = {};
+        for (uint32_t i = 0; i < xenos::kMaxColorRenderTargets; ++i) {
+          if (!(active_color_bits & (uint32_t(1) << i))) {
+            continue;
+          }
+          bases[i] = regs.Get<reg::RB_COLOR_INFO>(
+                             reg::RB_COLOR_INFO::rt_register_indices[i])
+                         .color_base;
+          for (uint32_t j = 0; j < i; ++j) {
+            if ((active_color_bits & (uint32_t(1) << j)) &&
+                bases[j] == bases[i]) {
+              any_alias = true;
+              break;
+            }
+          }
+          if (any_alias) {
+            break;
+          }
+        }
+        if (any_alias) {
+          const uint64_t ps_hash = pixel_shader->ucode_data_hash();
+          auto it = ps_writes_color_every_path_cache_.find(ps_hash);
+          uint32_t every_path_mask = 0;
+          if (it != ps_writes_color_every_path_cache_.end()) {
+            every_path_mask = it->second;
+          } else {
+            every_path_mask = draw_util::ComputeColorTargetsWrittenOnEveryPath(
+                pixel_shader->ucode_data().data(),
+                pixel_shader->ucode_data().size());
+            ps_writes_color_every_path_cache_.emplace(ps_hash, every_path_mask);
+          }
+          normalized_color_mask =
+              draw_util::ResolveAliasedColorRenderTargetsMask(
+                  regs, normalized_color_mask, every_path_mask);
+        }
+      }
+    }
     // Vita3K 956454c5c (gated by vulkan_skip_unobservable_draws): skip draws
     // with no observable output (no memexport, no active occlusion/VIZ query,
     // no color write, no depth write, and no stencil write).
@@ -9659,7 +9737,8 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
       host_render_targets_used &&
           (render_target_cache_->depth_float24_convert_in_pixel_shader() ||
            cvars::vulkan_fable2_float24_depth),
-      host_render_targets_used, pixel_shader && pixel_shader->writes_depth());
+      host_render_targets_used, pixel_shader && pixel_shader->writes_depth(),
+      fractional_viewport_origin_supported_);
   gviargs.SetupRegisterValues(regs);
 
   if (gviargs == previous_viewport_info_args_) {
@@ -10838,13 +10917,18 @@ void VulkanCommandProcessor::UpdateSubmissionGpuCost(
 }
 
 void VulkanCommandProcessor::EndSubmissionIfTooLarge() {
-  if ((!submission_gpu_budget_ns_ && !submission_max_commands_) ||
+  if ((!submission_gpu_budget_ns_ && !submission_max_commands_ &&
+       !submission_max_resolves_) ||
       !submission_open_ || scratch_buffer_used_) {
     return;
   }
   const char* reason = nullptr;
   uint64_t cuts = 0;
-  if (submission_max_commands_ &&
+  if (submission_max_resolves_ && !in_render_pass_ &&
+      submission_work_.resolves >= submission_max_resolves_) {
+    reason = "vulkan_submission_max_resolves";
+    cuts = ++submission_resolve_cap_cuts_;
+  } else if (submission_max_commands_ &&
       draws_since_submission_ + submission_work_.resolves +
               submission_work_.texture_loads +
               submission_in_progress_.dispatch_count >=
@@ -11329,6 +11413,19 @@ bool VulkanCommandProcessor::IssueCopy() {
     return false;
   }
   ++submission_work_.resolves;
+
+  // A6 (v0.6.0): Split resolve bursts (>= 24 resolves/submission on Adreno
+  // 8xx / Turnip) once the resolve finishes outside any open render pass.
+  struct ResolveBurstSplitGuard {
+    VulkanCommandProcessor* cp;
+    ~ResolveBurstSplitGuard() {
+      if (cp->submission_max_resolves_ && !cp->in_render_pass_ &&
+          cp->submission_open_ && !cp->scratch_buffer_used_ &&
+          cp->submission_work_.resolves >= cp->submission_max_resolves_) {
+        cp->EndSubmissionIfTooLarge();
+      }
+    }
+  } resolve_burst_split_guard{this};
 
   // Push debug marker for resolve operation.
   if (debug_markers_enabled_) {
@@ -12722,6 +12819,90 @@ void VulkanCommandProcessor::LogRecentSubmissions(const char* context) {
         s.resolve_count, s.last_vs_hash, s.last_ps_hash,
         uint32_t(s.last_render_pass_key));
   }
+  WriteDeviceLostDiagnosticReport(context, FormatDeviceLostDiagnosticSummary());
+}
+
+std::string VulkanCommandProcessor::FormatDeviceLostDiagnosticSummary() const {
+  std::string out;
+  out.reserve(2048);
+  const ui::vulkan::VulkanDevice* const vulkan_device = GetVulkanDevice();
+  const uint32_t title_id = kernel_state_ ? kernel_state_->title_id() : 0u;
+  out += fmt::format(
+      "[GPU_DEVICE_LOST_REPORT]\n"
+      "title_id=0x{:08X}\n"
+      "frame={} submission_current={} submission_completed={}\n"
+      "async_submit_worker={} draw_resolution_scale={}x{} "
+      "submission_max_resolves={}\n",
+      title_id, frame_current_, GetCurrentSubmission(),
+      GetCompletedSubmission(), async_submit_worker_active_ ? 1 : 0,
+      render_target_cache_ ? render_target_cache_->draw_resolution_scale_x()
+                           : 0u,
+      render_target_cache_ ? render_target_cache_->draw_resolution_scale_y()
+                           : 0u,
+      submission_max_resolves_);
+  if (vulkan_device) {
+    const auto& props = vulkan_device->properties();
+    out += fmt::format(
+        "device_name={}\n"
+        "vendor_id=0x{:04X} device_id=0x{:04X} driver_id={} "
+        "driver_name={} driver_info={}\n"
+        "api_version=0x{:08X} driver_version=0x{:08X}\n",
+        props.deviceName, props.vendorID, props.deviceID,
+        uint32_t(props.driverID), props.driverName, props.driverInfo,
+        props.apiVersion, props.driverVersion);
+  }
+  out += fmt::format(
+      "render_target_path={} readback_resolve={} zerofg_fps_limit={}\n"
+      "recent_submissions:\n",
+      cvars::render_target_path, cvars::readback_resolve,
+      cvars::zerofg_fps_limit);
+  for (size_t i = 0; i < kSubmissionHistorySize; ++i) {
+    const SubmissionSummary& s =
+        submission_history_[(submission_history_next_ + i) %
+                            kSubmissionHistorySize];
+    if (!s.submission_index) {
+      continue;
+    }
+    out += fmt::format(
+        "  sub={} frame={} draws={} dispatches={} resolves={} "
+        "VS={:016X} PS={:016X} RP=0x{:08X}\n",
+        s.submission_index, s.frame_index, s.draw_count, s.dispatch_count,
+        s.resolve_count, s.last_vs_hash, s.last_ps_hash,
+        uint32_t(s.last_render_pass_key));
+  }
+  if (submission_open_) {
+    const SubmissionSummary& s = submission_in_progress_;
+    out += fmt::format(
+        "  sub={} frame={} (in-progress) draws={} dispatches={} resolves={} "
+        "VS={:016X} PS={:016X} RP=0x{:08X}\n",
+        s.submission_index, s.frame_index, s.draw_count, s.dispatch_count,
+        s.resolve_count, s.last_vs_hash, s.last_ps_hash,
+        uint32_t(s.last_render_pass_key));
+  }
+  return out;
+}
+
+void VulkanCommandProcessor::WriteDeviceLostDiagnosticReport(
+    const char* context, const std::string& summary) const {
+  if (cvars::storage_root.empty()) {
+    return;
+  }
+  const std::filesystem::path report_path =
+      cvars::storage_root / "gpu_device_lost_report.txt";
+  const std::string path_utf8 = xe::path_to_utf8(report_path);
+  FILE* f = std::fopen(path_utf8.c_str(), "wb");
+  if (!f) {
+    return;
+  }
+  if (context) {
+    const std::string header = fmt::format("context={}\n", context);
+    std::fwrite(header.data(), 1, header.size(), f);
+  }
+  if (!summary.empty()) {
+    std::fwrite(summary.data(), 1, summary.size(), f);
+  }
+  std::fflush(f);
+  std::fclose(f);
 }
 
 void VulkanCommandProcessor::CheckSubmissionCompletionAndDeviceLoss(
@@ -14397,7 +14578,44 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
     }
   }
 
+  // A2 (v0.6.0): Safe submission boundary check for reactive kD24S8 aliasing
+  // promotion. Never runs while a submission or render pass is open.
+  if (!submission_open_ && !in_render_pass_ && !scratch_buffer_used_ &&
+      render_target_cache_ &&
+      render_target_cache_->HasPendingDepthUnorm24AliasingPromotion()) {
+    ApplyPendingDepthUnorm24AliasingPromotion();
+  }
+
   return true;
+}
+
+void VulkanCommandProcessor::ApplyPendingDepthUnorm24AliasingPromotion() {
+  if (submission_open_ || in_render_pass_ || scratch_buffer_used_ ||
+      !render_target_cache_ ||
+      !render_target_cache_->HasPendingDepthUnorm24AliasingPromotion()) {
+    return;
+  }
+  if (!AwaitAllQueueOperationsCompletion()) {
+    return;
+  }
+  DrainSubmitWorker();
+  if (pipeline_cache_) {
+    pipeline_cache_->AwaitPipelineCompletion();
+  }
+  if (!render_target_cache_->ApplyPendingDepthUnorm24AliasingPromotion()) {
+    return;
+  }
+  if (pipeline_cache_) {
+    pipeline_cache_->InvalidateDepthUnorm24Pipelines();
+  }
+  current_guest_graphics_pipeline_ = nullptr;
+  current_guest_graphics_pipeline_handle_ = VK_NULL_HANDLE;
+  current_guest_graphics_pipeline_layout_ = nullptr;
+  current_external_graphics_pipeline_ = VK_NULL_HANDLE;
+  current_external_compute_pipeline_ = VK_NULL_HANDLE;
+  XELOGI(
+      "VulkanCommandProcessor: Completed one-shot safe-boundary kD24S8 -> "
+      "VK_FORMAT_D32_SFLOAT_S8_UINT aliasing promotion");
 }
 
 void VulkanCommandProcessor::FlushClearCachesNow() {
@@ -14572,8 +14790,10 @@ void VulkanCommandProcessor::UpdateDynamicState(
   // Viewport.
   VkViewport viewport;
   if (viewport_info.xy_extent[0] && viewport_info.xy_extent[1]) {
-    viewport.x = float(viewport_info.xy_offset[0]);
-    viewport.y = float(viewport_info.xy_offset[1]);
+    viewport.x =
+        float(viewport_info.xy_offset[0]) + viewport_info.xy_offset_fraction[0];
+    viewport.y =
+        float(viewport_info.xy_offset[1]) + viewport_info.xy_offset_fraction[1];
     viewport.width = float(viewport_info.xy_extent[0]);
     viewport.height = float(viewport_info.xy_extent[1]);
   } else {

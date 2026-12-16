@@ -579,6 +579,12 @@ void CommandProcessor::Shutdown() {
   ShutdownPm4IbCache();
   ShutdownStrictZpdReadWatch();
 
+  if (pm4_nop_skip_stats_.skipped_runs > 0) {
+    XELOGI("GPU CP: skipped {} Type-2/zero NOP runs ({} words total)",
+           pm4_nop_skip_stats_.skipped_runs,
+           pm4_nop_skip_stats_.skipped_words);
+  }
+
   cpu_hint_last_swap_ns_.store(0, std::memory_order_relaxed);
   if (kernel_state_ && kernel_state_->guest_scheduler()) {
     kernel_state_->guest_scheduler()->TickAdpfHint(false, 0);
@@ -2202,9 +2208,16 @@ void CommandProcessor::Pause() {
   });
 
   if (!fence->WaitFor(std::chrono::milliseconds(1000))) {
+    const BlockingPacketTelemetry telem = SnapshotBlockingPacketTelemetry();
     XELOGW(
         "CommandProcessor: the worker did not reach the pause in 1 s; it "
-        "parks when it gets there, unless resumed first");
+        "parks when it gets there, unless resumed first "
+        "(blocking_opcode=0x{:02X} wrm_addr=0x{:08X} wrm_ref=0x{:08X} "
+        "wrm_mask=0x{:08X} wrm_last_val=0x{:08X} rptr=0x{:X} wptr=0x{:X} "
+        "ib_depth={})",
+        telem.opcode, telem.wait_reg_mem_addr, telem.wait_reg_mem_ref,
+        telem.wait_reg_mem_mask, telem.wait_reg_mem_last_val, read_ptr_index_,
+        write_ptr_index_.load(std::memory_order_relaxed), ib_call_depth_);
   }
 }
 
@@ -3222,6 +3235,38 @@ bool CommandProcessor::PrepareVIZDraw(uint32_t token) {
   }
   viz_draw_predicate_ = {};
   return true;
+}
+
+uint32_t CommandProcessor::ReadVIZQueryStatus(uint32_t reg_addr) {
+  if (reg_addr != XE_GPU_REG_PA_SC_VIZ_QUERY_STATUS_0 &&
+      reg_addr != XE_GPU_REG_PA_SC_VIZ_QUERY_STATUS_1) {
+    return reg_addr < RegisterFile::kRegisterCount
+               ? register_file_->values[reg_addr]
+               : 0u;
+  }
+  if (cvars::occlusion_query_viz && viz_pending_resolves_ > 0) {
+    const uint32_t base_id =
+        (reg_addr == XE_GPU_REG_PA_SC_VIZ_QUERY_STATUS_1) ? 32u : 0u;
+    auto find_pending_submission = [&]() -> uint64_t {
+      uint64_t max_sub = 0;
+      for (uint32_t i = 0; i < 32u; ++i) {
+        const VIZQuery& query = viz_queries_[base_id + i];
+        if (!query.resolved && !query.active && query.pending_segments > 0) {
+          max_sub = std::max(max_sub, query.last_segment_end_submission);
+        }
+      }
+      return max_sub;
+    };
+    if (find_pending_submission() != 0) {
+      PumpQueryResolves();
+      const uint64_t pending_sub = find_pending_submission();
+      if (pending_sub != 0) {
+        AwaitVIZQueryResolve(pending_sub);
+        PumpQueryResolves();
+      }
+    }
+  }
+  return register_file_->values[reg_addr];
 }
 
 void CommandProcessor::ReturnFromWait() {}

@@ -66,6 +66,8 @@ object SettingsSchema {
             b("Vulkan", "vulkan_graphics_pipeline_library", "Graphics pipeline library (VK_EXT_GPL)", true),
             l("Vulkan", "vulkan_android_present_divisor", "Swapchain size divisor", "0",
                 "0" to "Auto", "1" to "Native panel", "2" to "Half (÷2)", "3" to "Third (÷3)"),
+            b("Vulkan", "vulkan_depth_unorm24_auto_aliasing_fallback", "Auto-fallback D24S8 aliasing to F32S8", true),
+            b("Vulkan", "vulkan_force_api_1_1", "Force Vulkan 1.1 compatibility profile", false),
         )),
 
         SettingsCategory("Video", listOf(
@@ -174,6 +176,7 @@ object SettingsSchema {
                 "android" to "android", "nop" to "nop"),
             l("HID", "jit_frame_start", "Just-in-time frame start", "0",
                 "0" to "Off", "1" to "Always on", "2" to "Auto (-20 ms latency)"),
+            b("HID", "input_press_latch", "Latch brief button taps between polls", true),
         )),
 
         SettingsCategory("Memory", listOf(
@@ -272,9 +275,11 @@ object SettingsSchema {
             // Upstream accuracy features that only a few titles need but cost shader performance
             // in every title. Off = pre-upstream behaviour.
             b("GPU", "texture_gradient_exp_bias", "Accuracy: per-axis gradient LOD bias", false),
-            b("GPU", "texture_integer_num_format", "Accuracy: integer num_format texture scaling", false),
+            b("GPU", "texture_integer_num_format", "Accuracy: integer num_format texture scaling", true),
             b("GPU", "accurate_resolve_number_formats", "Accuracy: resolve number formats and gamma", false),
-            b("GPU", "resolve_copy_dest_number_packing", "Accuracy: full-resolve destination packing", false),
+            b("GPU", "accurate_resolve_number_formats_auto", "Accuracy: lazy on-demand HDR resolve shaders", true),
+            b("GPU", "resolve_copy_dest_number_packing", "Accuracy: full-resolve destination packing", true),
+            b("GPU", "gpu_skip_type2_nop_runs", "Skip contiguous PM4 Type-2 NOP runs", true),
             b("GPU", "log_ringbuffer_kickoff_initiator_bts", "Log ringbuffer kickoff initiator BTs", false),
             i("GPU", "texture_cache_memory_limit_hard", "Texture cache hard limit (MB)", 768, 512, 4096),
             i("GPU", "gpu_stall_spin_iterations", "GPU stall spin iterations", 32, 0, 512),

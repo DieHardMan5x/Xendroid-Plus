@@ -4,6 +4,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -19,12 +21,15 @@ import androidx.compose.ui.unit.dp
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.launch
 import xendroid.compose.R
 import xendroid.compose.bundle.BundleException
 import xendroid.compose.bundle.DataBundle
 import xendroid.compose.bundle.DataBundleIo
 import xendroid.compose.bundle.ImportPlan
+import xendroid.compose.data.OrphanArtifactCleaner
+import xendroid.compose.data.PreferencesStore
 import xendroid.compose.ui.design.LocalXdToast
 import xendroid.compose.ui.design.NoteTone
 import xendroid.compose.ui.design.Xd
@@ -191,6 +196,7 @@ fun XdUserDataCard() {
 }
 
 /** Automatic LRU cache budget across shaders, per-title utility drives, and compiled modules. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun XdCacheBudgetCard() {
     val context = LocalContext.current
@@ -243,9 +249,53 @@ fun XdCacheBudgetCard() {
             },
             enabled = !busy,
         )
-        if (selected != xendroid.compose.core.CacheBudgetPreset.UNLIMITED) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (selected != xendroid.compose.core.CacheBudgetPreset.UNLIMITED) {
+                XdButton(
+                    stringResource(R.string.cache_budget_trim_now),
+                    onClick = {
+                        if (busy) return@XdButton
+                        busy = true
+                        scope.launch {
+                            try {
+                                val result = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                    try {
+                                        xendroid.compose.core.StorageAccess.acquire().use {
+                                            val root = resolveCacheRoot()
+                                            val cleared = xendroid.compose.core.ShaderCaches.trimAllCachesToBudget(
+                                                root,
+                                                budgetBytes = selected.bytes,
+                                            )
+                                            val updated = xendroid.compose.core.ShaderCaches.measureAllCaches(root).totalBytes
+                                            cleared to updated
+                                        }
+                                    } catch (_: xendroid.compose.archive.ContentBusyException) {
+                                        null
+                                    }
+                                }
+                                if (result == null) {
+                                    toast.show(context.getString(R.string.cache_budget_busy))
+                                } else {
+                                    val (cleared, updated) = result
+                                    usageBytes = updated
+                                    toast.show(
+                                        if (cleared.bytes > 0L) context.getString(R.string.cache_budget_trimmed, formatCacheSize(cleared.bytes))
+                                        else context.getString(R.string.cache_budget_within_limit),
+                                    )
+                                }
+                            } finally {
+                                busy = false
+                            }
+                        }
+                    },
+                    size = XdButtonSize.SM,
+                    kind = XdButtonKind.GHOST,
+                    icon = XdIcons.trash,
+                    enabled = !busy,
+                )
+            }
             XdButton(
-                stringResource(R.string.cache_budget_trim_now),
+                stringResource(R.string.cache_clean_orphans_now),
                 onClick = {
                     if (busy) return@XdButton
                     busy = true
@@ -255,26 +305,64 @@ fun XdCacheBudgetCard() {
                                 try {
                                     xendroid.compose.core.StorageAccess.acquire().use {
                                         val root = resolveCacheRoot()
-                                        val cleared = xendroid.compose.core.ShaderCaches.trimAllCachesToBudget(
-                                            root,
-                                            budgetBytes = selected.bytes,
+                                        val appCtx = context.applicationContext
+                                        val prefs = PreferencesStore(appCtx)
+                                        val remainingRoots = prefs.gameDirPaths.firstOrNull().orEmpty()
+                                        val remainingTitleIds: Set<String> = if (remainingRoots.isEmpty()) {
+                                            emptySet()
+                                        } else {
+                                            val repo = xendroid.compose.data.GameLibraryRepository(
+                                                appContext = appCtx,
+                                                prefs = prefs,
+                                                metadata = xendroid.compose.core.GameMetadataSource(),
+                                                iconCache = xendroid.compose.data.IconCache(appCtx.cacheDir),
+                                                metadataCache = xendroid.compose.data.GameMetadataCache(appCtx.cacheDir),
+                                                covers = xendroid.compose.data.CoverStore(java.io.File(appCtx.filesDir, "covers")),
+                                                titles = xendroid.compose.data.TitleRegistry(java.io.File(appCtx.filesDir, "library")),
+                                            )
+                                            when (val scan = repo.scan()) {
+                                                is xendroid.compose.data.GameLibraryRepository.ScanResult.Games -> {
+                                                    if (scan.unavailableRoots.isNotEmpty() || scan.truncated) {
+                                                        return@withContext ManualOrphanOutcome.Unavailable
+                                                    }
+                                                    scan.games.mapNotNullTo(HashSet()) { it.titleId }
+                                                }
+                                                xendroid.compose.data.GameLibraryRepository.ScanResult.NoFolder -> emptySet()
+                                                xendroid.compose.data.GameLibraryRepository.ScanResult.PermissionLost -> {
+                                                    return@withContext ManualOrphanOutcome.Unavailable
+                                                }
+                                            }
+                                        }
+                                        val report = OrphanArtifactCleaner.cleanOrphans(
+                                            remainingRoots = remainingRoots,
+                                            remainingLibraryTitleIds = remainingTitleIds,
+                                            cacheDir = appCtx.cacheDir,
+                                            shaderCacheRoot = root,
+                                            coversDir = java.io.File(appCtx.filesDir, "covers"),
+                                            activeTitleId = null,
                                         )
                                         val updated = xendroid.compose.core.ShaderCaches.measureAllCaches(root).totalBytes
-                                        cleared to updated
+                                        ManualOrphanOutcome.Cleaned(report, updated)
                                     }
                                 } catch (_: xendroid.compose.archive.ContentBusyException) {
-                                    null
+                                    ManualOrphanOutcome.Busy
                                 }
                             }
-                            if (result == null) {
-                                toast.show(context.getString(R.string.cache_budget_busy))
-                            } else {
-                                val (cleared, updated) = result
-                                usageBytes = updated
-                                toast.show(
-                                    if (cleared.bytes > 0L) context.getString(R.string.cache_budget_trimmed, formatCacheSize(cleared.bytes))
-                                    else context.getString(R.string.cache_budget_within_limit),
-                                )
+                            when (result) {
+                                ManualOrphanOutcome.Busy -> toast.show(context.getString(R.string.cache_budget_busy))
+                                ManualOrphanOutcome.Unavailable -> toast.show(context.getString(R.string.cache_clean_orphans_unavailable))
+                                is ManualOrphanOutcome.Cleaned -> {
+                                    usageBytes = result.updatedBytes
+                                    val report = result.report
+                                    toast.show(
+                                        if (report.hasChanges) {
+                                            val count = maxOf(report.totalRemovedFiles, report.removedMetadataEntries)
+                                            context.getString(R.string.xd_orphan_cleaned_toast, count, formatCacheSize(report.reclaimedBytes))
+                                        } else {
+                                            context.getString(R.string.cache_clean_orphans_none)
+                                        },
+                                    )
+                                }
                             }
                         } finally {
                             busy = false
@@ -313,4 +401,13 @@ fun XdUpdateChannelOption(shown: Boolean = updateRepository() != null) {
             UpdateChannel.OFF -> R.string.upd_off
         }) }, channel, { channel = it; setUpdateChannel(context, it) })
     }
+}
+
+private sealed interface ManualOrphanOutcome {
+    data object Busy : ManualOrphanOutcome
+    data object Unavailable : ManualOrphanOutcome
+    data class Cleaned(
+        val report: xendroid.compose.data.OrphanCleanupReport,
+        val updatedBytes: Long,
+    ) : ManualOrphanOutcome
 }

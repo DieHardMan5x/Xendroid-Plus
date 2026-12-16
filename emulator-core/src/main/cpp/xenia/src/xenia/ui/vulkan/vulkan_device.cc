@@ -322,13 +322,18 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
   // Libraries such as the Vulkan Memory Allocator also may expect a minor
   // version that is known to them.
   const uint32_t unclamped_api_version = properties.apiVersion;
+  const bool force_api_1_1 =
+      vulkan_instance->forced_api_1_1() || cvars::vulkan_force_api_1_1;
+  const uint32_t instance_ceiling =
+      vulkan_instance->api_version() >= VK_MAKE_API_VERSION(0, 1, 1, 0)
+          ? (force_api_1_1 ? VK_MAKE_API_VERSION(0, 1, 1, 0)
+                           : kHighestUsedApiMinorVersion)
+          : VK_MAKE_API_VERSION(0, 1, 0, 0);
   const uint32_t clamped_api_minor_version = std::min(
       VK_MAKE_API_VERSION(VK_API_VERSION_VARIANT(unclamped_api_version),
                           VK_API_VERSION_MAJOR(unclamped_api_version),
                           VK_API_VERSION_MINOR(unclamped_api_version), 0),
-      vulkan_instance->api_version() >= VK_MAKE_API_VERSION(0, 1, 1, 0)
-          ? kHighestUsedApiMinorVersion
-          : VK_MAKE_API_VERSION(0, 1, 0, 0));
+      instance_ceiling);
   properties.apiVersion =
       VK_MAKE_API_VERSION(VK_API_VERSION_VARIANT(clamped_api_minor_version),
                           VK_API_VERSION_MAJOR(clamped_api_minor_version),
@@ -465,8 +470,11 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
   if (get_physical_device_properties2_supported) {
     // #238.
     XE_UI_VULKAN_STRUCT_EXTENSION(EXT_memory_budget)
-    // #208. GPU readiness for Source-first ZeroFG ingest submissions.
-    XE_UI_VULKAN_LOCAL_PROMOTED_EXTENSION(KHR_timeline_semaphore, 1, 2)
+    // #208. GPU readiness for Source-first ZeroFG ingest submissions (Vulkan
+    // 1.2+ tier; Vulkan 1.1 compatibility profile uses VkFence cleanly).
+    if (properties.apiVersion >= VK_MAKE_API_VERSION(0, 1, 2, 0)) {
+      XE_UI_VULKAN_LOCAL_PROMOTED_EXTENSION(KHR_timeline_semaphore, 1, 2)
+    }
   }
   if (properties.apiVersion >= VK_MAKE_API_VERSION(0, 1, 1, 0)) {
     // #414.
@@ -750,6 +758,12 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
         if (!std::strcmp(supported_extension.extensionName,
                          VK_GOOGLE_DISPLAY_TIMING_EXTENSION_NAME)) {
           zerofg_display_timing_available = true;
+        }
+        // Passive telemetry only: detect VK_QCOM_tile_shading without
+        // requesting or enabling it.
+        if (!std::strcmp(supported_extension.extensionName,
+                         "VK_QCOM_tile_shading")) {
+          device->properties_.qcomTileShadingAdvertised = true;
         }
         if (presenter_device) {
           const char* name = supported_extension.extensionName;
@@ -3276,6 +3290,71 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
         backend.qcom_selectable_cubic_weights_supported,
         backend.qcom_cubic_clamp_advertised,
         backend.qcom_cubic_range_clamp_supported, format_summary);
+  }
+  // Compute formal VulkanCapabilityTier profile once from finalized device
+  // properties and extensions. Preserves 100% of Vulkan 1.2/1.3 fast paths;
+  // enforces clean compatibility gates on kTier11Minimal.
+  {
+    VulkanCapabilityTierInput tier_input;
+    tier_input.instance_api_version = vulkan_instance->api_version();
+    tier_input.physical_device_api_version = properties.apiVersion;
+    tier_input.force_api_1_1 = force_api_1_1;
+    tier_input.has_spirv_1_4 = device->extensions_.ext_1_2_KHR_spirv_1_4;
+    tier_input.mali_cap_spirv_1_3 = device->properties_.maliCapSpirv13;
+    tier_input.has_buffer_device_address =
+        device->properties_.bufferDeviceAddress;
+    tier_input.has_dynamic_rendering = device->properties_.dynamicRendering;
+    tier_input.has_dynamic_rendering_local_read =
+        device->properties_.dynamicRenderingLocalRead;
+    tier_input.has_synchronization2 =
+        device->properties_.synchronization2 &&
+        (device->vkCmdPipelineBarrier2_ != nullptr);
+    tier_input.has_timeline_semaphore =
+        device->properties_.timelineSemaphore &&
+        (device->vkGetSemaphoreCounterValue_ != nullptr) &&
+        (device->vkWaitSemaphores_ != nullptr);
+    tier_input.has_shader_object = device->properties_.shaderObject;
+    tier_input.has_descriptor_buffer = device->properties_.descriptorBuffer;
+    tier_input.has_shader_clip_distance =
+        device->properties_.shaderClipDistance;
+    tier_input.qcom_tile_shading_advertised =
+        device->properties_.qcomTileShadingAdvertised;
+
+    device->capability_profile_ = ComputeVulkanCapabilityTier(tier_input);
+    const auto& cap = device->capability_profile_;
+    if (cap.tier == VulkanCapabilityTier::kTier11Minimal) {
+      device->properties_.bufferDeviceAddress = false;
+      device->properties_.dynamicRendering = false;
+      device->properties_.dynamicRenderingLocalRead = false;
+      device->properties_.synchronization2 = false;
+      device->properties_.timelineSemaphore = false;
+      device->properties_.shaderObject = false;
+      device->properties_.descriptorBuffer = false;
+      XELOGW(
+          "VulkanDevice: Vulkan 1.1 compatibility profile active "
+          "(classic render passes, ZeroFG unavailable, SPIR-V {} target, "
+          "forced={})",
+          SpirvTargetVersionName(cap.max_spirv_version), force_api_1_1);
+    }
+    if (device->properties_.qcomTileShadingAdvertised) {
+      XELOGI(
+          "VulkanDevice: telemetry: VK_QCOM_tile_shading advertised on '{}' "
+          "(passive detection only; extension not enabled)",
+          properties.deviceName);
+    }
+    XELOGI(
+        "VulkanDevice: capability_tier={} api={}.{} max_spirv={} bda={} "
+        "dr={} drlr={} sync2={} timeline={} shader_obj={} desc_buf={} "
+        "zerofg={} qcom_tile_shading_advertised={}",
+        VulkanCapabilityTierName(cap.tier),
+        VulkanApiMajor(cap.effective_api_version),
+        VulkanApiMinor(cap.effective_api_version),
+        SpirvTargetVersionName(cap.max_spirv_version),
+        cap.allow_buffer_device_address, cap.allow_dynamic_rendering,
+        cap.allow_dynamic_rendering_local_read, cap.allow_synchronization2,
+        cap.allow_timeline_semaphore, cap.allow_shader_object,
+        cap.allow_descriptor_buffer, cap.allow_zerofg,
+        cap.qcom_tile_shading_detected);
   }
   return device;
 }

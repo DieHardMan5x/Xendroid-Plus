@@ -30,6 +30,7 @@ import xendroid.compose.ui.design.xdBackdrop
 import xendroid.compose.R
 import xendroid.compose.ui.about.DeviceInfo
 import xendroid.compose.ui.design.LocalXdToast
+import xendroid.compose.ui.design.NoteTone
 import xendroid.compose.ui.design.Xd
 import xendroid.compose.ui.design.XdButton
 import xendroid.compose.ui.design.XdButtonKind
@@ -57,6 +58,7 @@ fun NoVulkanScreen(onQuit: () -> Unit) {
                 Text(stringResource(R.string.xd_nv_title), style = XdText.h1, color = c.fg)
             }
             Text(stringResource(R.string.xd_nv_text), style = XdText.body, color = c.fg2)
+            XdNote(stringResource(R.string.xd_nv_vk11_banner), tone = NoteTone.INFO, icon = XdIcons.info)
             checks.forEach { CheckLine(it) }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 XdButton(stringResource(R.string.lib_quit), onQuit, kind = XdButtonKind.PRIMARY)

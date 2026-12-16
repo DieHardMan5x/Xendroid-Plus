@@ -8,6 +8,7 @@
  */
 
 #include "xenia/gpu/texture_info.h"
+#include "xenia/gpu/gpu_accuracy_helpers.h"
 #include "xenia/base/logging.h"
 #include "xenia/base/xxhash.h"
 
@@ -65,9 +66,11 @@ bool TextureInfo::Prepare(const xe_gpu_texture_fetch_t& fetch,
   }
   info.pitch = fetch.pitch << 5;
 
-  info.mip_min_level = fetch.mip_min_level;
-  info.mip_max_level =
-      std::max(uint32_t(fetch.mip_min_level), uint32_t(fetch.mip_max_level));
+  // has207/xenia-edge d4406a27a: when MipMinLevel > MipMaxLevel, Xenos clamps
+  // LOD to MipMaxLevel (not expanding MipMaxLevel up to MipMinLevel).
+  info.mip_max_level = fetch.mip_max_level;
+  info.mip_min_level =
+      ClampMipMinToMax(uint32_t(fetch.mip_min_level), info.mip_max_level);
 
   info.is_tiled = fetch.tiled;
   info.has_packed_mips = fetch.packed_mips;
@@ -78,6 +81,7 @@ bool TextureInfo::Prepare(const xe_gpu_texture_fetch_t& fetch,
   // We've gotten this far and mip_address is zero, assume no extra mips.
   if (info.mip_max_level > 0 && !info.memory.mip_address) {
     info.mip_max_level = 0;
+    info.mip_min_level = 0;
   }
 
   assert_true(info.mip_min_level <= info.mip_max_level);

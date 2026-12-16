@@ -20,6 +20,7 @@
 #include "xenia/cpu/xex_module.h"
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/util/shim_utils.h"
+#include "xenia/kernel/xboxkrnl/xboxkrnl_memory_validate.h"
 #include "xenia/kernel/xboxkrnl/xboxkrnl_private.h"
 #include "xenia/xbox.h"
 
@@ -55,20 +56,24 @@ uint32_t ToXdkProtectFlags(uint32_t protect) {
 }
 
 uint32_t FromXdkProtectFlags(uint32_t protect) {
-  uint32_t result = 0;
-  if ((protect & X_PAGE_READONLY) | (protect & X_PAGE_EXECUTE_READ)) {
-    result = kMemoryProtectRead;
-  } else if ((protect & X_PAGE_READWRITE) |
-             (protect & X_PAGE_EXECUTE_READWRITE)) {
-    result = kMemoryProtectRead | kMemoryProtectWrite;
-  }
-  if (protect & X_PAGE_NOCACHE) {
-    result |= kMemoryProtectNoCache;
-  }
-  if (protect & X_PAGE_WRITECOMBINE) {
-    result |= kMemoryProtectWriteCombine;
-  }
-  return result;
+  static_assert(memory_validate::kXdkPageNoAccess == X_PAGE_NOACCESS);
+  static_assert(memory_validate::kXdkPageReadOnly == X_PAGE_READONLY);
+  static_assert(memory_validate::kXdkPageReadWrite == X_PAGE_READWRITE);
+  static_assert(memory_validate::kXdkPageExecute == X_PAGE_EXECUTE);
+  static_assert(memory_validate::kXdkPageExecuteRead == X_PAGE_EXECUTE_READ);
+  static_assert(memory_validate::kXdkPageExecuteReadWrite ==
+                X_PAGE_EXECUTE_READWRITE);
+  static_assert(memory_validate::kXdkPageNoCache == X_PAGE_NOCACHE);
+  static_assert(memory_validate::kXdkPageWriteCombine == X_PAGE_WRITECOMBINE);
+  static_assert(memory_validate::kXdkMemLargePages == X_MEM_LARGE_PAGES);
+  static_assert(memory_validate::kXdkMem16MbPages == X_MEM_16MB_PAGES);
+  static_assert(memory_validate::kHostMemProtectRead == kMemoryProtectRead);
+  static_assert(memory_validate::kHostMemProtectWrite == kMemoryProtectWrite);
+  static_assert(memory_validate::kHostMemProtectNoCache ==
+                kMemoryProtectNoCache);
+  static_assert(memory_validate::kHostMemProtectWriteCombine ==
+                kMemoryProtectWriteCombine);
+  return memory_validate::FromXdkProtectFlagsPure(protect);
 }
 
 // The runs of a range that hold no committed pages.
@@ -528,8 +533,10 @@ uint32_t xeMmAllocatePhysicalMemoryEx(uint32_t flags, uint32_t region_size,
   // Type will usually be 0 (user request?), where 1 and 2 are sometimes made
   // by D3D/etc.
 
-  // Check protection bits.
-  if (!(protect_bits & (X_PAGE_READONLY | X_PAGE_READWRITE))) {
+  // Check protection bits (A4: accept execute-read / execute-readwrite
+  // alongside readonly / readwrite, matching FromXdkProtectFlags, while still
+  // validating access and modifier bits via xboxkrnl_memory_validate.h).
+  if (!memory_validate::IsValidMmAllocatePhysicalProtect(protect_bits)) {
     XELOGE(
         "MmAllocatePhysicalMemoryEx: bad protection bits 0x{:X} "
         "(flags=0x{:X} size=0x{:X})",

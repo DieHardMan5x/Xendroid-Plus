@@ -298,12 +298,10 @@ static const Quirk kQuirks[] = {
      "resolve clears inside the game's render pass"},
     {0x4D530AA4, "spirv_texture_implicit_lod", true,
      "2D texture fetches with the host's LOD"},
-    {0x4D530AA4, "spirv_ps_relaxed_math", int64_t(1),
-     "no SM3 zero-multiply emulation in pixel shaders"},
+    // A6 (v0.6.0): spirv_ps_relaxed_math=1 and host_alpha_to_coverage=true
+    // removed for Forza Horizon 2 (aligned with FH1 #65 / DC-FH2 stability).
     {0x4D530AA4, "spirv_vs_relaxed_math", int64_t(1),
      "no SM3 zero-multiply emulation in vertex shaders"},
-    {0x4D530AA4, "host_alpha_to_coverage", true,
-     "alpha to coverage by the host's fixed function"},
     {0x4D530AA4, "vulkan_depth_4x_as_1x", true,
      "4x depth-only draws into the 1x surface of their samples"},
     {0x4D530AA4, "vulkan_samples_as_pixels_simple_ps", true,
@@ -383,6 +381,11 @@ static const Quirk kQuirks[] = {
     // honoured, the screen went white. Both sides: the lighting of the
     // original, with the direct resolves and the resolves into textures still
     // used for them (frame dump and runtime A/B, 2026-10-06).
+    // Note (v0.6.0 A1): accurate_resolve_number_formats_auto,
+    // resolve_copy_dest_number_packing, and texture_integer_num_format are now
+    // enabled globally on demand so titles like Diablo III (#233), Sleeping
+    // Dogs, Skyrim (#232), BF3 (#214), and MW2 work automatically without
+    // per-title whitelisting; legacy entries below remain explicit no-ops.
     {0x4541098E, "accurate_resolve_number_formats", true,
      "resolve shaders that pack integer destinations"},
     {0x4541098E, "resolve_copy_dest_number_packing", true,

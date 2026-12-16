@@ -21,6 +21,7 @@
 #include "xenia/kernel/smc.h"
 #include "xenia/kernel/user_module.h"
 #include "xenia/kernel/util/shim_utils.h"
+#include "xenia/kernel/xam/content_creator_util.h"
 #include "xenia/kernel/xam/xam_content_device.h"
 #include "xenia/kernel/xam/xam_module.h"
 #include "xenia/kernel/xam/xam_private.h"
@@ -585,6 +586,12 @@ dword_result_t XamContentOpenFile_entry(
     dword_t user_index, lpstring_t root_name, lpstring_t path, dword_t flags,
     lpdword_t disposition_ptr, lpdword_t license_mask_ptr,
     pointer_t<XAM_OVERLAPPED> overlapped_ptr) {
+  XELOGW(
+      "XamContentOpenFile stub called: user_index={} root='{}' path='{}' "
+      "flags=0x{:X}",
+      static_cast<uint32_t>(user_index),
+      root_name ? root_name.value() : std::string(),
+      path ? path.value() : std::string(), static_cast<uint32_t>(flags));
   // TODO(gibbed): arguments assumed based on XamContentCreate.
   return X_ERROR_FILE_NOT_FOUND;
 }
@@ -620,11 +627,14 @@ DECLARE_XAM_EXPORT1(XamContentClose, kContent, kImplemented);
 dword_result_t XamContentGetCreator_entry(
     dword_t user_index, lpvoid_t content_data_ptr, lpdword_t is_creator_ptr,
     lpqword_t creator_xuid_ptr, pointer_t<XAM_OVERLAPPED> overlapped_ptr) {
-  if (!is_creator_ptr) {
+  if (!is_creator_ptr || !content_data_ptr) {
     return X_ERROR_INVALID_PARAMETER;
   }
   // xam clears it before anything can fail.
   *is_creator_ptr = 0;
+  if (creator_xuid_ptr) {
+    *creator_xuid_ptr = 0;
+  }
 
   XCONTENT_AGGREGATE_DATA content_data = *content_data_ptr.as<XCONTENT_DATA*>();
 
@@ -641,18 +651,28 @@ dword_result_t XamContentGetCreator_entry(
         result = X_ERROR_PATH_NOT_FOUND;
       }
       if (!result) {
-        // User always creates saves and shared content is XUID 0's.
-        if (content_data.content_type == XContentType::kSavedGame &&
-            !(uint8_t(content_data.file_name_raw[0]) &
-              kSharedContentFileNameBit)) {
-          creator = xuid;
-        }
+        creator = ResolveContentCreatorXuid(
+            static_cast<uint32_t>(
+                static_cast<XContentType>(content_data.content_type)),
+            static_cast<uint32_t>(XContentType::kSavedGame),
+            uint8_t(content_data.file_name_raw[0]), kSharedContentFileNameBit,
+            xuid);
         if (creator_xuid_ptr) {
           *creator_xuid_ptr = creator;
         }
+        *is_creator_ptr = EvaluateIsCreatorFlag(creator, xuid);
       }
-      // xam compares even when the content is missing.
-      *is_creator_ptr = creator == xuid;
+    }
+    if (result || (content_data.content_type == XContentType::kSavedGame &&
+                   !*is_creator_ptr)) {
+      XELOGW(
+          "XamContentGetCreator: user_index={} file='{}' type=0x{:X} "
+          "xuid=0x{:016X} is_creator={} result=0x{:X}",
+          static_cast<uint32_t>(user_index), content_data.file_name(),
+          static_cast<uint32_t>(
+              static_cast<XContentType>(content_data.content_type)),
+          xuid, static_cast<uint32_t>(*is_creator_ptr),
+          static_cast<uint32_t>(result));
     }
 
     extended_error = X_HRESULT_FROM_WIN32(result);

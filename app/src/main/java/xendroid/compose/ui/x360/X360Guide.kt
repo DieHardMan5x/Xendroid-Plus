@@ -81,7 +81,10 @@ import xendroid.compose.ui.library.LibraryData
 import xendroid.compose.ui.library.LibraryFilter
 import xendroid.compose.ui.library.playedAgo
 import xendroid.compose.ui.settings.SettingsSectionIds
+import xendroid.compose.gamepad.ButtonGlyphStyle
+import xendroid.compose.gamepad.ButtonGlyphs
 import xendroid.compose.gamepad.NavRepeat
+import xendroid.compose.ui.design.LocalButtonGlyphStyle
 import xendroid.compose.ui.design.LocalSwapConfirm
 import xendroid.compose.ui.design.LocalXdNavigator
 import xendroid.compose.ui.design.PadButton
@@ -496,6 +499,7 @@ internal fun GuideVerticalText(text: String, style: TextStyle, color: Color, rea
 @Composable
 private fun GuideLegend(m: X360Metrics) {
     val swap = LocalSwapConfirm.current
+    val glyphStyle = LocalButtonGlyphStyle.current
     Row(
         Modifier.fillMaxWidth().padding(top = m.px(12f)).padding(horizontal = m.px(18f), vertical = m.px(9f)),
         horizontalArrangement = Arrangement.spacedBy(m.px(28f)), verticalAlignment = Alignment.CenterVertically,
@@ -506,7 +510,14 @@ private fun GuideLegend(m: X360Metrics) {
             for (bumper in listOf("LB", "RB")) Box(
                 Modifier.height(m.px(24f)).clip(RoundedCornerShape(m.px(7f))).background(Color(0xFF8A8F8D)).padding(horizontal = m.px(8f)),
                 contentAlignment = Alignment.Center,
-            ) { Text(bumper, style = x360Style(m.px(14f).coerceAtLeast(10.dp), FontWeight.SemiBold), color = Color.White, maxLines = 1) }
+            ) {
+                Text(
+                    ButtonGlyphs.mapLabel(bumper, glyphStyle),
+                    style = x360Style(m.px(14f).coerceAtLeast(10.dp), FontWeight.SemiBold),
+                    color = Color.White,
+                    maxLines = 1,
+                )
+            }
             Text(stringResource(R.string.x360_guide_tabs).capitalized(), style = x360Style(m.px(18f).coerceAtLeast(11.dp)), color = Color.White, maxLines = 1)
         }
     }
@@ -531,10 +542,20 @@ internal object X360GuideRequest {
 
 @Composable
 internal fun GuideHint(m: X360Metrics, button: String, label: String) {
-    val color = when (button) { "A" -> Color(0xFF4C9A2A); "B" -> Color(0xFFC1372F); "X" -> Color(0xFF2F63B8); else -> Color(0xFFC9A227) }
+    val glyphStyle = LocalButtonGlyphStyle.current
+    val mapped = ButtonGlyphs.mapLabel(button, glyphStyle)
+    val color = when (glyphStyle) {
+        ButtonGlyphStyle.PLAYSTATION -> when (button) {
+            "A" -> Color(0xFF4F7CE6); "B" -> Color(0xFFE0524B); "X" -> Color(0xFFD66AA6); else -> Color(0xFF33B88C)
+        }
+        ButtonGlyphStyle.NINTENDO -> Color(0xFF363A3E)
+        ButtonGlyphStyle.XBOX, ButtonGlyphStyle.AUTO -> when (button) {
+            "A" -> Color(0xFF4C9A2A); "B" -> Color(0xFFC1372F); "X" -> Color(0xFF2F63B8); else -> Color(0xFFC9A227)
+        }
+    }
     Row(horizontalArrangement = Arrangement.spacedBy(m.px(8f)), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.size(m.px(26f)).clip(CircleShape).background(color), contentAlignment = Alignment.Center) {
-            Text(button, style = x360Style(m.px(16f).coerceAtLeast(10.dp), FontWeight.SemiBold), color = Color.White, maxLines = 1)
+            Text(mapped, style = x360Style(m.px(16f).coerceAtLeast(10.dp), FontWeight.SemiBold), color = Color.White, maxLines = 1)
         }
         Text(label.capitalized(), style = x360Style(m.px(18f).coerceAtLeast(11.dp)), color = Color.White, maxLines = 1)
     }

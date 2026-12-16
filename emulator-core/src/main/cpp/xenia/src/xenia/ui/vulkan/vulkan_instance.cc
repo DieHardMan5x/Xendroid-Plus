@@ -111,6 +111,14 @@ bool IsVendorOsNeedingUbwcFlagHint() {
 
 DEFINE_string(vulkan_lib_path, "", "Custom Driver Library Path", "Vulkan");
 DEFINE_bool(
+    vulkan_force_api_1_1, false,
+    "Force the Vulkan 1.1 compatibility profile (kTier11Minimal) on Vulkan "
+    "1.2/1.3+ devices for fallback and regression testing. Caps effective "
+    "instance/device API version to 1.1, targets SPIR-V 1.3/1.4, and disables "
+    "BDA/DRLR/sync2/timeline semaphores/shaderObject/ZeroFG without changing "
+    "default 1.2/1.3 fast paths.",
+    "Vulkan");
+DEFINE_bool(
         adrenotools_force_max_clocks, false,
         "Custom Driver Force Max Clocks",
         "Vulkan");
@@ -539,6 +547,16 @@ std::unique_ptr<VulkanInstance> VulkanInstance::Create(
   if (ifn.vkEnumerateInstanceVersion) {
     ifn.vkEnumerateInstanceVersion(&vulkan_instance->api_version_);
   }
+  if (cvars::vulkan_force_api_1_1 &&
+      vulkan_instance->api_version_ > VK_MAKE_API_VERSION(0, 1, 1, 0)) {
+    XELOGW(
+        "VulkanInstance: vulkan_force_api_1_1=true; capping instance API "
+        "version from {}.{} to 1.1 (kTier11Minimal compatibility profile)",
+        VK_API_VERSION_MAJOR(vulkan_instance->api_version_),
+        VK_API_VERSION_MINOR(vulkan_instance->api_version_));
+    vulkan_instance->api_version_ = VK_MAKE_API_VERSION(0, 1, 1, 0);
+    vulkan_instance->forced_api_1_1_ = true;
+  }
 
   // Enable extensions and layers.
 
@@ -833,7 +851,9 @@ std::unique_ptr<VulkanInstance> VulkanInstance::Create(
   // VK_ERROR_INCOMPATIBLE_DRIVER if apiVersion was larger than 1.0."
   application_info.apiVersion =
       vulkan_instance->api_version_ >= VK_MAKE_API_VERSION(0, 1, 1, 0)
-          ? VulkanDevice::kHighestUsedApiMinorVersion
+          ? (vulkan_instance->forced_api_1_1_
+                 ? VK_MAKE_API_VERSION(0, 1, 1, 0)
+                 : VulkanDevice::kHighestUsedApiMinorVersion)
           : VK_MAKE_API_VERSION(0, 1, 0, 0);
 
   VkInstanceCreateInfo instance_create_info;

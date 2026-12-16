@@ -94,6 +94,7 @@ DECLARE_bool(texture_gradient_exp_bias);
 
 DECLARE_bool(alu_round_toward_zero);
 DECLARE_bool(spirv_rtz_software_emulation);
+DECLARE_int32(spirv_ps_hw_rtz);
 DECLARE_bool(vulkan_spirv_structured_forward_cf);
 DECLARE_bool(vulkan_clamp_7e3_render_targets);
 DECLARE_bool(vulkan_rasterizer_discard_minimal_pass);
@@ -108,6 +109,9 @@ DECLARE_bool(force_depth_clamp);
 
 DECLARE_bool(spirv_texture_iscale_specialization);
 DECLARE_bool(spirv_bounds_check_float_constants);
+
+DECLARE_bool(accurate_resolve_number_formats_auto);
+DECLARE_bool(gpu_skip_type2_nop_runs);
 
 DECLARE_bool(vulkan_fable2_float24_depth);
 

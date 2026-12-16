@@ -405,6 +405,9 @@ void PatchDB::ReadPatchHeader(PatchInfoEntry& patch_info,
   std::string patch_name = {};
   std::string patch_desc = {};
   std::string patch_author = {};
+  std::string category = {};
+  std::optional<bool> live_safe = std::nullopt;
+  std::optional<bool> requires_restart = std::nullopt;
   bool is_enabled = false;
 
   if (auto n = patch_fields->get_as<std::string>("name")) {
@@ -416,6 +419,15 @@ void PatchDB::ReadPatchHeader(PatchInfoEntry& patch_info,
   if (auto a = patch_fields->get_as<std::string>("author")) {
     patch_author = a->get();
   }
+  if (auto c = patch_fields->get_as<std::string>("category")) {
+    category = c->get();
+  }
+  if (auto ls = patch_fields->get_as<bool>("live_safe")) {
+    live_safe = ls->get();
+  }
+  if (auto rr = patch_fields->get_as<bool>("requires_restart")) {
+    requires_restart = rr->get();
+  }
   if (auto e = patch_fields->get_as<bool>("is_enabled")) {
     is_enabled = e->get();
   }
@@ -424,6 +436,9 @@ void PatchDB::ReadPatchHeader(PatchInfoEntry& patch_info,
   patch_info.patch_name = patch_name;
   patch_info.patch_desc = patch_desc;
   patch_info.patch_author = patch_author;
+  patch_info.category = category;
+  patch_info.live_safe = live_safe;
+  patch_info.requires_restart = requires_restart;
   patch_info.is_enabled = is_enabled;
 
   for (const auto& patch_data_type : patch_data_types_size_) {
@@ -550,6 +565,67 @@ std::string PatchDisplayName(const PatchSourceFile& file) {
     display.resize(display.size() - kSuffix.size());
   }
   return display;
+}
+
+bool PersistPatchEnabledState(const std::filesystem::path& patches_dir,
+                              uint32_t title_id, const std::string& filename,
+                              size_t patch_index, bool enabled) {
+  if (patches_dir.empty() || filename.empty()) {
+    return false;
+  }
+  // Reject path traversal outside patches_dir.
+  if (filename.find('/') != std::string::npos ||
+      filename.find('\\') != std::string::npos ||
+      filename.find("..") != std::string::npos) {
+    return false;
+  }
+
+  std::string source_toml;
+  const std::filesystem::path target_path =
+      patches_dir / xe::to_path(filename);
+  std::error_code ec;
+  if (std::filesystem::is_regular_file(target_path, ec)) {
+    source_toml = xe::filesystem::ReadAllText(target_path);
+  }
+  if (source_toml.empty() && title_id != 0) {
+    for (const auto& file : EnumeratePatchesForTitle(patches_dir, title_id)) {
+      if (file.filename == filename) {
+        source_toml = file.toml_content;
+        break;
+      }
+    }
+  }
+  if (source_toml.empty()) {
+    return false;
+  }
+
+  PatchFileText split = SplitPatchFile(source_toml);
+  if (patch_index >= split.patches.size()) {
+    return false;
+  }
+  SetPatchEnabled(split.patches[patch_index], enabled);
+
+  std::string updated;
+  for (const auto& line : split.header) {
+    updated += line;
+    updated += '\n';
+  }
+  for (const auto& block : split.patches) {
+    for (const auto& line : block) {
+      updated += line;
+      updated += '\n';
+    }
+  }
+
+  std::filesystem::create_directories(patches_dir, ec);
+  FILE* f = xe::filesystem::OpenFile(target_path, "wb");
+  if (!f) {
+    return false;
+  }
+  const size_t written =
+      std::fwrite(updated.data(), 1, updated.size(), f);
+  std::fclose(f);
+  return written == updated.size();
 }
 
 }  // namespace patcher

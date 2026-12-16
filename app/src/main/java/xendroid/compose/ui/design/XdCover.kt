@@ -135,19 +135,20 @@ fun GameCover(
         if (liveCount > 0) {
             val cd = stringResource(R.string.mp_live_badge_cd, liveCount)
             val fontSize = with(LocalDensity.current) { maxOf(9.sp.toDp(), w * 0.078f).toSp() }
+            val liveShape = xdRound(999.dp)
             Row(
                 Modifier
                     .align(Alignment.BottomEnd)
                     .padding(end = w * 0.06f, bottom = w * 0.06f)
-                    .clip(RoundedCornerShape(999.dp))
+                    .clip(liveShape)
                     .background(Color.Black.copy(alpha = 0.72f))
-                    .border(1.dp, Color(0xFF3DD65A).copy(alpha = 0.65f), RoundedCornerShape(999.dp))
+                    .border(1.dp, c.acc.copy(alpha = 0.65f), liveShape)
                     .padding(horizontal = 6.dp, vertical = 3.dp)
                     .semantics { contentDescription = cd },
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                Box(Modifier.size(6.dp).clip(CircleShape).background(Color(0xFF3DD65A)))
+                Box(Modifier.size(6.dp).clip(CircleShape).background(c.acc))
                 Text(
                     liveCount.toString(),
                     style = XdText.tiny.copy(fontSize = fontSize, fontWeight = FontWeight.Bold),

@@ -1,5 +1,7 @@
 package xendroid.compose.ui.design
 
+import android.content.SharedPreferences
+import android.hardware.input.InputManager
 import android.provider.Settings
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
@@ -7,10 +9,12 @@ import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -38,6 +42,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import xendroid.compose.R
+import xendroid.compose.gamepad.ButtonGlyphStyle
+import xendroid.compose.gamepad.ButtonGlyphs
 import kotlin.math.max
 import kotlin.math.min
 
@@ -217,7 +223,8 @@ data class XdColors(
             bg = Color(0xFF1F2221), s1 = Color(0xFF282C2B), s2 = Color(0xFF303534), s3 = Color(0xFF3B403F),
             s4 = Color(0xFF474D4B), sheet = Color(0xFF2A2E2D),
             line = Color(0x1FFFFFFF), line2 = Color(0x3DFFFFFF),
-            fg = Color(0xFFF2F4F3), fg2 = Color(0xFFC6CBC9), fg3 = Color(0xFF8F9593),
+            // fg3 lifted from #8F9593 -> #A7AEAC so normal text meets WCAG AA >= 4.5:1 over s3 (#3B403F).
+            fg = Color(0xFFF2F4F3), fg2 = Color(0xFFC6CBC9), fg3 = Color(0xFFA7AEAC),
             acc = Color(0xFF4A9E28), onAcc = Color.White, dyn = Color(0xFF2E3231), controller = false,
         )
         // Solid surfaces, not see-through: the floor runs to near white at the foot, and the
@@ -380,6 +387,39 @@ object XdText {
 
 val LocalXd = compositionLocalOf { XdColors.Touch }
 
+/** Resolved concrete button glyph family (`XBOX`, `PLAYSTATION`, or `NINTENDO`) for all UI chrome. */
+val LocalButtonGlyphStyle = compositionLocalOf { ButtonGlyphStyle.XBOX }
+
+/** Observes both the saved glyph preference and USB/BT gamepad hotplug events for `AUTO` resolution. */
+@Composable
+fun rememberResolvedButtonGlyphStyle(overrideStyle: ButtonGlyphStyle? = null): ButtonGlyphStyle {
+    val context = LocalContext.current
+    var revision by remember { mutableIntStateOf(0) }
+    DisposableEffect(context, overrideStyle) {
+        val appCtx = context.applicationContext
+        val prefs = runCatching { appCtx.getSharedPreferences(ButtonGlyphs.PREFS, android.content.Context.MODE_PRIVATE) }.getOrNull()
+        val prefListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == null || key == ButtonGlyphs.KEY_STYLE) revision++
+        }
+        prefs?.registerOnSharedPreferenceChangeListener(prefListener)
+        val inputManager = runCatching { appCtx.getSystemService(InputManager::class.java) }.getOrNull()
+        val deviceListener = object : InputManager.InputDeviceListener {
+            override fun onInputDeviceAdded(deviceId: Int) { revision++ }
+            override fun onInputDeviceRemoved(deviceId: Int) { revision++ }
+            override fun onInputDeviceChanged(deviceId: Int) { revision++ }
+        }
+        runCatching { inputManager?.registerInputDeviceListener(deviceListener, null) }
+        onDispose {
+            runCatching { prefs?.unregisterOnSharedPreferenceChangeListener(prefListener) }
+            runCatching { inputManager?.unregisterInputDeviceListener(deviceListener) }
+        }
+    }
+    return remember(context, overrideStyle, revision) {
+        val raw = overrideStyle ?: runCatching { ButtonGlyphs.read(context) }.getOrDefault(ButtonGlyphStyle.AUTO)
+        ButtonGlyphs.resolve(raw)
+    }
+}
+
 /** The current tokens: `Xd.colors.acc`, `Xd.controller`… */
 object Xd {
     val colors: XdColors
@@ -444,10 +484,20 @@ private val currentTypography: Typography get() = if (XdSkin.x360) metroTypograp
  * controller screen tinted by its cover, see [XdColors.withCover]).
  */
 @Composable
-fun XdTheme(mode: InputMode, colors: XdColors? = null, content: @Composable () -> Unit) {
+fun XdTheme(
+    mode: InputMode,
+    colors: XdColors? = null,
+    glyphStyle: ButtonGlyphStyle? = null,
+    content: @Composable () -> Unit,
+) {
     val c = colors ?: XdColors.current(mode)
     val scheme = remember(c) { scheme(c) }
-    CompositionLocalProvider(LocalXd provides c, LocalInputMode provides mode) {
+    val resolvedGlyphs = rememberResolvedButtonGlyphStyle(glyphStyle)
+    CompositionLocalProvider(
+        LocalXd provides c,
+        LocalInputMode provides mode,
+        LocalButtonGlyphStyle provides resolvedGlyphs,
+    ) {
         MaterialTheme(colorScheme = scheme, typography = currentTypography, content = content)
     }
 }

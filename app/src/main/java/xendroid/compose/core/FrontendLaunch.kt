@@ -2,6 +2,7 @@ package xendroid.compose.core
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.net.Uri
 import android.os.Environment
 import android.os.ParcelFileDescriptor
@@ -32,6 +33,74 @@ object FrontendLaunch {
     const val SHORTCUT_EXTENSION = ".xendroid"
     const val MAX_SHORTCUT_BYTES = 8 * 1024
     private const val MAX_SHORTCUT_DEPTH = 1
+    /** C4 (`DC-WASHED`): sRGB/default window color mode enforced before creating `SurfaceView`. */
+    const val WINDOW_COLOR_MODE_DEFAULT: Int = ActivityInfo.COLOR_MODE_DEFAULT
+    /** Matches `SettingsSchema` default for `Kernel|kernel_display_gamma_type` (`2` = BT.709 HDTV). */
+    const val DEFAULT_KERNEL_DISPLAY_GAMMA_TYPE: Int = 2
+    private val VALID_GAMMA_RANGE = 0..3
+
+    /**
+     * C4 (`DC-WASHED`): deterministic window color mode and `kernel_display_gamma_type` passed to
+     * the native core so external frontend launches (Daijishō, ES-DE, Beacon, `.xendroid`) render
+     * with identical colorimetry and profile initialization as launches from the internal library.
+     */
+    data class LaunchDisplayConfig(
+        val windowColorMode: Int = WINDOW_COLOR_MODE_DEFAULT,
+        val kernelDisplayGammaType: Int = DEFAULT_KERNEL_DISPLAY_GAMMA_TYPE,
+        val fromExternalFrontend: Boolean = false,
+    ) {
+        fun toLaunchArgs(existingArgs: List<String> = emptyList()): List<String> {
+            val alreadySet = existingArgs.any { arg ->
+                arg.startsWith("--kernel_display_gamma_type=", ignoreCase = true)
+            }
+            return if (alreadySet) emptyList() else listOf("--kernel_display_gamma_type=$kernelDisplayGammaType")
+        }
+    }
+
+    /**
+     * Resolves deterministic display config: per-game `kernel_display_gamma_type` takes priority
+     * over global config, falling back to [DEFAULT_KERNEL_DISPLAY_GAMMA_TYPE] (`2` = BT.709).
+     */
+    fun resolveLaunchDisplayConfig(
+        globalGammaType: Int?,
+        perGameGammaType: Int?,
+        fromExternalFrontend: Boolean,
+    ): LaunchDisplayConfig {
+        val gamma = perGameGammaType?.takeIf { it in VALID_GAMMA_RANGE }
+            ?: globalGammaType?.takeIf { it in VALID_GAMMA_RANGE }
+            ?: DEFAULT_KERNEL_DISPLAY_GAMMA_TYPE
+        return LaunchDisplayConfig(
+            windowColorMode = WINDOW_COLOR_MODE_DEFAULT,
+            kernelDisplayGammaType = gamma,
+            fromExternalFrontend = fromExternalFrontend,
+        )
+    }
+
+    /** Pure helper: true when a launch originated from an external frontend or shortcut intent. */
+    fun isExternalFrontendLaunch(
+        hasGameUriExtra: Boolean,
+        hasAutoStartExtra: Boolean,
+        hasDataUri: Boolean,
+        hasInternalLaunchToken: Boolean,
+        hasTitleIdExtra: Boolean = false,
+    ): Boolean = when {
+        hasAutoStartExtra -> true
+        hasDataUri && !hasGameUriExtra -> true
+        !hasInternalLaunchToken && !hasTitleIdExtra -> true
+        else -> false
+    }
+
+    /** Android [Intent] overload of [isExternalFrontendLaunch]. */
+    fun isExternalFrontendIntent(intent: Intent?, hasValidInternalToken: Boolean): Boolean {
+        intent ?: return false
+        return isExternalFrontendLaunch(
+            hasGameUriExtra = !intent.getStringExtra("game_uri").isNullOrBlank(),
+            hasAutoStartExtra = !intent.getStringExtra("AutoStartFile").isNullOrBlank(),
+            hasDataUri = intent.data != null,
+            hasInternalLaunchToken = hasValidInternalToken,
+            hasTitleIdExtra = !intent.getStringExtra("title_id").isNullOrBlank(),
+        )
+    }
 
     private val UNSAFE_FILENAME_CHARS = Regex("""[\\/:*?"<>|\u0000-\u001F]+""")
     private val COLLAPSE_SPACES = Regex("""\s+""")

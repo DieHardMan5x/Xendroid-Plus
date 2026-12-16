@@ -193,12 +193,20 @@ fun ManagedGameFoldersScreen(viewModel: GameLibraryViewModel, onBack: () -> Unit
     val folders by viewModel.folders.collectAsStateWithLifecycle()
     val scanProgress by viewModel.scanProgress.collectAsStateWithLifecycle()
     val isRefreshing by viewModel.isRefreshing.collectAsStateWithLifecycle()
+    val orphanNotice by viewModel.orphanCleanupNotice.collectAsStateWithLifecycle()
     val storageRoots = rememberStorageRoots()
     var adding by rememberSaveable { mutableStateOf(false) }
     var changing by rememberSaveable { mutableStateOf<String?>(null) }
     val runWithStorageAccess = rememberStorageAccessRunner()
 
     LaunchedEffect(Unit) { viewModel.loadFolders() }
+    LaunchedEffect(orphanNotice?.id) {
+        val notice = orphanNotice ?: return@LaunchedEffect
+        val sizeText = android.text.format.Formatter.formatShortFileSize(context, notice.report.reclaimedBytes)
+        val count = maxOf(notice.report.totalRemovedFiles, notice.report.removedMetadataEntries)
+        toast.show(context.getString(R.string.xd_orphan_cleaned_toast, count, sizeText))
+        viewModel.consumeOrphanCleanupNotice(notice.id)
+    }
 
     if (adding) {
         FolderBrowserScreen(

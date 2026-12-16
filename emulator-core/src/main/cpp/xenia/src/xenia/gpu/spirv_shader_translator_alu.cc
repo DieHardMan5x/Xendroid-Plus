@@ -640,8 +640,13 @@ spv::Id SpirvShaderTranslator::RoundTowardZero(spv::Id rounded, spv::Id error,
 bool SpirvShaderTranslator::RoundsTowardZero() const {
   // kMathRelaxationPrecision gives the shader the host's rounding as well, and
   // the error of a sum or product the host may fuse isn't the exact one.
-  // Hardware RTZ (features_.rounding_mode_rtz_float32) is always preserved;
-  // spirv_rtz_software_emulation only gates software emulation (Kiwi360 BSD).
+  // Hardware RTZ (features_.rounding_mode_rtz_float32) is always preserved
+  // (including in pixel shaders when features_.allow_ps_hw_rtz is enabled);
+  // spirv_rtz_software_emulation only gates software emulation in vertex
+  // shaders (never in pixel shaders).
+  if (RoundsTowardZeroInHardware()) {
+    return true;
+  }
   return wave7_spirv::ShouldRoundTowardZero(
       cvars::alu_round_toward_zero, is_vertex_shader(),
       (math_relaxations_ &
@@ -653,8 +658,12 @@ bool SpirvShaderTranslator::RoundsTowardZero() const {
 bool SpirvShaderTranslator::RoundsTowardZeroInHardware() const {
   // Independent of alu_op_result_rounding_sensitive_ and
   // spirv_rtz_software_emulation: hosts with hardware RTZ always keep it.
+  // has207/xenia-edge 1904cc0c2: also enable zero-cost hardware
+  // RoundingModeRTZ in pixel shaders when allowed by driver quirks.
+  const bool stage_allows_hw_rtz =
+      is_vertex_shader() || (is_pixel_shader() && features_.allow_ps_hw_rtz);
   return wave7_spirv::ShouldRoundTowardZeroInHardware(
-      cvars::alu_round_toward_zero, is_vertex_shader(),
+      cvars::alu_round_toward_zero, stage_allows_hw_rtz,
       (math_relaxations_ &
        (kMathRelaxationPrecision | kMathRelaxationContraction)) != 0,
       features_.allow_float_contraction, features_.rounding_mode_rtz_float32);
@@ -1388,8 +1397,16 @@ spv::Id SpirvShaderTranslator::ProcessVectorAluOperation(
       uint32_t different =
           component_mask & ~instr.vector_operands[0].GetIdenticalComponents(
                                instr.vector_operands[1]);
-      spv::Id result = spv::NoResult;
-      for (uint32_t i = 0; i < component_count; ++i) {
+      // has207/xenia-edge d8572d792: accumulate dot-product terms from last to
+      // first (dp4: ((w + z) + y) + x, dp3: (z + y) + x, dp2add: (add + y) + x)
+      // to match Xenos hardware and preserve bit-identity between depth prepass
+      // and lighting pass when Z/W terms are permuted (fixes BF2 ground spots).
+      spv::Id result =
+          (instr.vector_opcode == ucode::AluVectorOpcode::kDp2Add)
+              ? GetOperandComponents(operand_storage[2],
+                                     instr.vector_operands[2], 0b0001)
+              : spv::NoResult;
+      for (uint32_t i = component_count; i-- > 0;) {
         spv::Id operand_components[2];
         for (unsigned int j = 0; j < 2; ++j) {
           operand_components[j] =
@@ -1407,18 +1424,12 @@ spv::Id SpirvShaderTranslator::ProcessVectorAluOperation(
               GetAbsoluteOperand(operand_components[1],
                                  instr.vector_operands[1]));
         }
-        if (!i) {
+        if (result == spv::NoResult) {
           result = product;
           continue;
         }
         result = builder_->createNoContractionBinOp(spv::OpFAdd, type_float_,
                                                     result, product);
-      }
-      if (instr.vector_opcode == ucode::AluVectorOpcode::kDp2Add) {
-        result = builder_->createNoContractionBinOp(
-            spv::OpFAdd, type_float_, result,
-            GetOperandComponents(operand_storage[2], instr.vector_operands[2],
-                                 0b0001));
       }
       return result;
     }

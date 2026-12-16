@@ -45,8 +45,60 @@ object ThermalZones {
     private val MIRRORS = listOf("-step", "-lowf")
 }
 
+/**
+ * Exponential moving average (`alpha = 0.35f`) with rate-of-change spike rejection (`> 20 °C/s`)
+ * to suppress brief thermal-sensor read glitches on Android SoCs.
+ */
+class SocTemperatureFilter(
+    val alpha: Float = DEFAULT_ALPHA,
+    val maxJumpPerSecond: Float = DEFAULT_MAX_JUMP_PER_SECOND,
+) {
+    private var smoothed: Float? = null
+    private var lastTimestampMs: Long? = null
+
+    val current: Float?
+        get() = smoothed
+
+    fun reset() {
+        smoothed = null
+        lastTimestampMs = null
+    }
+
+    /**
+     * Feeds a raw Celsius reading observed at [nowMs] (monotonic milliseconds).
+     * Rejects unphysical jumps exceeding [maxJumpPerSecond] °C/s and smooths valid samples via EMA.
+     */
+    fun sample(rawCelsius: Float?, nowMs: Long): Float? {
+        if (rawCelsius == null || !rawCelsius.isFinite()) return smoothed
+        val prev = smoothed
+        val prevTs = lastTimestampMs
+        if (prev == null || prevTs == null) {
+            smoothed = rawCelsius
+            lastTimestampMs = nowMs
+            return rawCelsius
+        }
+        val dtMs = nowMs - prevTs
+        val maxAllowedJump = if (dtMs <= 0L) maxJumpPerSecond else maxJumpPerSecond * (dtMs / 1000f)
+        if (kotlin.math.abs(rawCelsius - prev) > maxAllowedJump) {
+            return prev
+        }
+        val next = alpha * rawCelsius + (1f - alpha) * prev
+        smoothed = next
+        lastTimestampMs = nowMs
+        return next
+    }
+
+    companion object {
+        const val DEFAULT_ALPHA = 0.35f
+        const val DEFAULT_MAX_JUMP_PER_SECOND = 20f
+    }
+}
+
 /** The SoC's temperature: its zones are chosen once ([ThermalZones.socZones]), then only read. */
-class SocThermometer(private val root: File = File("/sys/class/thermal")) {
+class SocThermometer(
+    private val root: File = File("/sys/class/thermal"),
+    private val filter: SocTemperatureFilter = SocTemperatureFilter(),
+) {
     private val zones: List<File> by lazy {
         runCatching {
             val all = root.listFiles { f -> f.name.startsWith("thermal_zone") }.orEmpty()
@@ -56,7 +108,10 @@ class SocThermometer(private val root: File = File("/sys/class/thermal")) {
         }.getOrDefault(emptyList())
     }
 
-    /** The hottest of the SoC's sensors now; null where the phone lets no app read them. */
+    /** The hottest of the SoC's sensors now (raw); null where the phone lets no app read them. */
     fun read(): Float? =
         zones.mapNotNull { zone -> ThermalZones.celsius(runCatching { zone.readText() }.getOrNull()) }.maxOrNull()
+
+    /** EMA-filtered SoC temperature rejecting transient jumps `> 20 °C/s`. */
+    fun readSmoothed(nowMs: Long): Float? = filter.sample(read(), nowMs)
 }

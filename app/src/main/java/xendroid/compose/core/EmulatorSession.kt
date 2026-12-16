@@ -368,6 +368,59 @@ fun smart30FpsLock(): Boolean =
 
     /** Live Xbox Live / Netplay status JSON from native `XLiveAPI::GetStatusJson()`. */
     fun netplayStatusJson(): String? = if (booted) core.netplay_status_json() else null
+
+    // ---- Live Patches & Cheats + Live Network Mode JNI wrappers (v0.6.0) ----
+
+    /** Raw JSON catalog of matched live patches/cheats for the active title. */
+    fun listLivePatchesJson(): String? = if (booted) core.nativeListLivePatches() else null
+
+    /** Applies or reverts [patchId] transactionally; returns structured [LivePatchStatus]. */
+    fun setLivePatchEnabled(
+        patchId: String,
+        enabled: Boolean,
+        persistToFile: Boolean = false,
+    ): LivePatchStatus {
+        if (!booted) return LivePatchStatus.NOT_READY
+        if (patchId.isBlank()) return LivePatchStatus.INVALID_INPUT
+        return LivePatchStatus.fromCode(core.nativeSetLivePatchEnabled(patchId, enabled, persistToFile))
+    }
+
+    /** Reverts every active cheat patch in memory; returns count reverted (or < 0 when not ready). */
+    fun disableAllLiveCheats(): Int = if (booted) core.nativeDisableAllLiveCheats() else Emulator.LIVE_PATCH_NOT_READY
+
+    /** Imports and merges a `.patch.toml` string into the live catalog for the active title. */
+    fun importLivePatch(fileName: String, tomlContent: String): Int =
+        if (booted) core.nativeImportLivePatch(fileName, tomlContent) else Emulator.LIVE_PATCH_NOT_READY
+
+    /**
+     * Switches `cvars::network_mode` (0=Offline, 1=LAN/P2P, 2=Xbox Live) in runtime, refreshes
+     * `ProfileManager`/`ResolveEffectiveLiveSignin`, auto-reverts active cheats on MP entry, and
+     * broadcasts `kXNotificationSystemSignInChanged` + `kXNotificationLiveConnectionChanged`.
+     * Returns signed-in slot bitmask (>= 0) on success or < 0 on invalid mode / error.
+     */
+    fun setNetworkModeLive(networkMode: Int): Int =
+        if (booted) core.nativeSetNetworkModeLive(networkMode) else -2
+}
+
+/** Structured Live Patch operation result mirroring native `xe::patcher::LivePatchStatus`. */
+enum class LivePatchStatus(val code: Int) {
+    OK_LIVE(Emulator.LIVE_PATCH_OK_LIVE),
+    OK_NEXT_BOOT(Emulator.LIVE_PATCH_OK_NEXT_BOOT),
+    NOT_READY(Emulator.LIVE_PATCH_NOT_READY),
+    NOT_FOUND(Emulator.LIVE_PATCH_NOT_FOUND),
+    BLOCKED_LIVE(Emulator.LIVE_PATCH_BLOCKED_LIVE),
+    BLOCKED_P2P(Emulator.LIVE_PATCH_BLOCKED_P2P),
+    CONFLICT(Emulator.LIVE_PATCH_CONFLICT),
+    REQUIRES_RESTART(Emulator.LIVE_PATCH_REQUIRES_RESTART),
+    IO_ERROR(Emulator.LIVE_PATCH_IO_ERROR),
+    INVALID_INPUT(Emulator.LIVE_PATCH_INVALID_INPUT);
+
+    val isSuccess: Boolean get() = this == OK_LIVE || this == OK_NEXT_BOOT
+
+    companion object {
+        fun fromCode(code: Int): LivePatchStatus =
+            entries.firstOrNull { it.code == code } ?: IO_ERROR
+    }
 }
 
 /** Structured XSAV v3 operation result mirroring native `xe::Emulator::XsavOpStatus` (`0..8`). */

@@ -164,6 +164,12 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
         private val FPS_CHOICES = listOf(0, 15, 20, 30, 40, 45, 60, 90, 120)
         private val HUD_DETAILS = listOf(xendroid.compose.core.HudDetail.COMPACT, xendroid.compose.core.HudDetail.FULL,
             xendroid.compose.core.HudDetail.PANEL)
+        private val HUD_PRESET_CHOICES = listOf(
+            xendroid.compose.core.HudPreset.OFF,
+            xendroid.compose.core.HudPreset.MINIMAL,
+            xendroid.compose.core.HudPreset.COMPACT,
+            xendroid.compose.core.HudPreset.FULL,
+        )
         private const val HUD_SCALE_SPAN = xendroid.compose.core.HudPlacements.MAX_SCALE - xendroid.compose.core.HudPlacements.MIN_SCALE
         private const val KEYBOARD_POLL_MS = 150L
         const val EXTRA_GAME_URI = "game_uri"
@@ -569,7 +575,8 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
     private val liveBefore = mutableMapOf<String, Any?>()
     /** Round 2: the touch controls' look (the layout file's globals, mirrored for the menu's actions). */
     private val controlStyle = mutableStateOf(xendroid.compose.gamepad.ControlStyle.MODERN)
-    private val buttonGlyphStyle = mutableStateOf(xendroid.compose.gamepad.ButtonGlyphStyle.XBOX)
+    private val buttonGlyphStyle = mutableStateOf(xendroid.compose.gamepad.ButtonGlyphStyle.AUTO)
+    private var launchDisplayConfig = FrontendLaunch.LaunchDisplayConfig()
     private val touchPresetName = mutableStateOf<String?>(null)
     private val launchFailureCacheBytes = mutableStateOf(0L)
     private var launchFailureTitleId: String? = null
@@ -788,6 +795,11 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // C4 (DC-WASHED): lock the window to sRGB/default BEFORE creating any SurfaceView so
+        // external frontend launches (ES-DE, Daijisho, Beacon, .xendroid) never inherit wide-color/HDR.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            window.colorMode = ActivityInfo.COLOR_MODE_DEFAULT
+        }
         uiScale = xendroid.compose.ui.theme.UiScaleStore.read(this)
         buttonGlyphStyle.value = xendroid.compose.gamepad.ButtonGlyphs.read(this)
         // The in-game menu takes the Xbox 360 Experience's look too; read once per game process.
@@ -1028,11 +1040,18 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
             // Guard D2: refresh the launching title's shader cache mtime and pass its titleId as
             // keepTitleId; skip eviction when titleId is unknown so a warm cache is never evicted unprotected.
             withContext(Dispatchers.IO) {
+                // C4 (DC-WASHED): cold external frontend launches bypass MainActivity, so bootstrap the
+                // default profile and resolve global/per-game kernel_display_gamma_type deterministically.
                 runCatching {
-                    val launchTitleId = bootGuardTitleId
-                        ?: ProfileBootGuard.normalizeTitleId(intent?.getStringExtra(EXTRA_TITLE_ID))
-                    val validLaunchId = launchTitleId?.trim()?.uppercase()
-                        ?.takeIf { Regex("[0-9A-F]{8}").matches(it) && it != "00000000" }
+                    xendroid.compose.core.ProfileBootstrap.ensureDefaultProfile(applicationContext)
+                }.onFailure { Log.w(TAG, "Profile bootstrap before launch failed", it) }
+
+                val launchTitleId = bootGuardTitleId
+                    ?: ProfileBootGuard.normalizeTitleId(intent?.getStringExtra(EXTRA_TITLE_ID))
+                val validLaunchId = launchTitleId?.trim()?.uppercase()
+                    ?.takeIf { Regex("[0-9A-F]{8}").matches(it) && it != "00000000" }
+                launchDisplayConfig = resolveLaunchDisplayConfigForBoot(validLaunchId)
+                runCatching {
                     if (validLaunchId != null) {
                         xendroid.compose.core.ShaderCaches.touchTitle(resolveShaderCacheRoot(), validLaunchId)
                         trimCachesLru(keepTitleId = validLaunchId)
@@ -2003,6 +2022,8 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
         session.setupContext(this)
         session.setupGamePathReal(absPath)
 
+        val optArgs = launchOptionArgs().also { launchArgsUsed = it }
+        val displayArgs = launchDisplayConfig.toLaunchArgs(optArgs)
         session.setupLaunchArgs(
             arrayOf(
                 "--storage_root=" +
@@ -2018,7 +2039,8 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
 
                 "--log_append=true",
             ) + systemLinkArgs().toTypedArray() +
-                launchOptionArgs().also { launchArgsUsed = it }.toTypedArray()
+                optArgs.toTypedArray() +
+                displayArgs.toTypedArray()
         )
 
         session.setupUriInfoListFile(
@@ -2320,8 +2342,12 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
                         splitRecorded = text
                     }
 
+                    val resolvedGlyphStyle = xendroid.compose.ui.design.rememberResolvedButtonGlyphStyle(
+                        overrideStyle = buttonGlyphStyle.value,
+                    )
                     androidx.compose.runtime.CompositionLocalProvider(
                         xendroid.compose.ui.design.LocalSwapConfirm provides swapConfirm,
+                        xendroid.compose.ui.design.LocalButtonGlyphStyle provides resolvedGlyphStyle,
                     ) {
                     Box(Modifier.fillMaxSize().onGloballyPositioned { c ->
                         val next = c.size to c.positionInWindow().y.roundToInt()
@@ -2364,7 +2390,7 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
                             ) {
                                 GamepadOverlay(
                                     style = xendroid.compose.gamepad.ControlStyle.parse(cfg.globals.style),
-                                    glyphStyle = buttonGlyphStyle.value,
+                                    glyphStyle = resolvedGlyphStyle,
                                     controls =
                                         controls,
                                     adaptiveSticks = adaptiveSticks.value,
@@ -4285,10 +4311,19 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
                 HudMetric.BATTERY_LEVEL -> stringResource(R.string.menu_chip_charge)
                 HudMetric.BATTERY_TIME -> stringResource(R.string.menu_chip_battery_time)
                 HudMetric.CONTROLLER_BATTERY -> stringResource(R.string.menu_chip_controller_battery)
+                HudMetric.P2P_PING -> stringResource(R.string.menu_chip_p2p_ping)
                 HudMetric.HOST_SUBMISSIONS -> "Vulkan"
                 else -> metric.label
             }
         }
+        val activeHudPreset = xendroid.compose.core.HudPresets.detect(
+            enabled = performanceOverlayEnabled.value,
+            detail = hudDetail.value,
+            layout = style.layout,
+            metrics = hudMetrics.value,
+            graph = style.graph,
+            graphMode = style.graphMode,
+        )
         val hudScaleNow = hudScale.value ?: xendroid.compose.core.HudPlacements.read(HudPreferences.of(this), activeTitleState.value).scale
         val fps = fpsConfig.value
         val values = mapOf(
@@ -4373,6 +4408,18 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
             InGameAction.PERFORMANCE_HINTS to MenuValue(on = performanceHints.requested, text = performanceHintsLabel.value),
             InGameAction.BACKGROUND_POLICY to MenuValue(text = backgroundPolicy.value.name),
             // HUD
+            InGameAction.HUD_PRESET to MenuValue(
+                options = listOf(
+                    off,
+                    stringResource(R.string.menu_hud_preset_minimal),
+                    stringResource(R.string.menu_hud_preset_compact),
+                    stringResource(R.string.menu_hud_preset_full),
+                ),
+                selected = HUD_PRESET_CHOICES.indexOf(activeHudPreset),
+                note = if (activeHudPreset == xendroid.compose.core.HudPreset.CUSTOM) {
+                    stringResource(R.string.menu_hud_preset_custom_note)
+                } else null,
+            ),
             InGameAction.PERFORMANCE_HUD to MenuValue(on = performanceOverlayEnabled.value),
             InGameAction.HUD_LAYOUT to MenuValue(options = listOf(stringResource(R.string.menu_opt_vertical), stringResource(R.string.menu_opt_horizontal)),
                 selected = style.layout.ordinal),
@@ -4381,6 +4428,11 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
             InGameAction.HUD_METRICS to MenuValue(options = chipLabels, checked = chips.indices.filter { i ->
                 chips[i]?.let { it in hudMetrics.value } ?: style.graph
             }.toSet()),
+            InGameAction.HUD_GRAPH_MODE to MenuValue(
+                options = listOf(stringResource(R.string.menu_opt_frametime), stringResource(R.string.menu_opt_fps)),
+                selected = style.graphMode.ordinal,
+                enabled = style.graph,
+            ),
             InGameAction.HUD_POSITION to MenuValue(options = listOf(stringResource(R.string.menu_opt_top), stringResource(R.string.menu_opt_bottom)),
                 selected = style.edge.ordinal, enabled = style.layout == xendroid.compose.core.HudLayout.HORIZONTAL,
                 note = if (style.layout == xendroid.compose.core.HudLayout.VERTICAL) stringResource(R.string.menu_hud_position_note) else null),
@@ -4396,8 +4448,13 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
             InGameAction.CONTROL_STYLE to MenuValue(options = listOf(stringResource(R.string.menu_opt_modern), stringResource(R.string.menu_opt_classic)),
                 selected = xendroid.compose.gamepad.ControlStyle.parse(cfg.globals.style).ordinal),
             InGameAction.BUTTON_GLYPHS to MenuValue(text = stringResource(
-                if (buttonGlyphStyle.value == xendroid.compose.gamepad.ButtonGlyphStyle.PLAYSTATION)
-                    R.string.menu_glyphs_playstation else R.string.menu_glyphs_xbox)),
+                when (buttonGlyphStyle.value) {
+                    xendroid.compose.gamepad.ButtonGlyphStyle.AUTO -> R.string.menu_glyphs_auto
+                    xendroid.compose.gamepad.ButtonGlyphStyle.XBOX -> R.string.menu_glyphs_xbox
+                    xendroid.compose.gamepad.ButtonGlyphStyle.PLAYSTATION -> R.string.menu_glyphs_playstation
+                    xendroid.compose.gamepad.ButtonGlyphStyle.NINTENDO -> R.string.menu_glyphs_nintendo
+                },
+            )),
             InGameAction.TOUCH_PRESET to run {
                 val landscapeNow = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
                 val currentLayout = cfg.layoutFor(activeTitleState.value, landscapeNow)
@@ -4695,9 +4752,11 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
             InGameAction.ZEROFG -> setZeroFgMode(ZeroFgMode.fromValue(index))
             InGameAction.DISPLAY_MODE -> setDisplayMode(index.coerceIn(0, 3))
             InGameAction.FPS_LIMIT -> FPS_CHOICES.getOrNull(index)?.let(::setMenuFps)
+            InGameAction.HUD_PRESET -> applyHudPreset(HUD_PRESET_CHOICES[index.coerceIn(0, HUD_PRESET_CHOICES.lastIndex)])
             InGameAction.HUD_LAYOUT -> updateHudStyle { it.copy(layout = xendroid.compose.core.HudLayout.entries[index.coerceIn(0, 1)]) }
             InGameAction.HUD_POSITION -> updateHudStyle { it.copy(edge = xendroid.compose.core.HudEdge.entries[index.coerceIn(0, 1)]) }
             InGameAction.HUD_STYLE -> setHudDetail(HUD_DETAILS[index.coerceIn(0, HUD_DETAILS.size - 1)])
+            InGameAction.HUD_GRAPH_MODE -> updateHudStyle { it.copy(graphMode = xendroid.compose.core.HudGraphMode.entries[index.coerceIn(0, 1)]) }
             InGameAction.HUD_LOOK -> setHudLook(xendroid.compose.core.HudLook.entries[index.coerceIn(0, 2)])
             InGameAction.CONTROL_STYLE -> setControlStyle(xendroid.compose.gamepad.ControlStyle.entries[index.coerceIn(0, 1)])
             InGameAction.HUD_METRICS -> {
@@ -4740,9 +4799,20 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
         InGameAction.ZEROFG -> zeroFgMode.value.value
         InGameAction.DISPLAY_MODE -> presentationState.value.displayMode.coerceIn(0, 3)
         InGameAction.FPS_LIMIT -> FPS_CHOICES.indexOf(fpsLimitState.intValue).coerceAtLeast(0)
+        InGameAction.HUD_PRESET -> HUD_PRESET_CHOICES.indexOf(
+            xendroid.compose.core.HudPresets.detect(
+                enabled = performanceOverlayEnabled.value,
+                detail = hudDetail.value,
+                layout = hudStyle.value.layout,
+                metrics = hudMetrics.value,
+                graph = hudStyle.value.graph,
+                graphMode = hudStyle.value.graphMode,
+            ),
+        ).coerceAtLeast(0)
         InGameAction.HUD_LAYOUT -> hudStyle.value.layout.ordinal
         InGameAction.HUD_POSITION -> hudStyle.value.edge.ordinal
         InGameAction.HUD_STYLE -> HUD_DETAILS.indexOf(hudDetail.value).coerceAtLeast(0)
+        InGameAction.HUD_GRAPH_MODE -> hudStyle.value.graphMode.ordinal
         InGameAction.HUD_LOOK -> hudLook.value.ordinal
         InGameAction.CONTROL_STYLE -> controlStyle.value.ordinal
         else -> 0
@@ -4752,7 +4822,9 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
         InGameAction.ZEROFG -> 3
         InGameAction.DISPLAY_MODE -> 4
         InGameAction.FPS_LIMIT -> FPS_CHOICES.size
+        InGameAction.HUD_PRESET -> HUD_PRESET_CHOICES.size
         InGameAction.HUD_STYLE -> HUD_DETAILS.size
+        InGameAction.HUD_GRAPH_MODE -> xendroid.compose.core.HudGraphMode.entries.size
         InGameAction.HUD_LOOK -> xendroid.compose.core.HudLook.entries.size
         else -> 2
     }
@@ -4854,7 +4926,7 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
                 wakeFastTick()
             }
             InGameAction.BUTTON_GLYPHS -> {
-                val next = buttonGlyphStyle.value.next()
+                val next = if (step < 0) buttonGlyphStyle.value.previous() else buttonGlyphStyle.value.next()
                 buttonGlyphStyle.value = next
                 xendroid.compose.gamepad.ButtonGlyphs.write(this, next)
             }
@@ -5046,6 +5118,59 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
         keepChange(SMART_30FPS_KEY, enabled.toString())
     }
 
+    private fun applyHudPreset(preset: xendroid.compose.core.HudPreset) {
+        val spec = xendroid.compose.core.HudPresets.specOf(preset) ?: return
+        performanceOverlayEnabled.value = spec.enabled
+        hudDetail.value = spec.detail
+        if (spec.detail != xendroid.compose.core.HudDetail.PANEL) panelSnapshot.value = null
+        hudMetrics.value = spec.metrics
+        updateHudStyle {
+            it.copy(
+                layout = spec.layout,
+                graph = spec.graph,
+                graphMode = spec.graphMode,
+            )
+        }
+        getSharedPreferences("fps_overlay", MODE_PRIVATE).edit()
+            .putBoolean("performance_overlay_enabled", spec.enabled)
+            .putString("performance_overlay_detail", spec.detail.key)
+            .putStringSet("hud_metrics", spec.metrics.map { it.name }.toSet())
+            .apply()
+    }
+
+    /** C4 (`DC-WASHED`): resolves global + per-game `Kernel|kernel_display_gamma_type` before boot. */
+    private fun resolveLaunchDisplayConfigForBoot(titleId: String?): FrontendLaunch.LaunchDisplayConfig {
+        val hasValidToken = xendroid.compose.core.LaunchToken.matches(
+            filesDir,
+            intent?.getStringExtra(EXTRA_LAUNCH_TOKEN),
+        )
+        val external = FrontendLaunch.isExternalFrontendIntent(intent, hasValidToken)
+        var globalGamma: Int? = null
+        var perGameGamma: Int? = null
+        runCatching {
+            val store = ConfigStore(applicationContext)
+            val globalHandle = store.openLiveSnapshot()
+            try {
+                globalGamma = globalHandle.getString("Kernel", "kernel_display_gamma_type")?.trim()?.toIntOrNull()
+            } finally {
+                globalHandle.closeDiscard()
+            }
+            if (!titleId.isNullOrBlank()) {
+                val gameHandle = store.openGameConfig(titleId)
+                try {
+                    perGameGamma = gameHandle.getString("Kernel", "kernel_display_gamma_type")?.trim()?.toIntOrNull()
+                } finally {
+                    gameHandle.closeDiscard()
+                }
+            }
+        }.onFailure { Log.w(TAG, "Reading kernel_display_gamma_type before boot failed", it) }
+        return FrontendLaunch.resolveLaunchDisplayConfig(
+            globalGammaType = globalGamma,
+            perGameGammaType = perGameGamma,
+            fromExternalFrontend = external,
+        )
+    }
+
     private fun updateHudStyle(change: (xendroid.compose.core.HudStyle) -> xendroid.compose.core.HudStyle) {
         val next = change(hudStyle.value)
         hudStyle.value = next
@@ -5066,10 +5191,10 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
         hudLook.value = look
     }
 
-    /** The HUD's chips in the menu: its metrics, then the FPS graph (null), then (developer) Vulkan submissions. */
+    /** The HUD's chips in the menu: its metrics, then the graph (null), then (developer) Vulkan submissions. */
     private fun hudChipMetrics(): List<HudMetric?> = listOf(HudMetric.CPU, HudMetric.GPU, HudMetric.RAM, HudMetric.GPU_MEMORY,
         HudMetric.BATTERY_TEMPERATURE, HudMetric.SOC_TEMPERATURE, HudMetric.POWER, HudMetric.BATTERY_LEVEL, HudMetric.BATTERY_TIME,
-        HudMetric.CONTROLLER_BATTERY, null) +
+        HudMetric.CONTROLLER_BATTERY, HudMetric.P2P_PING, null) +
         if (menuState.value.developer) listOf(HudMetric.HOST_SUBMISSIONS) else emptyList()
 
     private fun captureGlitchSnapshot() {

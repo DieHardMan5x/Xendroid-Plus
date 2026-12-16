@@ -57,7 +57,10 @@ import xendroid.compose.R
 import xendroid.compose.data.GameButton
 import xendroid.compose.data.GameButtons
 import xendroid.compose.gamepad.AnalogTriggers
+import xendroid.compose.gamepad.ButtonGlyphStyle
+import xendroid.compose.gamepad.ButtonGlyphs
 import xendroid.compose.ui.design.Gamepads
+import xendroid.compose.ui.design.LocalButtonGlyphStyle
 import xendroid.compose.ui.design.LocalSwapConfirm
 import xendroid.compose.ui.design.LocalXdToast
 import xendroid.compose.ui.design.NoteTone
@@ -92,6 +95,7 @@ fun KeymapScreen(vm: KeymapViewModel, onBack: () -> Unit, inGame: Boolean = fals
     val swap by vm.swap.collectAsStateWithLifecycle()
     val toast = LocalXdToast.current
     val context = LocalContext.current
+    val glyphStyle = LocalButtonGlyphStyle.current
     var capturing by remember { mutableStateOf<KeymapRow?>(null) }
     var focused by remember { mutableStateOf<Int?>(null) }
     val unbound = stringResource(R.string.km_unbound)
@@ -105,7 +109,7 @@ fun KeymapScreen(vm: KeymapViewModel, onBack: () -> Unit, inGame: Boolean = fals
     }
     fun clear(index: Int) {
         vm.onClear(index)
-        toast.show(context.getString(R.string.xd_km_cleared, buttonName(context, GameButtons.ALL[index])))
+        toast.show(context.getString(R.string.xd_km_cleared, buttonName(context, GameButtons.ALL[index], glyphStyle)))
     }
 
     // 15o: say when a key was taken from another button, which got this one's old key.
@@ -375,32 +379,41 @@ private val KEY_NAMES = mapOf(
 /** Human-readable name for a bound Android keycode. */
 internal fun keyLabel(code: Int): String = KEY_NAMES[code] ?: AndroidKeyEvent.keyCodeToString(code).removePrefix("KEYCODE_")
 
-/** U02: the button's shown name; letters, Back and Start stay as printed on the controller. */
+/** Replaces or appends the mapped bumper/trigger glyph tag (e.g. L1/ZL) for non-Xbox styles. */
+private fun applyGlyphTag(base: String, xboxTag: String, glyphStyle: ButtonGlyphStyle): String {
+    if (glyphStyle == ButtonGlyphStyle.XBOX || glyphStyle == ButtonGlyphStyle.AUTO) return base
+    val mapped = ButtonGlyphs.mapLabel(xboxTag, glyphStyle)
+    if (mapped == xboxTag) return base
+    val token = "($xboxTag)"
+    return if (token in base) base.replace(token, "($mapped)") else "$base ($mapped)"
+}
+
+/** U02: the button's shown name; face, shoulder, trigger, Back and Start follow [LocalButtonGlyphStyle]. */
 @Composable
-internal fun buttonLabel(button: GameButton): String = when (button.index) {
+internal fun buttonLabel(button: GameButton, glyphStyle: ButtonGlyphStyle = LocalButtonGlyphStyle.current): String = when (button.index) {
     0 -> stringResource(R.string.km_btn_dpad_left)
     1 -> stringResource(R.string.km_btn_dpad_up)
     2 -> stringResource(R.string.km_btn_dpad_right)
     3 -> stringResource(R.string.km_btn_dpad_down)
-    10 -> stringResource(R.string.km_btn_lb)
-    11 -> stringResource(R.string.km_btn_rb)
+    10 -> applyGlyphTag(stringResource(R.string.km_btn_lb), "LB", glyphStyle)
+    11 -> applyGlyphTag(stringResource(R.string.km_btn_rb), "RB", glyphStyle)
     12 -> stringResource(R.string.km_btn_l3)
     13 -> stringResource(R.string.km_btn_r3)
-    14 -> stringResource(R.string.km_btn_lt)
-    15 -> stringResource(R.string.km_btn_rt)
-    else -> button.label
+    14 -> applyGlyphTag(stringResource(R.string.km_btn_lt), "LT", glyphStyle)
+    15 -> applyGlyphTag(stringResource(R.string.km_btn_rt), "RT", glyphStyle)
+    else -> ButtonGlyphs.mapLabel(button.label, glyphStyle)
 }
 
-private fun buttonName(context: android.content.Context, button: GameButton): String = when (button.index) {
+private fun buttonName(context: android.content.Context, button: GameButton, glyphStyle: ButtonGlyphStyle): String = when (button.index) {
     0 -> context.getString(R.string.km_btn_dpad_left)
     1 -> context.getString(R.string.km_btn_dpad_up)
     2 -> context.getString(R.string.km_btn_dpad_right)
     3 -> context.getString(R.string.km_btn_dpad_down)
-    10 -> context.getString(R.string.km_btn_lb)
-    11 -> context.getString(R.string.km_btn_rb)
+    10 -> applyGlyphTag(context.getString(R.string.km_btn_lb), "LB", glyphStyle)
+    11 -> applyGlyphTag(context.getString(R.string.km_btn_rb), "RB", glyphStyle)
     12 -> context.getString(R.string.km_btn_l3)
     13 -> context.getString(R.string.km_btn_r3)
-    14 -> context.getString(R.string.km_btn_lt)
-    15 -> context.getString(R.string.km_btn_rt)
-    else -> button.label
+    14 -> applyGlyphTag(context.getString(R.string.km_btn_lt), "LT", glyphStyle)
+    15 -> applyGlyphTag(context.getString(R.string.km_btn_rt), "RT", glyphStyle)
+    else -> ButtonGlyphs.mapLabel(button.label, glyphStyle)
 }

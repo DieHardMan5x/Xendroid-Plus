@@ -31,9 +31,11 @@
 #include "xenia/base/guest_gpu_progress.h"
 #include "xenia/base/math.h"
 #include "xenia/base/ring_buffer.h"
+#include "xenia/gpu/command_processor_telemetry.h"
 #include "xenia/gpu/page_watch_refcount.h"
 #include "xenia/gpu/pm4_ib_cache.h"
 #include "xenia/gpu/pm4_noop_filter.h"
+#include "xenia/gpu/pm4_nop_skipper.h"
 #include "xenia/gpu/recent_resolve_sig_set.h"
 #include "xenia/gpu/register_file.h"
 #include "xenia/gpu/tiling_band_draw_set.h"
@@ -335,6 +337,9 @@ class CommandProcessor {
   virtual void WaitUntilGpuIdleForBench() {}
 
   TraceWriter& trace_writer() { return trace_writer_; }
+  const Pm4NopSkipStats& pm4_nop_skip_stats() const {
+    return pm4_nop_skip_stats_;
+  }
 
   SharedPageWatchRefcount* shared_page_watch_refcount() {
     return &shared_page_watch_refcount_;
@@ -448,6 +453,17 @@ class CommandProcessor {
   }
   virtual bool Save(ByteStream* stream);
   virtual bool Restore(ByteStream* stream);
+
+  // A6 (v0.6.0): Formats a structured diagnostic summary (recent submissions,
+  // driver info, ZeroFG/async submit state, active title) written to log and
+  // gpu_device_lost_report.txt on VK_ERROR_DEVICE_LOST before clean exit.
+  virtual std::string FormatDeviceLostDiagnosticSummary() const { return {}; }
+
+  // A8 (v0.6.0): Lock-free snapshot of the currently blocking PM4 packet (zero
+  // cost in hot draw path — written only when entering a wait/fence loop).
+  BlockingPacketTelemetry SnapshotBlockingPacketTelemetry() const noexcept {
+    return blocking_packet_telemetry_.Snapshot();
+  }
 
  protected:
   struct IndexBufferInfo {
@@ -906,6 +922,10 @@ class CommandProcessor {
   void OnVIZSurveyDraw(bool measured);
   void OnVIZQueryResolved(uint32_t id, uint64_t generation, bool visible);
   bool PrepareVIZDraw(uint32_t token);
+  // 250e02169: Ensures pending VIZ query resolves for the requested
+  // PA_SC_VIZ_QUERY_STATUS_{0,1} word have landed before PM4_REG_TO_MEM reads
+  // the register, while keeping occlusion_query_viz=false by default on TBDR.
+  uint32_t ReadVIZQueryStatus(uint32_t reg_addr);
   void ResetVIZState() {
     viz_queries_.fill({});
     viz_draw_predicate_ = {};
@@ -1150,6 +1170,12 @@ class CommandProcessor {
 
   std::atomic<bool> paused_{false};
   std::atomic<uint32_t> resume_count_{0};
+  // A8 (v0.6.0): 5 lock-free atomics written ONLY upon entering a blocking
+  // packet wait (PM4_WAIT_REG_MEM / fence wait) so Pause() timeout & passive
+  // >2s watchdog can report the exact blocking packet/address/ref/mask/val.
+  AtomicBlockingPacketTelemetry blocking_packet_telemetry_;
+  // v0.6.0: PM4 Type-2 / zero NOP bulk skip diagnostic counters.
+  Pm4NopSkipStats pm4_nop_skip_stats_;
   std::unique_ptr<xe::threading::Event> pause_resume_event_;
   std::mutex pause_checkpoint_mutex_;
   std::condition_variable pause_checkpoint_cv_;

@@ -238,18 +238,40 @@ inline constexpr bool IsDepthUnorm24AliasingTransfer(
   return src_is_d24s8 != dst_is_d24s8;
 }
 
-// BUG-13 / P1-6: Lock-free one-shot session latch unifying locked state and
-// kD24S8 Vulkan format selection into a single std::atomic<int8_t>
-// (-1 = unlocked, 0 = VK_FORMAT_D32_SFLOAT_S8_UINT,
-//  1 = VK_FORMAT_D24_UNORM_S8_UINT). Eliminates non-atomic bool data races and
-// ARM64 store reordering between the GPU thread and async pipeline compilation
-// workers, and commits on the very first format query (preventing VUID format
-// drift between prewarmed pipelines, render passes, and RT images).
+// A2 (v0.6.0): Pure policy deciding whether live kD24S8 EDRAM aliasing on a
+// PARTIAL PASS GPU (passed_unorm24_24bit=true, passed_bit_exact_aliasing=false)
+// should schedule a one-shot safe-boundary promotion to
+// VK_FORMAT_D32_SFLOAT_S8_UINT. Respects explicit user overrides and enforces
+// at most one promotion per session.
+inline constexpr bool ShouldScheduleLiveD24S8AliasingPromotion(
+    bool passed_unorm24_24bit, bool passed_bit_exact_aliasing,
+    bool cvar_vulkan_depth_unorm24, bool auto_aliasing_fallback_enabled,
+    bool user_explicitly_forced_unorm24, bool currently_using_unorm24,
+    bool already_promoted) {
+  return passed_unorm24_24bit && !passed_bit_exact_aliasing &&
+         cvar_vulkan_depth_unorm24 && auto_aliasing_fallback_enabled &&
+         !user_explicitly_forced_unorm24 && currently_using_unorm24 &&
+         !already_promoted;
+}
+
+// BUG-13 / P1-6 + A2 (v0.6.0): Lock-free session latch unifying locked state,
+// kD24S8 Vulkan format selection, and one-shot safe-boundary promotion into a
+// single std::atomic<int8_t>:
+//   -1 = unlocked
+//    0 = VK_FORMAT_D32_SFLOAT_S8_UINT (initial)
+//    1 = VK_FORMAT_D24_UNORM_S8_UINT
+//    2 = VK_FORMAT_D32_SFLOAT_S8_UINT (promoted once at safe submission boundary)
+// Eliminates non-atomic bool data races and ARM64 store reordering between the
+// GPU thread and async pipeline compilation workers, commits on the very first
+// format query, and permits at most ONE safe-boundary promotion from
+// D24_UNORM_S8_UINT to D32_SFLOAT_S8_UINT when live EDRAM aliasing occurs
+// without bit-exact hardware rounding (never mid-render-pass).
 class D24S8FormatLatch {
  public:
   static constexpr int8_t kUnlocked = -1;
   static constexpr int8_t kD32SfloatS8 = 0;
   static constexpr int8_t kD24UnormS8 = 1;
+  static constexpr int8_t kD32SfloatS8Promoted = 2;
 
   static_assert(std::atomic<int8_t>::is_always_lock_free,
                 "D24S8FormatLatch must be lock-free");
@@ -274,6 +296,27 @@ class D24S8FormatLatch {
 
   bool IsLocked() const noexcept {
     return state_.load(std::memory_order_acquire) != kUnlocked;
+  }
+
+  bool IsPromotedToD32SfloatS8() const noexcept {
+    return state_.load(std::memory_order_acquire) == kD32SfloatS8Promoted;
+  }
+
+  // One-shot promotion to VK_FORMAT_D32_SFLOAT_S8_UINT. Must ONLY be called at
+  // a quiescent submission/render-pass boundary with GPU + async pipeline
+  // workers idle. Returns true iff the state transitioned from kD24UnormS8 to
+  // kD32SfloatS8Promoted (requiring cached D24S8 RT/RP/pipeline invalidation).
+  // If unlocked, locks directly to kD32SfloatS8Promoted and returns false.
+  bool PromoteToD32SfloatS8Once() noexcept {
+    int8_t cur = state_.load(std::memory_order_acquire);
+    while (cur == kD24UnormS8 || cur == kUnlocked) {
+      if (state_.compare_exchange_weak(cur, kD32SfloatS8Promoted,
+                                       std::memory_order_acq_rel,
+                                       std::memory_order_acquire)) {
+        return cur == kD24UnormS8;
+      }
+    }
+    return false;
   }
 
   void Reset() noexcept { state_.store(kUnlocked, std::memory_order_release); }

@@ -80,9 +80,17 @@ class GraphicsSystem {
   // Stops the vblank thread. Idempotent, and Shutdown does it too.
   void StopFrameLimiter();
 
+  // Dedicated clean exit status on unrecoverable VK_ERROR_DEVICE_LOST (A6) so
+  // the Android host process (:emu -> EmulatorSession / BootTrapAnalyzer)
+  // distinguishes GPU device loss from generic SIGABRT crashes.
+  static constexpr int kExitCodeGpuDeviceLost = 86;
+
   // May be called from any thread any number of times, even during recovery
   // from a device loss.
   void OnHostGpuLossFromAnyThread(bool is_responsible);
+  bool is_host_gpu_lost() const {
+    return host_gpu_lost_.load(std::memory_order_acquire);
+  }
 
   RegisterFile* register_file() { return register_file_; }
   CommandProcessor* command_processor() const {
@@ -197,6 +205,7 @@ class GraphicsSystem {
   std::unique_ptr<ui::Presenter> presenter_;
 
   std::atomic_flag host_gpu_loss_reported_;
+  std::atomic<bool> host_gpu_lost_{false};
 };
 
 }  // namespace gpu

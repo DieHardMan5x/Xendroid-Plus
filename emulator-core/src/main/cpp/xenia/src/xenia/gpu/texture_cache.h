@@ -804,6 +804,9 @@ class TextureCache {
   // Checks if there are any pages that contain scaled resolve data within the
   // range.
   bool IsRangeScaledResolved(uint32_t start_unscaled, uint32_t length_unscaled);
+  // Checks if there are any pages that contain 1x native resolve data within
+  // the range (has207/xenia-edge 830e3acf7 with L2 summary acceleration).
+  bool IsRangeNativeResolved(uint32_t start_unscaled, uint32_t length_unscaled);
 
   // Whether a scaled resolve texture's mips must be host-generated (the guest
   // did not resolve them into scaled memory itself).
@@ -815,6 +818,13 @@ class TextureCache {
   }
 
  private:
+  static bool IsRangeInPageBitmapLocked(const uint32_t* pages,
+                                        const uint64_t* pages_l2,
+                                        uint32_t start_unscaled,
+                                        uint32_t length_unscaled);
+  static void ClearRangeInPageBitmapLocked(uint32_t* pages, uint64_t* pages_l2,
+                                           uint32_t address_first,
+                                           uint32_t address_last);
   // Global shared memory invalidation callback for invalidating scaled resolved
   // texture data.
   static void ScaledResolveGlobalWatchCallbackThunk(
@@ -842,6 +852,12 @@ class TextureCache {
   // >> 12 for 4 KB pages, >> 5 for uint32_t level 1 bits, >> 6 for uint64_t
   // level 2 bits.
   uint64_t scaled_resolve_pages_l2_[SharedMemory::kBufferSize >> (12 + 5 + 6)];
+  // Complementary 2-level bit vector (16 KiB L1 + 512 B L2) tracking pages
+  // written by native 1x resolves when draw resolution scaling is active
+  // (has207/xenia-edge 830e3acf7). Kept under global_critical_region_ alongside
+  // scaled_resolve_pages_ so FindOrCreateTexture checks both in a single lock.
+  std::unique_ptr<uint32_t[]> native_resolve_pages_;
+  uint64_t native_resolve_pages_l2_[SharedMemory::kBufferSize >> (12 + 5 + 6)];
 
   // Global watch for scaled resolve data invalidation.
   SharedMemory::GlobalWatchHandle scaled_resolve_global_watch_handle_ = nullptr;

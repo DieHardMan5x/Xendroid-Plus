@@ -52,6 +52,7 @@
 #include "xenia/ui/vulkan/vulkan_util.h"
 
 DECLARE_bool(accurate_resolve_number_formats);
+DECLARE_bool(resolve_copy_dest_number_packing);
 DECLARE_bool(log_gpu_frame_time_breakdown);
 DECLARE_bool(merge_tiling_bands);
 DECLARE_bool(msaa_4x_as_2x);
@@ -371,6 +372,15 @@ DEFINE_bool(
     "readback. Automatically falls back to VK_FORMAT_D32_SFLOAT_S8_UINT if "
     "the driver loses depth precision. Boot property override: "
     "debug.xendroid.depth_unorm24_probe ('0'|'1').",
+    "Vulkan");
+
+DEFINE_bool(
+    vulkan_depth_unorm24_auto_aliasing_fallback, true,
+    "When the D24S8 startup probe passes 24-bit UNORM (PARTIAL PASS) without "
+    "bit-exact EDRAM aliasing and a title performs a live kD24S8 <-> color / "
+    "kD24FS8 aliasing transfer, automatically promote kD24S8 to "
+    "VK_FORMAT_D32_SFLOAT_S8_UINT once per session at a safe submission "
+    "boundary (unless vulkan_depth_unorm24 was explicitly overridden per-game).",
     "Vulkan");
 
 DEFINE_bool(
@@ -1404,6 +1414,8 @@ bool VulkanRenderTargetCache::Initialize(uint32_t shared_memory_binding_count) {
   depth_unorm24_bit_exact_aliasing_supported_ = depth_unorm24_features_ok;
   depth_unorm24_aliasing_detected_.store(false, std::memory_order_relaxed);
   depth_unorm24_aliasing_warned_.store(false, std::memory_order_relaxed);
+  depth_unorm24_aliasing_promotion_pending_.store(false,
+                                                  std::memory_order_relaxed);
   depth_unorm24_d24s8_format_latch_.Reset();
   bool depth_unorm24_probe_enabled = cvars::vulkan_depth_unorm24_probe;
 #if defined(__ANDROID__)
@@ -1751,8 +1763,9 @@ bool VulkanRenderTargetCache::Initialize(uint32_t shared_memory_binding_count) {
   }
 
   // Resolve copy pipelines.
-  XELOGI("Resolve copy shaders: {} number-format variants",
-         cvars::accurate_resolve_number_formats ? "ACCURATE" : "FAST");
+  XELOGI("Resolve copy shaders: {} number-format variants (on-demand auto={})",
+         cvars::accurate_resolve_number_formats ? "ACCURATE" : "FAST",
+         cvars::accurate_resolve_number_formats_auto ? "on" : "off");
   for (size_t i = 0; i < size_t(draw_util::ResolveCopyShaderIndex::kCount);
        ++i) {
     const draw_util::ResolveCopyShaderInfo& resolve_copy_shader_info =
@@ -2398,6 +2411,15 @@ void VulkanRenderTargetCache::Shutdown(bool from_destructor) {
   render_passes_.clear();
 
   for (VkPipeline& resolve_copy_native_pipeline :
+       resolve_copy_accurate_native_pipelines_) {
+    ui::vulkan::util::DestroyAndNullHandle(dfn.vkDestroyPipeline, device,
+                                           resolve_copy_native_pipeline);
+  }
+  for (VkPipeline& resolve_copy_pipeline : resolve_copy_accurate_pipelines_) {
+    ui::vulkan::util::DestroyAndNullHandle(dfn.vkDestroyPipeline, device,
+                                           resolve_copy_pipeline);
+  }
+  for (VkPipeline& resolve_copy_native_pipeline :
        resolve_copy_native_pipelines_) {
     ui::vulkan::util::DestroyAndNullHandle(dfn.vkDestroyPipeline, device,
                                            resolve_copy_native_pipeline);
@@ -2554,6 +2576,117 @@ void VulkanRenderTargetCache::ClearCache() {
   tiling_band_fullscreen_written_rts_.Reset();
 
   RenderTargetCache::ClearCache();
+}
+
+bool VulkanRenderTargetCache::ApplyPendingDepthUnorm24AliasingPromotion() {
+  if (!depth_unorm24_aliasing_promotion_pending_.exchange(
+          false, std::memory_order_acq_rel)) {
+    return false;
+  }
+  if (!depth_unorm24_d24s8_format_latch_.PromoteToD32SfloatS8Once()) {
+    return false;
+  }
+  const ui::vulkan::VulkanDevice* const vulkan_device =
+      command_processor_.GetVulkanDevice();
+  const ui::vulkan::VulkanDevice::Functions& dfn = vulkan_device->functions();
+  const VkDevice device = vulkan_device->device();
+
+  // Destroy transfer / dump / in-pass pipelines and transfer shaders that may
+  // have been compiled against VK_FORMAT_D24_UNORM_S8_UINT before clearing
+  // render passes, framebuffers, and live render targets.
+  for (const auto& dump_pipeline_pair : dump_pipelines_) {
+    if (dump_pipeline_pair.second != VK_NULL_HANDLE) {
+      dfn.vkDestroyPipeline(device, dump_pipeline_pair.second, nullptr);
+    }
+  }
+  dump_pipelines_.clear();
+  for (const auto& resolve_inpass_pipeline_pair : resolve_inpass_pipelines_) {
+    if (resolve_inpass_pipeline_pair.second != VK_NULL_HANDLE) {
+      dfn.vkDestroyPipeline(device, resolve_inpass_pipeline_pair.second,
+                            nullptr);
+    }
+  }
+  resolve_inpass_pipelines_.clear();
+  for (const auto& transfer_pipeline_array_pair : transfer_pipelines_) {
+    for (VkPipeline transfer_pipeline : transfer_pipeline_array_pair.second) {
+      if (transfer_pipeline != VK_NULL_HANDLE) {
+        dfn.vkDestroyPipeline(device, transfer_pipeline, nullptr);
+      }
+    }
+  }
+  transfer_pipelines_.clear();
+  for (const auto& transfer_shader_pair : transfer_shaders_) {
+    if (transfer_shader_pair.second != VK_NULL_HANDLE) {
+      dfn.vkDestroyShaderModule(device, transfer_shader_pair.second, nullptr);
+    }
+  }
+  transfer_shaders_.clear();
+
+  ClearCache();
+  XELOGI(
+      "VulkanRenderTargetCache: Promoted kD24S8 backing format to "
+      "VK_FORMAT_D32_SFLOAT_S8_UINT at safe submission boundary (1x/session)");
+  return true;
+}
+
+VkPipeline VulkanRenderTargetCache::GetResolveCopyPipeline(
+    draw_util::ResolveCopyShaderIndex copy_shader, bool copy_native,
+    bool need_accurate) {
+  const size_t idx = size_t(copy_shader);
+  VkPipeline fast_or_default = copy_native ? resolve_copy_native_pipelines_[idx]
+                                           : resolve_copy_pipelines_[idx];
+  if (!need_accurate || cvars::accurate_resolve_number_formats) {
+    return fast_or_default;
+  }
+  const ResolveCopyShaderCode& accurate_code = kResolveCopyShaders[idx];
+  const ResolveCopyShaderCode& fast_code = kResolveCopyShadersFastFormats[idx];
+  if (accurate_code.unscaled == fast_code.unscaled) {
+    return fast_or_default;
+  }
+  VkPipeline& slot = copy_native ? resolve_copy_accurate_native_pipelines_[idx]
+                                 : resolve_copy_accurate_pipelines_[idx];
+  if (slot != VK_NULL_HANDLE) {
+    return slot;
+  }
+  const bool draw_resolution_scaled = IsDrawResolutionScaled();
+  const bool use_scaled_code = !copy_native && draw_resolution_scaled;
+  const uint32_t* code =
+      use_scaled_code ? accurate_code.scaled : accurate_code.unscaled;
+  const size_t code_size = use_scaled_code ? accurate_code.scaled_size_bytes
+                                           : accurate_code.unscaled_size_bytes;
+  if (!code || !code_size) {
+    return fast_or_default;
+  }
+  const ui::vulkan::VulkanDevice* const vulkan_device =
+      command_processor_.GetVulkanDevice();
+  VkPipelineLayout layout = copy_native ? resolve_copy_native_pipeline_layout_
+                                        : resolve_copy_pipeline_layout_;
+  const VkSpecializationInfo* spec_info =
+      (resolve_compute_64x1_ &&
+       resolve_opts::IsFastEdramResolveCopyShaderIndex(uint32_t(idx)))
+          ? GetResolveCompute64x1SpecializationInfo()
+          : nullptr;
+  VkPipeline created = ui::vulkan::util::CreateComputePipeline(
+      vulkan_device, layout, code, code_size, spec_info, "main", 64,
+      UseRtPipelineCache());
+  if (created == VK_NULL_HANDLE) {
+    XELOGW(
+        "VulkanRenderTargetCache: Failed to lazy-create ACCURATE resolve copy "
+        "pipeline {} (native={}), keeping FAST fallback",
+        draw_util::resolve_copy_shader_info[idx].debug_name, copy_native);
+    return fast_or_default;
+  }
+  std::string debug_name =
+      std::string(draw_util::resolve_copy_shader_info[idx].debug_name) +
+      "_accurate";
+  vulkan_device->SetObjectName(VK_OBJECT_TYPE_PIPELINE, created,
+                               debug_name.c_str());
+  XELOGI(
+      "VulkanRenderTargetCache: Lazy-compiled ACCURATE resolve shader {} "
+      "(native={}, scaled={})",
+      debug_name, copy_native, use_scaled_code);
+  slot = created;
+  return slot;
 }
 
 void VulkanRenderTargetCache::CompletedSubmissionUpdated() {
@@ -3322,11 +3455,15 @@ bool VulkanRenderTargetCache::TryInPassResolveCopy(
            xenos::ColorFormat(resolve_info.copy_dest_info.copy_dest_format)))) {
     return reject("format not bitwise-equivalent");
   }
+  const bool accurate_dest_number =
+      cvars::accurate_resolve_number_formats ||
+      (cvars::accurate_resolve_number_formats_auto &&
+       cvars::resolve_copy_dest_number_packing);
   if (!full_7e3 &&
       !resolve_opts::IsInPassDestNumberFormatSupported(
           uint32_t(resolve_color_format),
           uint32_t(resolve_info.copy_dest_info.copy_dest_number),
-          cvars::accurate_resolve_number_formats)) {
+          accurate_dest_number)) {
     return reject("dest number format");
   }
   uint32_t sample_select = uint32_t(copy_sample_select);
@@ -5274,13 +5411,24 @@ bool VulkanRenderTargetCache::Resolve(
           }
           UseEdramBuffer(EdramBufferUsage::kComputeRead);
           // Fully native resolves use the unscaled shader variant with the
-          // full push constant layout.
+          // full push constant layout. Select lazily-compiled ACCURATE shaders
+          // on demand only when non-unsigned-fraction packing or PWL gamma
+          // decode is actually requested.
+          const bool need_accurate_resolve =
+              draw_util::DoesResolveNeedAccurateNumberFormatShader(
+                  resolve_info.IsCopyingDepth(),
+                  xenos::ColorRenderTargetFormat(
+                      resolve_info.color_edram_info.format),
+                  resolve_info.color_edram_info.decode_pwl_gamma != 0,
+                  resolve_info.copy_dest_info.copy_dest_number,
+                  resolve_info.copy_dest_info.copy_dest_exp_bias,
+                  cvars::accurate_resolve_number_formats,
+                  cvars::accurate_resolve_number_formats_auto);
           VkPipelineLayout copy_pipeline_layout =
               copy_native ? resolve_copy_native_pipeline_layout_
                           : resolve_copy_pipeline_layout_;
-          command_processor_.BindExternalComputePipeline(
-              copy_native ? resolve_copy_native_pipelines_[size_t(copy_shader)]
-                          : resolve_copy_pipelines_[size_t(copy_shader)]);
+          command_processor_.BindExternalComputePipeline(GetResolveCopyPipeline(
+              copy_shader, copy_native, need_accurate_resolve));
           VkDescriptorSet descriptor_sets[kResolveCopyDescriptorSetCount] = {};
           descriptor_sets[kResolveCopyDescriptorSetEdram] =
               edram_storage_buffer_descriptor_set_;
@@ -11885,15 +12033,48 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
                 uint32_t(xenos::DepthRenderTargetFormat::kD24S8))) {
           depth_unorm24_aliasing_detected_.store(true,
                                                  std::memory_order_release);
-          if (PeekDepthUnorm24VulkanFormatSupported() &&
+          bool user_forced_unorm24 = false;
+          if (cvar::ConfigVars) {
+            auto cv_it = cvar::ConfigVars->find("vulkan_depth_unorm24");
+            if (cv_it != cvar::ConfigVars->end() && cv_it->second) {
+              user_forced_unorm24 =
+                  cv_it->second->from_game_config() ||
+                  !cv_it->second->commandline_value().empty();
+            }
+          }
+          const bool currently_using_unorm24 =
+              PeekDepthUnorm24VulkanFormatSupported();
+          const bool schedule_promotion =
+              ShouldScheduleLiveD24S8AliasingPromotion(
+                  depth_unorm24_vulkan_format_supported_,
+                  depth_unorm24_bit_exact_aliasing_supported_,
+                  cvars::vulkan_depth_unorm24,
+                  cvars::vulkan_depth_unorm24_auto_aliasing_fallback,
+                  user_forced_unorm24, currently_using_unorm24,
+                  depth_unorm24_d24s8_format_latch_.IsPromotedToD32SfloatS8());
+          if (schedule_promotion) {
+            depth_unorm24_aliasing_promotion_pending_.store(
+                true, std::memory_order_release);
+          }
+          if (currently_using_unorm24 &&
               !depth_unorm24_aliasing_warned_.exchange(
                   true, std::memory_order_acq_rel)) {
-            XELOGW(
-                "VulkanRenderTargetCache: live kD24S8 EDRAM aliasing transfer "
-                "detected ({} -> {}) with passed_bit_exact_aliasing=false; "
-                "consider setting vulkan_depth_unorm24=false for this title "
-                "if artifacts appear",
-                src_key.GetDebugName(), dest_rt_key.GetDebugName());
+            if (schedule_promotion) {
+              XELOGW(
+                  "VulkanRenderTargetCache: live kD24S8 EDRAM aliasing "
+                  "transfer detected ({} -> {}) with "
+                  "passed_bit_exact_aliasing=false; scheduling one-shot "
+                  "safe-boundary promotion to VK_FORMAT_D32_SFLOAT_S8_UINT",
+                  src_key.GetDebugName(), dest_rt_key.GetDebugName());
+            } else {
+              XELOGW(
+                  "VulkanRenderTargetCache: live kD24S8 EDRAM aliasing "
+                  "transfer detected ({} -> {}) with "
+                  "passed_bit_exact_aliasing=false; consider setting "
+                  "vulkan_depth_unorm24=false for this title if artifacts "
+                  "appear",
+                  src_key.GetDebugName(), dest_rt_key.GetDebugName());
+            }
           }
           break;
         }

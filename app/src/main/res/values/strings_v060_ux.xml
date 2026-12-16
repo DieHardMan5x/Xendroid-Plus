@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Xendroid+ 0.6.0 Wave 1 UX: unified glyphs, HUD presets/frametime, orphan cleaner, .xendroid export, Vulkan 1.1 UX -->
+    <string name="xd_ct_left_short">L</string>
+    <string name="xd_ct_right_short">R</string>
+
+    <string name="menu_glyphs_auto">Auto</string>
+    <string name="menu_glyphs_nintendo">Nintendo (B/A/Y/X)</string>
+
+    <string name="st_t_hid_input_press_latch">Latch brief button taps</string>
+    <string name="st_d_hid_input_press_latch">Keeps brief digital button taps latched for up to 100 ms until the game polls the controller, preventing dropped presses at 20-30 FPS.</string>
+
+    <string name="menu_t_hud_preset">HUD preset</string>
+    <string name="menu_t_hud_graph_mode">Graph metric</string>
+    <string name="menu_hud_preset_minimal">Minimal</string>
+    <string name="menu_hud_preset_compact">Compact</string>
+    <string name="menu_hud_preset_full">Full</string>
+    <string name="menu_hud_preset_custom_note">Custom metrics or layout active — tap a preset above to reset.</string>
+    <string name="menu_opt_frametime">Frametime (ms)</string>
+    <string name="menu_opt_fps">FPS</string>
+    <string name="menu_chip_p2p_ping">P2P ping</string>
+
+    <string name="xd_orphan_cleaned_toast">%1$d orphan cache items removed (%2$s freed)</string>
+    <string name="cache_clean_orphans_now">Clean orphan caches now</string>
+    <string name="cache_clean_orphans_none">No orphan caches found</string>
+    <string name="cache_clean_orphans_unavailable">Unable to scan all game folders; orphan cleanup skipped to keep caches safe</string>
+
+    <string name="xd_data_export_xendroid">Frontend shortcut (.xendroid)</string>
+    <string name="xd_data_export_xendroid_sub">Export a .xendroid file for Daijishō, ES-DE, or Beacon</string>
+    <string name="xd_data_export">Export</string>
+    <string name="xd_data_export_xendroid_done">Exported .xendroid shortcut for %1$s</string>
+    <string name="xd_data_export_xendroid_failed">Could not export .xendroid shortcut for %1$s</string>
+    <string name="x360_gd_export_shortcut">export .xendroid</string>
+
+    <string name="xd_nv_vk11_banner">Vulkan 1.1 compatibility mode: Xendroid+ 0.6.0 can run on Vulkan 1.1+ GPUs using classic render passes (without ZeroFG frame generation and with reduced performance), but this device does not expose a usable Vulkan 1.1+ driver.</string>
+</resources>

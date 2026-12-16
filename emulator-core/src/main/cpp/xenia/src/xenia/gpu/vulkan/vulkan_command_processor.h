@@ -1878,6 +1878,9 @@ class VulkanCommandProcessor final : public CommandProcessor {
   // opposed to simply resuming after mid-frame synchronization). Returns
   // whether a submission is open currently and the device is not lost.
   void FlushClearCachesNow();
+  // A2 (v0.6.0): Executes a pending one-shot kD24S8 -> D32_SFLOAT_S8_UINT
+  // aliasing promotion ONLY at a safe submission/render-pass boundary.
+  void ApplyPendingDepthUnorm24AliasingPromotion();
 
   bool BeginSubmission(bool is_guest_command);
   // If is_swap is true, a full frame is closed - with, if needed, cache
@@ -2030,6 +2033,9 @@ class VulkanCommandProcessor final : public CommandProcessor {
   SubmissionSummary submission_in_progress_{};
 
   void LogRecentSubmissions(const char* context);
+  std::string FormatDeviceLostDiagnosticSummary() const override;
+  void WriteDeviceLostDiagnosticReport(const char* context,
+                                       const std::string& summary) const;
 
   bool cache_clear_requested_ = false;
 
@@ -2278,6 +2284,8 @@ class VulkanCommandProcessor final : public CommandProcessor {
   uint64_t submission_gpu_budget_cuts_ = 0;
   uint32_t submission_max_commands_ = 0;
   uint64_t submission_command_cap_cuts_ = 0;
+  uint32_t submission_max_resolves_ = 0;
+  uint64_t submission_resolve_cap_cuts_ = 0;
   static double SubmissionWorkUnits(const SubmissionWork& work,
                                     uint32_t draws);
   void UpdateSubmissionGpuCost(const SubmissionWork& work, uint64_t exec_ns);
@@ -3142,6 +3150,14 @@ class VulkanCommandProcessor final : public CommandProcessor {
   // from stay the same.
   draw_util::GetViewportInfoArgs previous_viewport_info_args_{};
   draw_util::ViewportInfo previous_viewport_info_{};
+  // has207/xenia-edge 96ae4318c: VkPhysicalDeviceLimits::viewportSubPixelBits
+  // queried once on init; fractional VkViewport origin is enabled when >= 4.
+  uint32_t viewport_subpixel_bits_ = 0;
+  bool fractional_viewport_origin_supported_ = false;
+  // has207/xenia-edge cbefe2b6e: memoized must-write color-target masks keyed
+  // by pixel shader ucode hash, consulted only when >= 2 active color targets
+  // alias at the same EDRAM base.
+  std::unordered_map<uint64_t, uint32_t> ps_writes_color_every_path_cache_;
 
   // Temporary storage for memexport stream constants used in the draw.
   std::vector<draw_util::MemExportRange> memexport_ranges_;

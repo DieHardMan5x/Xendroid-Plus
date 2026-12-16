@@ -1831,6 +1831,7 @@ void UserTracker::PeriodicMaintenance(uint64_t xuid, size_t iteration_count) {
   }
 
   if (!xbox_live_api->IsConnectedToServer()) {
+    session_heartbeat_scheduler_.Reset();
     return;
   }
 
@@ -1850,14 +1851,32 @@ void UserTracker::PeriodicMaintenance(uint64_t xuid, size_t iteration_count) {
     presence_manager->UpdateXboxLiveLocalUsersPresence({user->xuid()});
   }
 
-  // Keep hosted sessions alive on the backend every 5 minutes.
+  // Keep hosted sessions alive on the backend every 5 minutes, integrated with
+  // live_maintenance_ connectivity, pause-aware suppression (immediate fire on
+  // resume), 3 s HTTP timeout, and exponential backoff on network failure.
   // TODO(Adrian): Deprecate once we can detect user logoff better.
-  const auto session_heartbeat_modulo = 5min / periodic_maintenance_interval_;
-  const bool send_session_heartbeat =
-      !(iteration_count % session_heartbeat_modulo);
-
+  const bool is_paused = kernel_state()->emulator()->is_paused();
+  bool has_hosted_live_session = false;
+  std::vector<object_ref<XSession>> owned_sessions;
   if (HasOwnedSessions(xuid)) {
-    for (const auto& session : user->GetOwnedSessions()) {
+    owned_sessions = user->GetOwnedSessions();
+    for (const auto& session : owned_sessions) {
+      if (session->IsHost() && session->IsCreated() &&
+          session->IsXboxLiveSession()) {
+        has_hosted_live_session = true;
+        break;
+      }
+    }
+  }
+
+  const bool send_session_heartbeat = session_heartbeat_scheduler_.ShouldSend(
+      static_cast<uint32_t>(periodic_maintenance_interval_.count()), is_paused,
+      xbox_live_api->IsConnectedToServer(), has_hosted_live_session);
+
+  if (has_hosted_live_session) {
+    bool heartbeat_attempted = false;
+    bool all_heartbeats_ok = true;
+    for (const auto& session : owned_sessions) {
       // 1. Check we are host of the session, only the host sends properties to
       // the backend.
       // 2. Check session is created so we have a valid session id and ensure
@@ -1867,8 +1886,11 @@ void UserTracker::PeriodicMaintenance(uint64_t xuid, size_t iteration_count) {
       if (session->IsHost() && session->IsCreated() &&
           session->IsXboxLiveSession()) {
         if (send_session_heartbeat) {
-          xbox_live_api->SessionHeartbeat(session->GetSessionID(),
-                                          user->GetOnlineXUID());
+          heartbeat_attempted = true;
+          if (!xbox_live_api->SessionHeartbeat(session->GetSessionID(),
+                                               user->GetOnlineXUID())) {
+            all_heartbeats_ok = false;
+          }
         }
 
         std::vector<Property> properties;
@@ -1887,6 +1909,9 @@ void UserTracker::PeriodicMaintenance(uint64_t xuid, size_t iteration_count) {
           session->CacheLiveProperties(properties);
         }
       }
+    }
+    if (heartbeat_attempted) {
+      session_heartbeat_scheduler_.RecordResult(all_heartbeats_ok);
     }
   }
 }
@@ -1940,6 +1965,7 @@ void UserTracker::StopPeriodicMaintenance(uint64_t xuid) const {
     XELOGD(fmt::format("Stopped Periodic Maintenance: {:016X}", xuid));
     user->SetPeriodicMaintenanceTask({});
     live_maintenance_.Reset();
+    session_heartbeat_scheduler_.Reset();
   }
 }
 

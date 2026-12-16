@@ -291,6 +291,12 @@ class VulkanPipelineCache : public GuestSpirvShaderCache::Host {
   // before state is consumed. This was added so strict ZPD query paths stop
   // racing pipeline compilation and then blocking work on incomplete state.
   void AwaitPipelineCompletion();
+  // A2 (v0.6.0): Destroys cached graphics pipelines and GPL fragment output
+  // libraries targeting guest kD24S8 after a one-shot safe-boundary promotion
+  // from VK_FORMAT_D24_UNORM_S8_UINT to VK_FORMAT_D32_SFLOAT_S8_UINT.
+  // Caller MUST ensure the GPU is idle and AwaitPipelineCompletion() has
+  // returned so no worker thread is compiling or holding pointers to pipelines_.
+  void InvalidateDepthUnorm24Pipelines();
   // For a draw that can't be dropped while its pipeline is still being created:
   // creates the pipeline on this thread if it is still queued, or waits for the
   // creation thread that took it. Other queued pipelines keep building in the
@@ -708,7 +714,8 @@ class VulkanPipelineCache : public GuestSpirvShaderCache::Host {
 
   void WritePipelineRenderTargetDescription(
       reg::RB_BLENDCONTROL blend_control, uint32_t write_mask,
-      PipelineRenderTarget& render_target_out) const;
+      PipelineRenderTarget& render_target_out,
+      bool is_remapped_16bit = false) const;
   bool GetCurrentStateDescription(
       const VulkanShader::VulkanTranslation* vertex_shader,
       const VulkanShader::VulkanTranslation* pixel_shader,

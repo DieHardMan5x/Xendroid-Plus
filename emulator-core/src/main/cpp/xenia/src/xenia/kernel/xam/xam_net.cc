@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <cstring>
 #include <mutex>
 #include <random>
 #include <regex>
@@ -244,40 +245,66 @@ DECLARE_XAM_EXPORT1(NetDll_XnpLogonGetStatus, kNetworking, kStub);
 dword_result_t XamGetToken_entry(dword_t user_index, lpstring_t url_ptr,
                                  dword_t url_size, lpdword_t token_out_ptr,
                                  pointer_t<XAM_OVERLAPPED> overlapped_ptr) {
-  if (user_index >= XUserMaxUserCount) {
+  if (user_index >= XUserMaxUserCount || !token_out_ptr) {
     return X_ERROR_INVALID_PARAMETER;
   }
 
-  auto run = [=](uint32_t& extended_error, uint32_t& length) {
+  // Snapshot URL synchronously before deferring so the guest's stack buffer
+  // cannot go out of scope and url_size cannot read past a null terminator.
+  std::string url;
+  if (url_ptr && url_size > 0) {
+    const char* raw_url = kernel_memory()->TranslateVirtual<const char*>(
+        url_ptr.guest_address());
+    if (raw_url) {
+      const void* nul = std::memchr(raw_url, '\0', url_size.value());
+      const size_t bounded_len =
+          nul ? static_cast<size_t>(static_cast<const char*>(nul) - raw_url)
+              : static_cast<size_t>(url_size.value());
+      url.assign(raw_url, bounded_len);
+    }
+  }
+
+  auto run = [url, token_out_ptr](uint32_t& extended_error, uint32_t& length) {
     extended_error = X_ERROR_SUCCESS;
     length = 0;
-
-    const std::string url(url_ptr.value(), url_size);
 
     XELOGI("XamGetToken: URL - {}", url);
 
     const uint32_t token_address =
         kernel_memory()->SystemHeapAlloc(sizeof(XAM_RELYING_PARTY_TOKEN));
+    if (!token_address) {
+      extended_error = X_HRESULT_FROM_WIN32(X_ERROR_NOT_ENOUGH_MEMORY);
+      return X_ERROR_NOT_ENOUGH_MEMORY;
+    }
+    kernel_memory()->Zero(token_address, sizeof(XAM_RELYING_PARTY_TOKEN));
 
     auto token_ptr =
         kernel_memory()->TranslateVirtual<XAM_RELYING_PARTY_TOKEN*>(
             token_address);
 
-    *token_out_ptr = token_address;
-
     const std::string mock_token = "MOCK_XBOX_STS_TOKEN";
     const uint32_t mock_token_len = static_cast<uint32_t>(mock_token.size());
 
-    const uint32_t token_data_addrress =
+    const uint32_t token_data_address =
         kernel_memory()->SystemHeapAlloc(mock_token.size());
+    if (!token_data_address) {
+      kernel_memory()->SystemHeapFree(token_address);
+      extended_error = X_HRESULT_FROM_WIN32(X_ERROR_NOT_ENOUGH_MEMORY);
+      return X_ERROR_NOT_ENOUGH_MEMORY;
+    }
 
     uint8_t* token_data =
-        kernel_memory()->TranslateVirtual<uint8_t*>(token_data_addrress);
+        kernel_memory()->TranslateVirtual<uint8_t*>(token_data_address);
 
     std::memcpy(token_data, mock_token.data(), mock_token_len);
 
-    token_ptr->token_data_ptr = token_data_addrress;
+    token_ptr->token_data_ptr = token_data_address;
     token_ptr->length = mock_token_len;
+    if (auto xam = kernel_state()->GetKernelModule<XamModule>("xam.xex")) {
+      xam->TrackXNetBlock(token_address, XamModule::XNetBlockKind::kToken);
+    }
+
+    *token_out_ptr = token_address;
 
     return X_ERROR_SUCCESS;
   };
@@ -293,13 +320,21 @@ dword_result_t XamGetToken_entry(dword_t user_index, lpstring_t url_ptr,
 DECLARE_XAM_EXPORT1(XamGetToken, kNetworking, kStub);
 
 void XamFreeToken_entry(pointer_t<XAM_RELYING_PARTY_TOKEN> token_ptr) {
-  if (token_ptr) {
-    if (token_ptr->token_data_ptr) {
-      kernel_memory()->SystemHeapFree(token_ptr->token_data_ptr);
-    }
-
-    kernel_memory()->SystemHeapFree(token_ptr.guest_address());
+  if (!token_ptr) {
+    return;
   }
+  const uint32_t token_addr = token_ptr.guest_address();
+  if (auto xam = kernel_state()->GetKernelModule<XamModule>("xam.xex")) {
+    if (!xam->UntrackXNetBlock(token_addr, XamModule::XNetBlockKind::kToken)) {
+      XELOGW("XamFreeToken: ignoring untracked/already-freed token {:08X}",
+             token_addr);
+      return;
+    }
+  }
+  if (token_ptr->token_data_ptr) {
+    kernel_memory()->SystemHeapFree(token_ptr->token_data_ptr);
+  }
+  kernel_memory()->SystemHeapFree(token_addr);
 }
 DECLARE_XAM_EXPORT1(XamFreeToken, kNetworking, kImplemented);
 
@@ -1124,6 +1159,10 @@ dword_result_t NetDll_XNetDnsLookup_entry(dword_t caller, lpstring_t host,
     *dns_ptr = 0;
     return X_WSA_ERROR::X_WSAENOBUFS;
   }
+  kernel_memory()->Zero(dns_address, sizeof(XNDNS));
+  if (auto xam = kernel_state()->GetKernelModule<XamModule>("xam.xex")) {
+    xam->TrackXNetBlock(dns_address, XamModule::XNetBlockKind::kDns);
+  }
   XNDNS* dns = kernel_memory()->TranslateVirtual<XNDNS*>(dns_address);
 
   *dns_ptr = dns_address;
@@ -1229,22 +1268,23 @@ dword_result_t NetDll_XNetDnsRelease_entry(dword_t caller,
     return X_WSA_ERROR::X_WSAEINVAL;
   }
 
-  const uint32_t dns_address =
-      kernel_state()->memory()->HostToGuestVirtual(std::to_address(dns_ptr));
+  const uint32_t dns_address = dns_ptr.guest_address();
+  auto xam = kernel_state()->GetKernelModule<XamModule>("xam.xex");
+  const bool tracked =
+      xam && xam->UntrackXNetBlock(dns_address, XamModule::XNetBlockKind::kDns);
 
   std::unique_lock lock(dns_lookup_mutex);
-
-  if (!dns_lookup_threads.contains(dns_address)) {
-    XELOGI("XNetDnsRelease: DNS already released {:08X}",
-           dns_ptr.guest_address());
+  const auto thread_it = dns_lookup_threads.find(dns_address);
+  if (thread_it != dns_lookup_threads.end()) {
+    thread_it->second.request_stop();
+    dns_lookup_threads.erase(thread_it);
+  } else if (!tracked) {
+    XELOGI("XNetDnsRelease: ignoring untracked/already-released DNS {:08X}",
+           dns_address);
     return X_ERROR_SUCCESS;
   }
 
-  dns_lookup_threads.at(dns_address).request_stop();
-
-  kernel_memory()->SystemHeapFree(dns_ptr.guest_address());
-
-  dns_lookup_threads.erase(dns_address);
+  kernel_memory()->SystemHeapFree(dns_address);
 
   return X_ERROR_SUCCESS;
 }
@@ -1261,6 +1301,14 @@ dword_result_t NetDll_XNetQosServiceLookup_entry(dword_t caller, dword_t flags,
   }
 
   const uint32_t qos_address = kernel_memory()->SystemHeapAlloc(sizeof(XNQOS));
+  if (!qos_address) {
+    *qos_ptr = 0;
+    return X_WSA_ERROR::X_WSAENOBUFS;
+  }
+  kernel_memory()->Zero(qos_address, sizeof(XNQOS));
+  if (auto xam = kernel_state()->GetKernelModule<XamModule>("xam.xex")) {
+    xam->TrackXNetBlock(qos_address, XamModule::XNetBlockKind::kQos);
+  }
   XNQOS* qos = kernel_memory()->TranslateVirtual<XNQOS*>(qos_address);
 
   *qos_ptr = qos_address;
@@ -1321,26 +1369,34 @@ dword_result_t NetDll_XNetQosRelease_entry(dword_t caller,
     return X_WSA_ERROR::X_WSAEINVAL;
   }
 
+  const uint32_t qos_address = qos_ptr.guest_address();
+  auto xam = kernel_state()->GetKernelModule<XamModule>("xam.xex");
+  const bool tracked =
+      xam && xam->UntrackXNetBlock(qos_address, XamModule::XNetBlockKind::kQos);
+  if (xam && !tracked) {
+    XELOGI("XNetQosRelease: ignoring untracked/already-released QoS {:08X}",
+           qos_address);
+    return X_ERROR_SUCCESS;
+  }
+
   {
     std::lock_guard<std::mutex> sl_lock(qos_mutex);
-    if (qos_lookups.erase(qos_ptr.guest_address()) > 0) {
-      kernel_memory()->SystemHeapFree(qos_ptr.guest_address());
+    if (qos_lookups.erase(qos_address) > 0) {
+      kernel_memory()->SystemHeapFree(qos_address);
       return X_ERROR_SUCCESS;
     }
   }
 
-  const uint32_t qos_address =
-      kernel_state()->memory()->HostToGuestVirtual(std::to_address(qos_ptr));
-
   std::unique_lock lock(qos_lookup_mutex);
 
-  if (!qos_lookup_threads.contains(qos_address)) {
-    XELOGI("XNetQosRelease: QoS already released {:08X}",
-           qos_ptr.guest_address());
+  const auto thread_it = qos_lookup_threads.find(qos_address);
+  if (thread_it != qos_lookup_threads.end()) {
+    thread_it->second.request_stop();
+    qos_lookup_threads.erase(thread_it);
+  } else if (!tracked) {
+    XELOGI("XNetQosRelease: QoS already released {:08X}", qos_address);
     return X_ERROR_SUCCESS;
   }
-
-  qos_lookup_threads.at(qos_address).request_stop();
 
   for (uint32_t i = 0; i < qos_ptr->count; i++) {
     const XNQOSINFO& qos_info = qos_ptr->info[i];
@@ -1350,9 +1406,7 @@ dword_result_t NetDll_XNetQosRelease_entry(dword_t caller,
     }
   }
 
-  kernel_memory()->SystemHeapFree(qos_ptr.guest_address());
-
-  qos_lookup_threads.erase(qos_address);
+  kernel_memory()->SystemHeapFree(qos_address);
 
   return X_ERROR_SUCCESS;
 }
@@ -1477,6 +1531,9 @@ dword_result_t NetDll_XNetQosLookup_entry(
       return X_WSA_ERROR::X_WSAEFAULT;
     }
     kernel_memory()->Zero(qos_guest, size);
+    if (auto xam = kernel_state()->GetKernelModule<XamModule>("xam.xex")) {
+      xam->TrackXNetBlock(qos_guest, XamModule::XNetBlockKind::kQos);
+    }
     auto qos = kernel_memory()->TranslateVirtual<XNQOS*>(qos_guest);
     qos->count = count;
     qos->count_pending = consoles;
@@ -1647,6 +1704,14 @@ dword_result_t NetDll_XNetQosLookup_entry(
 
   const uint32_t size = sizeof(XNQOS) + (sizeof(XNQOSINFO) * count);
   const uint32_t qos_address = kernel_memory()->SystemHeapAlloc(size);
+  if (!qos_address) {
+    *qos_ptr = 0;
+    return X_WSA_ERROR::X_WSAENOBUFS;
+  }
+  kernel_memory()->Zero(qos_address, size);
+  if (auto xam = kernel_state()->GetKernelModule<XamModule>("xam.xex")) {
+    xam->TrackXNetBlock(qos_address, XamModule::XNetBlockKind::kQos);
+  }
   XNQOS* qos = kernel_memory()->TranslateVirtual<XNQOS*>(qos_address);
 
   *qos_ptr = qos_address;
@@ -1822,7 +1887,7 @@ static uint32_t xauth_ref_count_ = 0;
 static uint32_t xauth_title_buffer_ptr_ = 0;
 
 dword_result_t XampXAuthStartup_entry(pointer_t<XAMP_XAUTH_SETTINGS> settings) {
-  if (settings->SizeOfStruct != kXAuthSettingsSize) {
+  if (!settings || settings->SizeOfStruct != kXAuthSettingsSize) {
     return 0x80158401;
   }
 

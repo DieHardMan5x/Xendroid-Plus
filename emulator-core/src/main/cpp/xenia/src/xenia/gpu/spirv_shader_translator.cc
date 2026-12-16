@@ -30,6 +30,7 @@
 #include "xenia/gpu/spirv_compatibility.h"
 #include "xenia/gpu/spirv_nonfinite_analysis.h"
 #include "xenia/gpu/spirv_shader.h"
+#include "xenia/gpu/vulkan/vulkan_driver_quirks.h"
 #include "xenia/ui/vulkan/vulkan_device.h"
 
 DEFINE_string(spirv_version_override, "1.0",
@@ -296,6 +297,7 @@ struct CachedSpirvVersion {
   VkPhysicalDevice physical_device = VK_NULL_HANDLE;
   uint32_t api_version = 0;
   uint32_t driver_version = 0;
+  unsigned int max_tier_spirv_version = spv::Spv_1_0;
   spv::SpvVersion spirv_version = spv::Spv_1_0;
 };
 static std::mutex g_cached_spirv_version_mutex;
@@ -370,6 +372,8 @@ SpirvShaderTranslator::Features::Features(bool all)
       signed_zero_inf_nan_preserve_float32(all),
       denorm_flush_to_zero_float32(all),
       rounding_mode_rte_float32(all),
+      rounding_mode_rtz_float32(all),
+      allow_ps_hw_rtz(all),
       fragment_shader_sample_interlock(all),
       demote_to_helper_invocation(all),
       fragment_shader_barycentric(all),
@@ -406,6 +410,18 @@ SpirvShaderTranslator::Features::Features(
           vulkan_device->properties().shaderRoundingModeRTEFloat32),
       rounding_mode_rtz_float32(
           vulkan_device->properties().shaderRoundingModeRTZFloat32),
+      allow_ps_hw_rtz(
+          cvars::spirv_ps_hw_rtz == 0
+              ? false
+              : (cvars::spirv_ps_hw_rtz > 0
+                     ? vulkan_device->properties().shaderRoundingModeRTZFloat32
+                     : vulkan::ShouldAllowPsHardwareRtz(
+                           uint32_t(vulkan_device->properties().driverID),
+                           vulkan_device->properties().vendorID,
+                           vulkan_device->properties().driverName,
+                           vulkan_device->properties().driverInfo,
+                           vulkan_device->properties()
+                               .shaderRoundingModeRTZFloat32))),
       fragment_shader_sample_interlock(
           vulkan_device->properties().fragmentShaderSampleInterlock),
       demote_to_helper_invocation(
@@ -421,6 +437,8 @@ SpirvShaderTranslator::Features::Features(
       samples_as_pixels_coarse(
           vulkan_device->properties().pipelineFragmentShadingRate),
       sample_rate_shading(vulkan_device->properties().sampleRateShading) {
+  const unsigned int tier_max_spirv_version = static_cast<unsigned int>(
+      vulkan_device->capability_profile().max_spirv_version);
   // Check for SPIR-V version override from CVAR.
   const std::string& override_version = cvars::spirv_version_override;
   if (override_version == "1.0") {
@@ -442,11 +460,12 @@ SpirvShaderTranslator::Features::Features(
     XELOGD("SPIR-V version override: 1.6{}",
            mali_cap_spirv_13 ? " (clamped to 1.3 on Mali < r47)" : "");
   } else {
-    // Auto-detect bounded by the device's Vulkan API version (per
-    // VUID-VkShaderModuleCreateInfo-pCode-01379: SPIR-V 1.3 requires Vulkan 1.1,
-    // SPIR-V 1.4 requires VK_KHR_spirv_1_4 or Vulkan 1.2, SPIR-V 1.5 requires
-    // Vulkan 1.2).
-    const uint32_t device_api_version = vulkan_device->properties().apiVersion;
+    // Auto-detect bounded by the device's Vulkan capability tier and API
+    // version (per VUID-VkShaderModuleCreateInfo-pCode-01379: SPIR-V 1.3
+    // requires Vulkan 1.1, SPIR-V 1.4 requires VK_KHR_spirv_1_4 or Vulkan 1.2,
+    // SPIR-V 1.5 requires Vulkan 1.2).
+    const uint32_t device_api_version =
+        vulkan_device->capability_profile().effective_api_version;
     const uint32_t device_driver_version =
         vulkan_device->properties().driverVersion;
     const VkPhysicalDevice physical_device = vulkan_device->physical_device();
@@ -456,11 +475,14 @@ SpirvShaderTranslator::Features::Features(
         g_cached_spirv_version[cache_slot]->physical_device == physical_device &&
         g_cached_spirv_version[cache_slot]->api_version == device_api_version &&
         g_cached_spirv_version[cache_slot]->driver_version ==
-            device_driver_version) {
+            device_driver_version &&
+        g_cached_spirv_version[cache_slot]->max_tier_spirv_version ==
+            tier_max_spirv_version) {
       spirv_version = g_cached_spirv_version[cache_slot]->spirv_version;
     } else if (mali_cap_spirv_13) {
       // Arm Mali Valhall < r47 (errata SDEN-3735689): cap at SPIR-V 1.3.
-      if (device_api_version >= VK_MAKE_API_VERSION(0, 1, 1, 0) &&
+      if (tier_max_spirv_version >= spv::Spv_1_3 &&
+          device_api_version >= VK_MAKE_API_VERSION(0, 1, 1, 0) &&
           TestSpirvVersionSupport(vulkan_device, spv::Spv_1_3)) {
         spirv_version = spv::Spv_1_3;
         XELOGI("SPIR-V 1.3 test: PASSED - using SPIR-V 1.3");
@@ -470,18 +492,21 @@ SpirvShaderTranslator::Features::Features(
       }
       g_cached_spirv_version[cache_slot] = CachedSpirvVersion{
           physical_device, device_api_version, device_driver_version,
-          static_cast<spv::SpvVersion>(spirv_version)};
+          tier_max_spirv_version, static_cast<spv::SpvVersion>(spirv_version)};
     } else {
-      if (device_api_version >= VK_MAKE_API_VERSION(0, 1, 2, 0) &&
+      if (tier_max_spirv_version >= spv::Spv_1_5 &&
+          device_api_version >= VK_MAKE_API_VERSION(0, 1, 2, 0) &&
           TestSpirvVersionSupport(vulkan_device, spv::Spv_1_5)) {
         spirv_version = spv::Spv_1_5;
         XELOGI("SPIR-V 1.5 test: PASSED - using SPIR-V 1.5");
-      } else if (device_api_version >= VK_MAKE_API_VERSION(0, 1, 1, 0) &&
+      } else if (tier_max_spirv_version >= spv::Spv_1_4 &&
+                 device_api_version >= VK_MAKE_API_VERSION(0, 1, 1, 0) &&
                  vulkan_device->extensions().ext_1_2_KHR_spirv_1_4 &&
                  TestSpirvVersionSupport(vulkan_device, spv::Spv_1_4)) {
         spirv_version = spv::Spv_1_4;
         XELOGI("SPIR-V 1.4 test: PASSED - using SPIR-V 1.4");
-      } else if (device_api_version >= VK_MAKE_API_VERSION(0, 1, 1, 0) &&
+      } else if (tier_max_spirv_version >= spv::Spv_1_3 &&
+                 device_api_version >= VK_MAKE_API_VERSION(0, 1, 1, 0) &&
                  TestSpirvVersionSupport(vulkan_device, spv::Spv_1_3)) {
         spirv_version = spv::Spv_1_3;
         XELOGI("SPIR-V 1.3 test: PASSED - using SPIR-V 1.3");
@@ -493,8 +518,15 @@ SpirvShaderTranslator::Features::Features(
       }
       g_cached_spirv_version[cache_slot] = CachedSpirvVersion{
           physical_device, device_api_version, device_driver_version,
-          static_cast<spv::SpvVersion>(spirv_version)};
+          tier_max_spirv_version, static_cast<spv::SpvVersion>(spirv_version)};
     }
+  }
+  if (spirv_version > tier_max_spirv_version) {
+    XELOGI("SPIR-V version 0x{:08X} clamped to capability tier ceiling 0x{:08X} ({})",
+           spirv_version, tier_max_spirv_version,
+           ui::vulkan::VulkanCapabilityTierName(
+               vulkan_device->capability_profile().tier));
+    spirv_version = tier_max_spirv_version;
   }
 }
 

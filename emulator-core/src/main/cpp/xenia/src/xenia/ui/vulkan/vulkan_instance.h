@@ -24,6 +24,7 @@
 #endif
 
 DECLARE_bool(vulkan_adreno_bcenabler);
+DECLARE_bool(vulkan_force_api_1_1);
 DECLARE_bool(gpu_headless);
 
 namespace xe {
@@ -112,6 +113,7 @@ class VulkanInstance {
   const Functions& functions() const { return functions_; }
 
   uint32_t api_version() const { return api_version_; }
+  bool forced_api_1_1() const { return forced_api_1_1_; }
 
   // Also set to true if the version of the Vulkan API they were promoted to it
   // supported (with the `ext_major_minor_` prefix rather than `ext_`).
@@ -168,6 +170,7 @@ class VulkanInstance {
   Functions functions_;
 
   uint32_t api_version_ = VK_MAKE_API_VERSION(0, 1, 0, 0);
+  bool forced_api_1_1_ = false;
 
   Extensions extensions_;
 

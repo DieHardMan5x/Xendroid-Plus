@@ -33,6 +33,7 @@
 #include "xenia/kernel/xam/xstorage_compat.h"
 #include "xenia/kernel/xam/xstorage_pagination.h"
 #include "xenia/kernel/xam/unmarshaller/xstring_verify_unmarshaller.h"
+#include "xenia/kernel/xam/xstring_verify_layout.h"
 #include "xenia/kernel/xam/unmarshaller/xuser_estimate_rank_for_ratings_unmarshaller.h"
 #include "xenia/kernel/xam/unmarshaller/xuser_findusers_unmarshaller.h"
 #include "xenia/kernel/xboxkrnl/xboxkrnl_modules.h"
@@ -1629,26 +1630,51 @@ X_HRESULT XLiveBaseApp::XStringVerify(uint32_t buffer_ptr) {
     return deserialize_result;
   }
 
+  // Xbox 360 STRING_VERIFY_RESPONSE uses natural 4-byte alignment (8 bytes
+  // total: uint16_t wNumStrings at +0x00, 2-byte pad at +0x02, uint32_t
+  // pStringResult at +0x04), followed by num_strings big-endian HRESULTs at
+  // +0x08 (has207/xenia-edge dbf239118).
+  struct AlignedStringVerifyResponse {
+    xe::be<uint16_t> num_strings;
+    xe::be<uint16_t> padding;
+    xe::be<uint32_t> string_result_ptr;
+  };
+  static_assert_size(AlignedStringVerifyResponse, 0x8);
+  static_assert(sizeof(AlignedStringVerifyResponse) ==
+                sizeof(xam::StringVerifyResponseRawLayout));
+
+  const uint16_t num_strings = unmarshaller.NumStrings();
+  const uint32_t results_size =
+      unmarshaller.GetAsyncTask().GetXLiveAsyncTask()->results_size;
+  const uint32_t required_size =
+      xam::ComputeStringVerifyRequiredBufferSize(num_strings);
+  if (results_size < required_size) {
+    return X_HRESULT_FROM_WIN32(X_ERROR_INSUFFICIENT_BUFFER);
+  }
+
   unmarshaller.ZeroResults();
 
-  STRING_VERIFY_RESPONSE* responses_ptr =
-      unmarshaller.Results<STRING_VERIFY_RESPONSE>();
+  auto* responses_ptr = unmarshaller.Results<AlignedStringVerifyResponse>();
 
   for (auto const& string_to_verify : unmarshaller.StringToVerify()) {
     XELOGI("{}: {}", __func__, string_to_verify);
   }
 
-  uint32_t response_result_address =
-      memory_->HostToGuestVirtual(std::to_address(responses_ptr + 1));
+  uint32_t response_result_address = 0;
+  if (num_strings > 0) {
+    response_result_address =
+        memory_->HostToGuestVirtual(std::to_address(responses_ptr + 1));
 
-  X_HRESULT* response_results_ptr =
-      memory_->TranslateVirtual<X_HRESULT*>(response_result_address);
+    auto* response_results_ptr =
+        memory_->TranslateVirtual<xe::be<X_HRESULT>*>(response_result_address);
 
-  for (uint32_t i = 0; i < unmarshaller.NumStrings(); i++) {
-    response_results_ptr[i] = X_E_SUCCESS;
+    for (uint32_t i = 0; i < num_strings; i++) {
+      response_results_ptr[i] = X_E_SUCCESS;
+    }
   }
 
-  responses_ptr->num_strings = unmarshaller.NumStrings();
+  responses_ptr->num_strings = num_strings;
+  responses_ptr->padding = 0;
   responses_ptr->string_result_ptr = response_result_address;
 
   return X_E_SUCCESS;

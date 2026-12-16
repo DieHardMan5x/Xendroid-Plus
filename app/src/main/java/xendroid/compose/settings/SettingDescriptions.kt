@@ -232,5 +232,10 @@ object SettingDescriptions {
         "content_loose_dirs" to "Semicolon-separated folders (searched up to 2 subfolder levels deep) for title updates and DLC packages kept as files beside your games. Mounted read-only in place; installed content in the content root always takes precedence",
         "content_root_secondary" to "Optional secondary content root (for example on an SD card) for content type folders moved off the primary content root. Used only when the primary content root does not already have that title and content type folder",
         "auto_disc_swap" to "Automatically tries sibling disc images (.iso, .xiso, .zar) in the current game's folder when a multi-disc game asks to swap discs, falling back to the manual disc picker if none match",
+        "accurate_resolve_number_formats_auto" to "Lazily instantiates accurate resolve pipelines on demand only when a draw actually targets a non-fraction HDR/integer format",
+        "gpu_skip_type2_nop_runs" to "Skips contiguous runs of PM4 Type-2 NOP and zero padding words in batches on the command processor thread",
+        "vulkan_depth_unorm24_auto_aliasing_fallback" to "Automatically promotes live aliased D24S8 render targets to D32_SFLOAT_S8_UINT once per session when the GPU lacks bit-exact D24S8 aliasing",
+        "vulkan_force_api_1_1" to "Forces the Vulkan 1.1 compatibility tier on 1.2/1.3+ devices (caps SPIR-V to 1.3/1.4 and disables ZeroFG/BDA) for diagnostics",
+        "input_press_latch" to "Latches brief digital button taps for up to 100 ms until the game reads the controller once, preventing dropped taps at 20-30 FPS",
     )
 }

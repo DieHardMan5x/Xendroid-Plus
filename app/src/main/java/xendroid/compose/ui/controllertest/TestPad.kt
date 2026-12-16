@@ -5,9 +5,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.platform.LocalContext
 import xendroid.compose.gamepad.AnalogTriggers
+import xendroid.compose.gamepad.ButtonGlyphStyle
+import xendroid.compose.gamepad.ButtonGlyphs
 import xendroid.compose.gamepad.ControllerTestModel
 import xendroid.compose.gamepad.TestedDevice
+import xendroid.compose.ui.design.LocalButtonGlyphStyle
 import xendroid.compose.ui.keymap.ButtonState
 import xendroid.compose.ui.keymap.ControllerDrawing
 
@@ -24,6 +28,16 @@ private val NAME_OF = mapOf(
  */
 @Composable
 internal fun TestPad(device: TestedDevice, modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    val globalGlyph = LocalButtonGlyphStyle.current
+    val glyphStyle = remember(device.vendor, device.product, globalGlyph) {
+        val pref = ButtonGlyphs.read(context)
+        if (pref == ButtonGlyphStyle.AUTO && device.vendor != 0) {
+            ButtonGlyphs.detectFromVendorProduct(device.vendor, device.product)
+        } else {
+            globalGlyph
+        }
+    }
     val axes = device.axes
     fun down(name: String): Boolean = name in device.pressed || when (name) {
         ControllerTestModel.DPAD_LEFT -> axes.hatX < -0.5f
@@ -59,8 +73,8 @@ internal fun TestPad(device: TestedDevice, modifier: Modifier = Modifier) {
         else -> ButtonState.USUAL
     }
     ControllerDrawing(
-        label = { NAME_OF.getValue(it) },
-        binding = { NAME_OF.getValue(it) },
+        label = { ButtonGlyphs.mapLabel(NAME_OF.getValue(it), glyphStyle) },
+        binding = { ButtonGlyphs.mapLabel(NAME_OF.getValue(it), glyphStyle) },
         state = { index ->
             when (index) {
                 14 -> triggerState("LT", lt)

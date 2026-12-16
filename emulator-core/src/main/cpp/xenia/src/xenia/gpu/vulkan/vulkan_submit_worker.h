@@ -261,11 +261,19 @@ class SubmissionTimelineState {
   int32_t error_code() const {
     return error_code_.load(std::memory_order_acquire);
   }
+  uint64_t failed_submission() const {
+    return failed_submission_.load(std::memory_order_acquire);
+  }
+  bool IsDeviceLost() const {
+    // VK_ERROR_DEVICE_LOST == -4 per Vulkan specification.
+    return HasError() && error_code() == -4;
+  }
 
   void ResetError() {
     std::lock_guard<std::mutex> lock(submit_mutex_);
     failed_.store(false, std::memory_order_release);
     error_code_.store(0, std::memory_order_release);
+    failed_submission_.store(0, std::memory_order_release);
   }
 
   // Producer-only: reserves the current logical submission S and advances
@@ -297,6 +305,7 @@ class SubmissionTimelineState {
       std::lock_guard<std::mutex> lock(submit_mutex_);
       if (!failed_.load(std::memory_order_relaxed)) {
         error_code_.store(err_code, std::memory_order_release);
+        failed_submission_.store(submission_index, std::memory_order_release);
         failed_.store(true, std::memory_order_release);
       }
       const uint64_t prev =
@@ -347,6 +356,7 @@ class SubmissionTimelineState {
   alignas(64) std::atomic<uint64_t> completed_submission_{0};
   std::atomic<bool> failed_{false};
   std::atomic<int32_t> error_code_{0};
+  std::atomic<uint64_t> failed_submission_{0};
   mutable std::mutex submit_mutex_;
   std::condition_variable submit_cv_;
 };

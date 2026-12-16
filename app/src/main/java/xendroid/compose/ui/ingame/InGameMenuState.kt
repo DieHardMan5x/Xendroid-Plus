@@ -66,13 +66,17 @@ enum class InGameAction(val kind: RowKind) {
     SHADING_RATE(RowKind.CYCLE),
 
     // HUD
+    /** 1-tap HUD preset: Off / Minimal / Compact / Full / Custom. */
+    HUD_PRESET(RowKind.CHOICE),
     PERFORMANCE_HUD(RowKind.TOGGLE),
     /** Round 2: the HUD as a box beside the game (vertical) or a bar along an edge (horizontal). */
     HUD_LAYOUT(RowKind.CHOICE),
     /** 15n: FPS only, the chosen metrics, or the performance panel. */
     HUD_STYLE(RowKind.CHOICE),
-    /** The metrics the HUD shows, and the FPS graph (check chips). */
+    /** The metrics the HUD shows, and the graph (check chips). */
     HUD_METRICS(RowKind.MULTI),
+    /** Graph mode: frametime in ms (default) or FPS. */
+    HUD_GRAPH_MODE(RowKind.CHOICE),
     /** Round 2: the horizontal bar along the top or the bottom. */
     HUD_POSITION(RowKind.CHOICE),
     /** 15g: the HUD's look: a box, an outline around the letters, or plain text. */
@@ -151,7 +155,8 @@ val inGamePageGroups: Map<InGamePage, List<MenuGroup>> = mapOf(
             InGameAction.BACKGROUND_POLICY)),
     ),
     InGamePage.HUD to listOf(
-        MenuGroup(null, listOf(InGameAction.PERFORMANCE_HUD, InGameAction.HUD_LAYOUT, InGameAction.HUD_STYLE, InGameAction.HUD_METRICS)),
+        MenuGroup(null, listOf(InGameAction.HUD_PRESET, InGameAction.HUD_LAYOUT, InGameAction.HUD_METRICS,
+            InGameAction.PERFORMANCE_HUD, InGameAction.HUD_STYLE, InGameAction.HUD_GRAPH_MODE)),
         MenuGroup(R.string.menu_group_hud_look, listOf(InGameAction.HUD_POSITION, InGameAction.HUD_LOOK, InGameAction.HUD_SIZE,
             InGameAction.HUD_OPACITY, InGameAction.HUD_COLORS)),
     ),
@@ -184,6 +189,8 @@ val advancedActions: Set<InGameAction> = setOf(
     InGameAction.DITHER, InGameAction.COLOR_FILTER, InGameAction.STRETCH,
     InGameAction.LSFG_MULTIPLIER, InGameAction.LSFG_TARGET, InGameAction.IMPORT_LSFG_DLL, InGameAction.CLEAR_LSFG_CACHE,
     InGameAction.SUSTAINED_PERFORMANCE, InGameAction.PERFORMANCE_HINTS, InGameAction.BACKGROUND_POLICY,
+    InGameAction.PERFORMANCE_HUD, InGameAction.HUD_STYLE, InGameAction.HUD_GRAPH_MODE,
+    InGameAction.HUD_POSITION, InGameAction.HUD_LOOK, InGameAction.HUD_SIZE, InGameAction.HUD_OPACITY, InGameAction.HUD_COLORS,
     InGameAction.GYRO_CALIBRATE, InGameAction.UNBUFFERED_INPUT, InGameAction.MARK_SCENE,
 )
 

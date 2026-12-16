@@ -297,6 +297,38 @@ EOF
     "$test/lsfg_dll_status_test.cc" "$cpp/third_party/lsfg/lsfg_dll.cpp" "$build/lsfg_dxbc_stub.cc" \
     -o "$build/lsfg_dll_status_test"
 "$build/lsfg_dll_status_test"
+# v0.6.0 Onda 1: Core CPU topology, PM4 NOP skipper, Audio pacer, Log sink, Input latch, Vulkan tier,
+# GPU/Kernel/XAM/Halo 3 structural fixes, and LivePatchController (15 suites).
+"${cxx[@]}" "${flags[@]}" -Werror "$test/v060_cpu_topology_affinity_test.cc" \
+    "$cpp/xenia/src/xenia/base/cpu_topology.cc" -o "$build/v060_cpu_topology_affinity_test"
+"$build/v060_cpu_topology_affinity_test" "$cpp"
+"${cxx[@]}" "${flags[@]}" -Werror "$test/v060_live_patch_controller_test.cc" \
+    "$cpp/xenia/src/xenia/patcher/live_patch_controller.cc" -o "$build/v060_live_patch_controller_test"
+"$build/v060_live_patch_controller_test"
+"${cxx[@]}" "${flags[@]}" -Werror "$test/v060_pm4_nop_skipper_test.cc" -o "$build/v060_pm4_nop_skipper_test"
+"$build/v060_pm4_nop_skipper_test"
+for entry in \
+    "v060_audio_pacer_exact_test:0" \
+    "v060_batched_log_sink_test:1" \
+    "v060_input_press_latch_test:0" \
+    "v060_vulkan_tier_test:0" \
+    "v060_resolve_number_format_test:0" \
+    "d24s8_precision_probe_test:1" \
+    "v060_xboxkrnl_io_memory_test:0" \
+    "v060_command_processor_telemetry_test:0" \
+    "v060_texture_native_resolve_test:0" \
+    "v060_gpu_accuracy_w1_test:0" \
+    "v060_kernel_net_vfs_test:1" \
+    "v060_halo3_io_regression_test:0"; do
+    name="${entry%%:*}"
+    use_pthread="${entry##*:}"
+    if [[ "$use_pthread" == "1" ]]; then
+        "${cxx[@]}" "${flags[@]}" -Werror -pthread "$test/${name}.cc" -o "$build/${name}"
+    else
+        "${cxx[@]}" "${flags[@]}" -Werror "$test/${name}.cc" -o "$build/${name}"
+    fi
+    "$build/${name}" "$cpp"
+done
 # Host threads and APC delivery (Thread::QueueUserCallback) on the fork's Android
 # path (XE_PLATFORM_xendroid), so only with the NDK; Xenia's headers need clang.
 if [[ -n "${XENDROID_NDK:-}" ]]; then

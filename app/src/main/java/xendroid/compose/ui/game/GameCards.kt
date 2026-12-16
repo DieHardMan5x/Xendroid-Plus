@@ -44,6 +44,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import xendroid.compose.R
 import xendroid.compose.compatibility.CompatCatalog
+import xendroid.compose.core.FrontendLaunch
 import xendroid.compose.data.Game
 import xendroid.compose.data.GameCollections
 import xendroid.compose.data.GameFormat
@@ -58,6 +59,7 @@ import xendroid.compose.ui.design.ChartCaption
 import xendroid.compose.ui.design.FpsChart
 import xendroid.compose.ui.design.FrameTimeChart
 import xendroid.compose.ui.design.GameCover
+import xendroid.compose.ui.design.LocalXdToast
 import xendroid.compose.ui.design.NoteTone
 import xendroid.compose.ui.design.Xd
 import xendroid.compose.ui.design.XdButton
@@ -302,7 +304,33 @@ class GameCards(
     @Composable
     fun Data() {
         val context = LocalContext.current
+        val toast = LocalXdToast.current
+        val scope = rememberCoroutineScope()
         val custom = remember(game.identityKey, art) { !art.smart || library.hasCustomCover(game) }
+        val exportXendroidLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
+            if (uri == null) return@rememberLauncherForActivityResult
+            scope.launch {
+                val ok = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val payload = FrontendLaunch.formatShortcut(
+                            path = game.launchUri,
+                            titleId = info?.titleId ?: game.titleId,
+                            name = game.name,
+                        )
+                        context.contentResolver.openOutputStream(uri, "wt")?.use { out ->
+                            out.write(payload.toByteArray(Charsets.UTF_8))
+                            out.flush()
+                        } ?: error("OutputStream unavailable")
+                    }.isSuccess
+                }
+                toast.show(
+                    context.getString(
+                        if (ok) R.string.xd_data_export_xendroid_done else R.string.xd_data_export_xendroid_failed,
+                        game.name,
+                    ),
+                )
+            }
+        }
         XdCard {
             XdListRow(stringResource(R.string.lib_saves), icon = XdIcons.save, subtitle = stringResource(R.string.xd_data_saves_sub)) {
                 XdButton(stringResource(R.string.xd_data_saves_open), links.onSaves, size = XdButtonSize.SM, enabled = info?.titleId != null)
@@ -337,6 +365,19 @@ class GameCards(
             if (actions.canShortcut) XdListRow(stringResource(R.string.lib_shortcut), icon = XdIcons.link,
                 subtitle = stringResource(R.string.xd_data_shortcut_sub)) {
                 XdButton(stringResource(R.string.xd_data_create), { actions.shortcut(game) }, size = XdButtonSize.SM, kind = XdButtonKind.GHOST)
+            }
+            XdListRow(stringResource(R.string.xd_data_export_xendroid), icon = XdIcons.share,
+                subtitle = stringResource(R.string.xd_data_export_xendroid_sub)) {
+                XdButton(
+                    stringResource(R.string.xd_data_export),
+                    {
+                        exportXendroidLauncher.launch(
+                            FrontendLaunch.suggestShortcutFileName(game.name, info?.titleId ?: game.titleId ?: "game"),
+                        )
+                    },
+                    size = XdButtonSize.SM,
+                    kind = XdButtonKind.GHOST,
+                )
             }
             val runs = data.played(game)?.runs ?: 0
             XdListRow(stringResource(R.string.lib_sessions), icon = XdIcons.timeline, divider = false,

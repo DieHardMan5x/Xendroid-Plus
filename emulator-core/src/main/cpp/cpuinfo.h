@@ -18,7 +18,9 @@ struct core_info_t {
 
 std::vector<core_info_t> cpu_get_core_info();
 int cpu_get_core_count();
-int cpu_get_max_mhz(const int core_idx);
+// Returns maximum frequency in MHz for core_idx using exception-free sysfs
+// parsing (returns 0 if sysfs is inaccessible, malformed, or out of range).
+int cpu_get_max_mhz(const int core_idx) noexcept;
 std::string cpu_get_simple_info(const std::vector<core_info_t>& core_info_list);
 std::set<core_info_t> get_processor_info_set();
 std::set<std::string,std::greater<>> get_processor_name_set(const std::vector<core_info_t>& core_info_list={});

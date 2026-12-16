@@ -31,6 +31,7 @@
 #include "xenia/base/xxhash.h"
 #include "xenia/memory.h"
 #include "xenia/gpu/draw_util.h"
+#include "xenia/gpu/gpu_accuracy_helpers.h"
 #include "xenia/gpu/gpu_flags.h"
 #include "xenia/gpu/gpu_spirv_wave7_helpers.h"
 #include "xenia/gpu/pipeline_util.h"
@@ -1656,6 +1657,67 @@ void VulkanPipelineCache::AwaitPipelineCompletion() {
   }
 }
 
+void VulkanPipelineCache::InvalidateDepthUnorm24Pipelines() {
+  const ui::vulkan::VulkanDevice* const vulkan_device =
+      command_processor_.GetVulkanDevice();
+  const ui::vulkan::VulkanDevice::Functions& dfn = vulkan_device->functions();
+  const VkDevice device = vulkan_device->device();
+
+  // GPU is idle at the safe boundary; flush deferred destructions first.
+  {
+    std::lock_guard<std::mutex> lock(deferred_destroy_mutex_);
+    for (const auto& pipeline_pair : deferred_destroy_pipelines_) {
+      if (pipeline_pair.first != VK_NULL_HANDLE) {
+        dfn.vkDestroyPipeline(device, pipeline_pair.first, nullptr);
+      }
+    }
+    deferred_destroy_pipelines_.clear();
+  }
+
+  size_t invalidated_count = 0;
+  for (auto it = pipelines_.begin(); it != pipelines_.end();) {
+    const VulkanRenderTargetCache::RenderPassKey& rp_key =
+        it->first.render_pass_key;
+    if ((rp_key.depth_and_color_used & 0b1u) != 0 &&
+        rp_key.depth_format == xenos::DepthRenderTargetFormat::kD24S8) {
+      VkPipeline main_pipe =
+          it->second.pipeline.exchange(VK_NULL_HANDLE, std::memory_order_acq_rel);
+      if (main_pipe != VK_NULL_HANDLE) {
+        dfn.vkDestroyPipeline(device, main_pipe, nullptr);
+      }
+      VkPipeline placeholder_pipe = it->second.placeholder_pipeline.exchange(
+          VK_NULL_HANDLE, std::memory_order_acq_rel);
+      if (placeholder_pipe != VK_NULL_HANDLE && placeholder_pipe != main_pipe) {
+        dfn.vkDestroyPipeline(device, placeholder_pipe, nullptr);
+      }
+      it = pipelines_.erase(it);
+      ++invalidated_count;
+    } else {
+      ++it;
+    }
+  }
+  last_pipeline_ = nullptr;
+
+  {
+    std::lock_guard<std::mutex> lock(gpl_mutex_);
+    auto destroy_lib_map = [device, &dfn](auto& map) {
+      for (const auto& pair : map) {
+        if (pair.second != VK_NULL_HANDLE) {
+          dfn.vkDestroyPipeline(device, pair.second, nullptr);
+        }
+      }
+      map.clear();
+    };
+    destroy_lib_map(gpl_fragment_shader_libs_);
+    destroy_lib_map(gpl_fragment_output_libs_);
+  }
+
+  XELOGI(
+      "VulkanPipelineCache: Invalidated {} cached kD24S8 graphics pipeline(s) "
+      "after safe-boundary D24S8 -> D32_SFLOAT_S8 promotion",
+      invalidated_count);
+}
+
 void VulkanPipelineCache::CreationThread() {
   // Per-thread worker translator - the shared SpirvShaderTranslator is not
   // thread-safe, so the deferred ucode->SPIR-V build (VS interpreter
@@ -2445,7 +2507,7 @@ void VulkanPipelineCache::TranslateShadersForStorage(
 
 void VulkanPipelineCache::WritePipelineRenderTargetDescription(
     reg::RB_BLENDCONTROL blend_control, uint32_t write_mask,
-    PipelineRenderTarget& render_target_out) const {
+    PipelineRenderTarget& render_target_out, bool is_remapped_16bit) const {
   if (write_mask) {
     assert_zero(write_mask & ~uint32_t(0b1111));
     // 32 because of 0x1F mask, for safety (all unknown to zero).
@@ -2519,6 +2581,31 @@ void VulkanPipelineCache::WritePipelineRenderTargetDescription(
         render_target_out.dst_color_blend_factor =
             PipelineBlendFactor::kOneMinusConstantColor;
       }
+    }
+    // has207/xenia-edge 4044b6c46: on 16-bit fixed render targets remapped from
+    // [-32, 32] into host SNORM [-1, 1] (snorm16_render_target_full_range),
+    // rewrite additive s*(1-d) + d*1 blends to algebraically equivalent
+    // s*1 + d*(1-s) so ONE_MINUS_DST factors on signed destination values don't
+    // mis-clamp (fixes Medal of Honor particles).
+    if (ShouldRewriteRemapped16BitAddBlend(
+            is_remapped_16bit, xenos::BlendOp::kAdd, PipelineBlendFactor::kOne,
+            PipelineBlendFactor::kOneMinusDstColor,
+            render_target_out.color_blend_op,
+            render_target_out.src_color_blend_factor,
+            render_target_out.dst_color_blend_factor)) {
+      render_target_out.src_color_blend_factor = PipelineBlendFactor::kOne;
+      render_target_out.dst_color_blend_factor =
+          PipelineBlendFactor::kOneMinusSrcColor;
+    }
+    if (ShouldRewriteRemapped16BitAddBlend(
+            is_remapped_16bit, xenos::BlendOp::kAdd, PipelineBlendFactor::kOne,
+            PipelineBlendFactor::kOneMinusDstAlpha,
+            render_target_out.alpha_blend_op,
+            render_target_out.src_alpha_blend_factor,
+            render_target_out.dst_alpha_blend_factor)) {
+      render_target_out.src_alpha_blend_factor = PipelineBlendFactor::kOne;
+      render_target_out.dst_alpha_blend_factor =
+          PipelineBlendFactor::kOneMinusSrcAlpha;
     }
   } else {
     render_target_out.src_color_blend_factor = PipelineBlendFactor::kOne;
@@ -2784,11 +2871,20 @@ bool VulkanPipelineCache::GetCurrentStateDescription(
     while (xe::bit_scan_forward(render_pass_color_rts_remaining,
                                 &color_rt_index)) {
       render_pass_color_rts_remaining &= ~(uint32_t(1) << color_rt_index);
+      const xenos::ColorRenderTargetFormat color_format =
+          regs.Get<reg::RB_COLOR_INFO>(
+                  reg::RB_COLOR_INFO::rt_register_indices[color_rt_index])
+              .color_format;
+      const bool is_remapped_16bit =
+          (color_format == xenos::ColorRenderTargetFormat::k_16_16 &&
+           !render_target_cache_.IsFixedRG16TruncatedToMinus1To1()) ||
+          (color_format == xenos::ColorRenderTargetFormat::k_16_16_16_16 &&
+           !render_target_cache_.IsFixedRGBA16TruncatedToMinus1To1());
       WritePipelineRenderTargetDescription(
           regs.Get<reg::RB_BLENDCONTROL>(
               reg::RB_BLENDCONTROL::rt_register_indices[color_rt_index]),
           (normalized_color_mask >> (color_rt_index * 4)) & 0b1111,
-          description_out.render_targets[color_rt_index]);
+          description_out.render_targets[color_rt_index], is_remapped_16bit);
     }
 
     // Alpha to coverage by the host's fixed function, from the alpha of color

@@ -691,6 +691,37 @@ bool COMMAND_PROCESSOR::ExecutePacket() {
   }
   else {
   handle_bad_packet:
+    if (cvars::gpu_skip_type2_nop_runs && (packet == 0u || packet_type == 2u)) {
+      const ring_size_t read_offs = reader_.read_offset();
+      const ring_size_t write_offs = reader_.write_offset();
+      const ring_size_t cap = reader_.capacity();
+      size_t readable_bytes = reader_.read_count();
+      // Preserve RPTR writeback cadence on primary ringbuffer.
+      if (ib_call_depth_ == 0 && read_ptr_update_freq_ > 0) {
+        const size_t stride_bytes =
+            size_t(read_ptr_update_freq_) * sizeof(uint32_t);
+        if (readable_bytes > stride_bytes) {
+          readable_bytes = stride_bytes;
+        }
+      }
+      const size_t linear_to_wrap =
+          (read_offs <= write_offs) ? size_t(write_offs - read_offs)
+                                    : size_t(cap - read_offs);
+      const Pm4NopSkipDecision skip = PlanType2OrZeroNopSkip(
+          reinterpret_cast<const uint32_t*>(reader_.buffer() + read_offs),
+          readable_bytes, linear_to_wrap, cvars::gpu_skip_type2_nop_runs,
+          trace_writer_.is_open(), cvars::disassemble_pm4);
+      if (!skip.bypassed && skip.words_to_skip > 0) {
+        reader_.AdvanceRead(skip.words_to_skip * sizeof(uint32_t));
+        const size_t total_words = skip.words_to_skip + 1u;
+        pm4_nop_skip_stats_.RecordSkip(total_words);
+        // Replace the just-recorded single NOP entry with one synthetic run
+        // entry so crash dumps stay informative without flooding recent_packets_.
+        recent_packets_[(recent_packets_read_ - 1u) % kRecentPacketCount]
+            .header = EncodeSyntheticSkippedNopPacket(total_words);
+        return true;
+      }
+    }
     trace_writer_.WritePacketStart(COMMAND_PROCESSOR::GuestReadPtrOffset(-4),
                                    1);
     trace_writer_.WritePacketEnd();
@@ -1302,6 +1333,15 @@ bool COMMAND_PROCESSOR::ExecutePacketType3_WAIT_REG_MEM(
   uint32_t probe_begin_value = 0;
   uint32_t probe_begin_counter = 0;
   bool probe_pulled = false;
+  bool blocking_telem_armed = false;
+  bool blocking_watchdog_logged = false;
+
+  auto clear_blocking_telem = [&]() {
+    if (blocking_telem_armed) {
+      blocking_packet_telemetry_.Clear();
+      blocking_telem_armed = false;
+    }
+  };
 
   do {
     value = value_ref;
@@ -1329,6 +1369,15 @@ bool COMMAND_PROCESSOR::ExecutePacketType3_WAIT_REG_MEM(
     matched = MatchValueAndRef(value & mask, ref, wait_info);
 
     if (!matched) {
+      // A8 (v0.6.0): Record lock-free telemetry ONLY once the packet enters a
+      // wait/spin loop (zero overhead on immediate-match fast path or draws).
+      if (!blocking_telem_armed) {
+        blocking_packet_telemetry_.ArmWaitRegMem(PM4_WAIT_REG_MEM, poll_reg_addr,
+                                                 ref, mask, value);
+        blocking_telem_armed = true;
+      } else {
+        blocking_packet_telemetry_.UpdateWaitRegMemLastVal(value);
+      }
       // Export output read back once its submission completes may be what
       // this waits for - in memory, or in a register the guest CPU writes
       // after reading it (short register waits spin without PrepareForWait).
@@ -1367,6 +1416,16 @@ bool COMMAND_PROCESSOR::ExecutePacketType3_WAIT_REG_MEM(
         probe_begin_ns = VblankProbeNowNs();
         probe_begin_value = value;
         probe_begin_counter = counter_;
+      } else if (!blocking_watchdog_logged &&
+                 (VblankProbeNowNs() - probe_begin_ns) >= 2'000'000'000ULL) {
+        blocking_watchdog_logged = true;
+        XELOGW(
+            "CommandProcessor: PM4_WAIT_REG_MEM stalled > 2 s "
+            "({} addr=0x{:08X} func={} ref=0x{:08X} mask=0x{:08X} "
+            "last_val=0x{:08X} rptr=0x{:X} wptr=0x{:X})",
+            is_memory ? "mem" : "reg", poll_reg_addr, wait_info & 0x7u, ref,
+            mask, value, read_ptr_index_,
+            write_ptr_index_.load(std::memory_order_relaxed));
       }
       // Wait using the duration specified by the guest.
       if (wait >= 0x100) {
@@ -1403,10 +1462,13 @@ bool COMMAND_PROCESSOR::ExecutePacketType3_WAIT_REG_MEM(
       }
       if (!worker_running_) {
         // Short-circuited exit.
+        clear_blocking_telem();
         return false;
       }
     }
   } while (!matched);
+
+  clear_blocking_telem();
 
   if (probe_begin_ns) {
     COMMAND_PROCESSOR::ResetStrictZpdIdleTimer();
@@ -1482,7 +1544,10 @@ bool COMMAND_PROCESSOR::ExecutePacketType3_REG_TO_MEM(
   uint32_t reg_val;
 
   assert_true(reg_addr < RegisterFile::kRegisterCount);
-  if (reg_addr < RegisterFile::kRegisterCount) {
+  if (reg_addr == XE_GPU_REG_PA_SC_VIZ_QUERY_STATUS_0 ||
+      reg_addr == XE_GPU_REG_PA_SC_VIZ_QUERY_STATUS_1) {
+    reg_val = COMMAND_PROCESSOR::ReadVIZQueryStatus(reg_addr);
+  } else if (reg_addr < RegisterFile::kRegisterCount) {
     reg_val = register_file_->values[reg_addr];
   } else {
     XELOGW("PM4_REG_TO_MEM: register index out of bounds: {}", reg_addr);

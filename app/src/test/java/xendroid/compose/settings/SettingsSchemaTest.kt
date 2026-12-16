@@ -28,18 +28,19 @@ class SettingsSchemaTest {
     // and Storage|auto_disc_swap: 205,
     // plus System Link online relay Network|systemlink_relay and Network|systemlink_room: 207,
     // plus Xenolith v0.2-beta GPU|smart_30fps_lock: 208,
-    // plus v0.5.2 online/P2P Network (5) + Live (9) CVars: 222.
-    @Test fun total_entry_count_is_222() {
-        assertEquals(222, all.size)
+    // plus v0.5.2 online/P2P Network (5) + Live (9) CVars: 222,
+    // plus v0.6.0 Onda 1 CVars (5): 227.
+    @Test fun total_entry_count_is_227() {
+        assertEquals(227, all.size)
         assertEquals(
-            222,
+            227,
             all.count { it is Setting.Bool } + all.count { it is Setting.IntRange } +
                 all.count { it is Setting.ListChoice } + all.count { it is Setting.Action } + all.count { it is Setting.Text },
         )
     }
 
     @Test fun counts_by_type_match_verified_inventory() {
-        assertEquals(151, all.count { it is Setting.Bool })        // 144 + 7 Network/Live bools
+        assertEquals(156, all.count { it is Setting.Bool })        // 151 + 5 v0.6.0 Onda 1 bools
         assertEquals(20, all.count { it is Setting.IntRange })     // 19 + Network|systemlink_port_offset
         assertEquals(38, all.count { it is Setting.ListChoice })   // 36 + Network|systemlink_mode + Live|network_mode
         assertEquals(2, all.count { it is Setting.Action })

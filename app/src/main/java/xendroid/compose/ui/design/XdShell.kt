@@ -115,6 +115,8 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import coil.compose.AsyncImage
 import xendroid.compose.R
+import xendroid.compose.gamepad.ButtonGlyphStyle
+import xendroid.compose.gamepad.ButtonGlyphs
 import xendroid.compose.ui.x360.GuidePaper
 import xendroid.compose.ui.x360.GuideRing
 import xendroid.compose.ui.x360.GuideSpine
@@ -870,12 +872,14 @@ fun CHints(hints: List<XdHint>, modifier: Modifier = Modifier, trailing: String?
     }
 }
 
-/** A controller button as on the pad: A green, B red, X blue, Y yellow; shoulders and menus grey. */
+/** A controller button as on the pad, respecting [LocalButtonGlyphStyle] (Xbox / PlayStation / Nintendo). */
 @Composable
 fun ButtonGlyph(button: String, size: Dp = 22.dp) {
+    val glyphStyle = LocalButtonGlyphStyle.current
+    val mapped = ButtonGlyphs.mapLabel(button, glyphStyle)
     // The Xbox 360 Experience draws the bumpers as the console does (see [Bumper]).
     if (XdSkin.x360 && (button == "LB" || button == "RB")) {
-        Bumper(button, size)
+        Bumper(mapped, isLeft = button == "LB", size = size)
         return
     }
     if (XdSkin.x360 && button in DPAD_ARROWS) {
@@ -883,31 +887,44 @@ fun ButtonGlyph(button: String, size: Dp = 22.dp) {
         return
     }
     if (XdSkin.x360 && (button == "LT" || button == "RT")) {
-        Trigger(button, size)
+        Trigger(mapped, isLeft = button == "LT", size = size)
         return
     }
     if (XdSkin.x360 && (button == "L3" || button == "R3")) {
-        Stick(button, size)
+        Stick(mapped, size)
         return
     }
-    if (XdSkin.x360 && button == "Back") {
+    if (XdSkin.x360 && button == "Back" && glyphStyle == ButtonGlyphStyle.XBOX) {
         PadPill(size, back = true)
         return
     }
-    if (XdSkin.x360 && (button == "\u2261" || button == "Start")) {
+    if (XdSkin.x360 && (button == "\u2261" || button == "Start") && glyphStyle == ButtonGlyphStyle.XBOX) {
         PadPill(size, back = false)
         return
     }
-    val (bg, fg) = when (button) {
-        "A" -> Color(0xFF3F9E1B) to Color.White
-        "B" -> Color(0xFFD8352A) to Color.White
-        "X" -> Color(0xFF1D7FD1) to Color.White
-        "Y" -> Color(0xFFE0B015) to (if (XdSkin.x360) Color.White else Color(0xFF1D1600))
-        // The Xbox 360 Experience: the pad's own charcoal, as the bumpers, triggers and Back are, so it reads on the light panels
-        // as well as the dark floor.
-        else -> (if (XdSkin.x360) PadDark else Color.White.copy(alpha = 0.2f)) to Color.White
+    val (bg, fg) = when (glyphStyle) {
+        ButtonGlyphStyle.PLAYSTATION -> when (button) {
+            "A" -> Color(0xFF4F7CE6) to Color.White
+            "B" -> Color(0xFFE0524B) to Color.White
+            "X" -> Color(0xFFD66AA6) to Color.White
+            "Y" -> Color(0xFF33B88C) to Color.White
+            else -> (if (XdSkin.x360) PadDark else Color.White.copy(alpha = 0.2f)) to Color.White
+        }
+        ButtonGlyphStyle.NINTENDO -> when (button) {
+            "A", "B", "X", "Y" -> Color(0xFF363A3E) to Color.White
+            else -> (if (XdSkin.x360) PadDark else Color.White.copy(alpha = 0.2f)) to Color.White
+        }
+        ButtonGlyphStyle.XBOX, ButtonGlyphStyle.AUTO -> when (button) {
+            "A" -> Color(0xFF3F9E1B) to Color.White
+            "B" -> Color(0xFFD8352A) to Color.White
+            "X" -> Color(0xFF1D7FD1) to Color.White
+            "Y" -> Color(0xFFE0B015) to (if (XdSkin.x360) Color.White else Color(0xFF1D1600))
+            // The Xbox 360 Experience: the pad's own charcoal, as the bumpers, triggers and Back are, so it reads on the light panels
+            // as well as the dark floor.
+            else -> (if (XdSkin.x360) PadDark else Color.White.copy(alpha = 0.2f)) to Color.White
+        }
     }
-    val round = button.length == 1 && button[0].isLetter()
+    val round = button in setOf("A", "B", "X", "Y") || (mapped.length == 1 && mapped[0].isLetter())
     val glyphShape = if (round) CircleShape else xdRound(6.dp)
     Box(
         Modifier.heightIn(min = size).widthIn(min = size).then(if (XdSkin.x360 && bg == PadDark) Modifier.padShadow(glyphShape) else Modifier)
@@ -915,7 +932,7 @@ fun ButtonGlyph(button: String, size: Dp = 22.dp) {
             .padding(horizontal = if (round) 0.dp else 6.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Text(button, style = XdText.tiny.copy(fontWeight = FontWeight.ExtraBold, fontSize = if (round) (size.value / 2f).sp else 10.sp), color = fg, maxLines = 1)
+        Text(mapped, style = XdText.tiny.copy(fontWeight = FontWeight.ExtraBold, fontSize = if (round) (size.value / 2f).sp else 10.sp), color = fg, maxLines = 1)
     }
 }
 
@@ -925,8 +942,8 @@ fun ButtonGlyph(button: String, size: Dp = 22.dp) {
  * vanishing on a dark floor.
  */
 @Composable
-private fun Bumper(label: String, size: Dp) {
-    val left = label == "LB"
+private fun Bumper(label: String, isLeft: Boolean = label == "LB", size: Dp) {
+    val left = isLeft
     val shape = remember(left) { BumperShape(left) }
     val h = size * PAD_SCALE
     Box(
@@ -1021,8 +1038,8 @@ private fun DpadGlyph(button: String, size: Dp) {
 
 /** LT / RT as the console draws them: a dark trigger, its foot sweeping away on the inside, the letters in white. */
 @Composable
-private fun Trigger(label: String, size: Dp) {
-    val left = label == "LT"
+private fun Trigger(label: String, isLeft: Boolean = label == "LT", size: Dp) {
+    val left = isLeft
     val shape = remember(left) { TriggerShape(left) }
     val h = size * 1.1f
     Box(

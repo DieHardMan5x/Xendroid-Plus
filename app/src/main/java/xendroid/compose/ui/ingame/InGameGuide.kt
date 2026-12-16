@@ -67,7 +67,9 @@ import androidx.compose.ui.unit.coerceAtLeast
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import xendroid.compose.R
+import xendroid.compose.gamepad.ButtonGlyphs
 import xendroid.compose.ui.design.ButtonGlyph
+import xendroid.compose.ui.design.LocalButtonGlyphStyle
 import xendroid.compose.ui.design.LocalSwapConfirm
 import xendroid.compose.ui.design.XdIcons
 import xendroid.compose.ui.x360.GuidePaper
@@ -600,6 +602,7 @@ private fun ColumnScope.GuideLogs(
 @Composable
 private fun GuideFoot(m: X360Metrics, controller: Boolean, dialog: Boolean, onResume: () -> Unit, onQuit: () -> Unit, onClassic: () -> Unit) {
     val swap = LocalSwapConfirm.current
+    val glyphStyle = LocalButtonGlyphStyle.current
     Row(
         Modifier.fillMaxWidth().padding(top = m.px(12f)).padding(horizontal = m.px(18f), vertical = m.px(9f)),
         horizontalArrangement = Arrangement.spacedBy(m.px(22f)), verticalAlignment = Alignment.CenterVertically,
@@ -617,7 +620,7 @@ private fun GuideFoot(m: X360Metrics, controller: Boolean, dialog: Boolean, onRe
                     for (bumper in listOf("LB", "RB")) Box(
                         Modifier.height(m.px(24f)).clip(RoundedCornerShape(m.px(7f))).background(Color(0xFF8A8F8D)).padding(horizontal = m.px(8f)),
                         contentAlignment = Alignment.Center,
-                    ) { Text(bumper, style = x360Style(m.px(14f).coerceAtLeast(10.dp), FontWeight.SemiBold), color = Color.White, maxLines = 1) }
+                    ) { Text(ButtonGlyphs.mapLabel(bumper, glyphStyle), style = x360Style(m.px(14f).coerceAtLeast(10.dp), FontWeight.SemiBold), color = Color.White, maxLines = 1) }
                     Text(stringResource(R.string.x360_guide_tabs).capitalized(), style = x360Style(m.px(18f).coerceAtLeast(11.dp)), color = Color.White, maxLines = 1)
                 }
                 // The way back to the side bar is a button too, for a tap on a device that has a controller.
@@ -653,6 +656,8 @@ internal fun GuideAction(m: X360Metrics, icon: ImageVector, color: Color, label:
 /** The glyph of a row: what it is about, the category's own where nothing fits better. */
 private fun InGameAction.guideIcon(): ImageVector = when (this) {
     InGameAction.DISPLAY_MODE -> XdIcons.monitor
+    InGameAction.SCALING_EFFECT, InGameAction.ANTIALIASING, InGameAction.SHARPNESS,
+    InGameAction.DITHER, InGameAction.COLOR_FILTER, InGameAction.STRETCH -> XdIcons.sliders
     InGameAction.EXTERNAL_DISPLAY, InGameAction.SECONDARY_DASHBOARD, InGameAction.TV_MARGIN -> XdIcons.tv
     InGameAction.DRIVER_INFO -> XdIcons.chip
     InGameAction.ZEROFG, InGameAction.ZEROFG_MULTIPLIER, InGameAction.WINFG, InGameAction.WINFG_PRESET,
@@ -663,11 +668,13 @@ private fun InGameAction.guideIcon(): ImageVector = when (this) {
     InGameAction.PERFORMANCE_HINTS, InGameAction.UNBUFFERED_INPUT -> XdIcons.bolt
     InGameAction.BACKGROUND_POLICY, InGameAction.PAUSE_ON_OPEN -> XdIcons.pause
     InGameAction.SMOOTH_SHADERS, InGameAction.MSAA_4X_AS_2X, InGameAction.CUTOUT_TRANSPARENCY, InGameAction.SHADING_RATE -> XdIcons.sliders
-    InGameAction.PERFORMANCE_HUD, InGameAction.HUD_LAYOUT, InGameAction.HUD_STYLE, InGameAction.HUD_METRICS,
+    InGameAction.HUD_PRESET, InGameAction.PERFORMANCE_HUD, InGameAction.HUD_LAYOUT, InGameAction.HUD_STYLE, InGameAction.HUD_METRICS,
     InGameAction.HUD_POSITION, InGameAction.HUD_LOOK, InGameAction.HUD_SIZE, InGameAction.HUD_OPACITY -> XdIcons.hud
+    InGameAction.HUD_GRAPH_MODE -> XdIcons.chart
     InGameAction.HUD_COLORS -> XdIcons.palette
-    InGameAction.TOUCH_CONTROLS, InGameAction.CONTROL_STYLE, InGameAction.ADAPTIVE_STICKS,
+    InGameAction.TOUCH_CONTROLS, InGameAction.CONTROL_STYLE, InGameAction.TOUCH_PRESET, InGameAction.ADAPTIVE_STICKS,
     InGameAction.TOUCH_CAMERA, InGameAction.EDIT_TOUCH_LAYOUT -> XdIcons.hand
+    InGameAction.BUTTON_GLYPHS -> XdIcons.gamepad
     InGameAction.SPLIT_SCREEN -> XdIcons.split
     InGameAction.CONTROLLER_RUMBLE -> XdIcons.vibrate
     InGameAction.KEY_MAPPING -> XdIcons.keyboard
@@ -686,5 +693,4 @@ private fun InGameAction.guideIcon(): ImageVector = when (this) {
     InGameAction.RESUME -> XdIcons.play
     InGameAction.QUIT -> XdIcons.exit
     InGameAction.MORE_OPTIONS -> XdIcons.more
-    else -> XdIcons.image
 }

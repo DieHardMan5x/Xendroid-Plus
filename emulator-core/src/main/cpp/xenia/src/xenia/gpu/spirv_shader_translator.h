@@ -537,6 +537,9 @@ class SpirvShaderTranslator : public ShaderTranslator {
     bool denorm_flush_to_zero_float32;
     bool rounding_mode_rte_float32;
     bool rounding_mode_rtz_float32 = false;
+    // has207/xenia-edge 1904cc0c2: whether hardware RoundingModeRTZ is allowed
+    // in pixel shaders (gated by VulkanDriverQuirks + spirv_ps_hw_rtz cvar).
+    bool allow_ps_hw_rtz = false;
 
     bool fragment_shader_sample_interlock;
 

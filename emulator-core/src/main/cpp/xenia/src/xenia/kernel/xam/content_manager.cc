@@ -565,6 +565,10 @@ std::vector<XCONTENT_AGGREGATE_DATA> ContentManager::ListContent(
       if (XSUCCEEDED(ReadContentHeaderFile(file_info.path / file_info.name,
                                            xuid, title_id, content_type,
                                            content_data))) {
+        content_data.device_id = device_id;
+        if (content_data.file_name().empty()) {
+          content_data.set_file_name(xe::path_to_utf8(file_info.name));
+        }
         result.emplace_back(std::move(content_data));
         continue;
       }
@@ -787,6 +791,12 @@ X_RESULT ContentManager::ReadContentHeaderFile(
 
     fclose(file);
     std::memcpy(&data, buffer.data(), buffer.size());
+    // Normalize ownership/location fields to match the directory that actually
+    // stores the package so multi-profile / migrated saves never expose stale
+    // XUID or title_id metadata (#236).
+    data.content_type = content_type;
+    data.title_id = title_id;
+    data.xuid = xuid;
     return X_STATUS_SUCCESS;
   }
   return X_STATUS_NO_SUCH_FILE;

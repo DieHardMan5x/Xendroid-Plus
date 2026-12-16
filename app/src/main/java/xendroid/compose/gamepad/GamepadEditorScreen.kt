@@ -68,6 +68,7 @@ import kotlin.math.roundToInt
 import xendroid.compose.R
 import xendroid.compose.ui.controls.TouchOptionRows
 import xendroid.compose.ui.design.CHints
+import xendroid.compose.ui.design.LocalButtonGlyphStyle
 import xendroid.compose.ui.design.LocalSwapConfirm
 import xendroid.compose.ui.design.LocalXdToast
 import xendroid.compose.ui.design.Xd
@@ -86,6 +87,7 @@ import xendroid.compose.ui.design.XdText
 import xendroid.compose.ui.design.XdTextInput
 import xendroid.compose.ui.design.XdToastHost
 import xendroid.compose.ui.design.XdToastState
+import xendroid.compose.ui.design.xdRound
 
 /** Snap grid: cells along the SHORTER screen edge. The longer edge gets proportionally more
  *  cells of the same pixel pitch, so the cells are square. Higher = smaller (finer) cells. */
@@ -282,11 +284,13 @@ private fun GamepadEditorContent(controller: GamepadController, onDone: () -> Un
                 }
             },
     ) {
+        val glyphStyle = LocalButtonGlyphStyle.current
         // Full-screen, edge-to-edge WYSIWYG overlay: controls can be dragged ANYWHERE on the
         // screen (no top-bar inset). Pass the square-grid cell counts only while Snap is on.
         GamepadOverlay(
             controls = base, opacity = working.globals.opacity.coerceAtLeast(0.5f), modifier = Modifier.fillMaxSize(),
             onKeyEvent = { _, _, _ -> }, editMode = true, style = ControlStyle.parse(working.globals.style),
+            glyphStyle = glyphStyle,
             gridStepsX = if (snap) stepsX else 0, gridStepsY = if (snap) stepsY else 0,
             selectedId = selected, onSelect = { selected = it },
             onTranslate = { id, dx, dy ->
@@ -328,7 +332,7 @@ private fun GamepadEditorContent(controller: GamepadController, onDone: () -> Un
         val chosen = base.firstOrNull { it.id == selected }
         if (chosen == null) {
             Text(stringResource(if (controllerMode) R.string.xd_te_tip_pad else R.string.xd_te_tip_touch), style = XdText.small, color = c.fg2,
-                modifier = Modifier.align(Alignment.TopCenter).padding(top = 14.dp).clip(RoundedCornerShape(50))
+                modifier = Modifier.align(Alignment.TopCenter).padding(top = 14.dp).clip(xdRound(50.dp))
                     .background(Color.Black.copy(alpha = 0.55f)).padding(horizontal = 14.dp, vertical = 7.dp))
         } else {
             val names = if (grouped) ControlGroups.of(chosen.id).filter { it != chosen.id }.map { controlName(it) } else emptyList()
@@ -356,9 +360,10 @@ private fun GamepadEditorContent(controller: GamepadController, onDone: () -> Un
 
         Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
             if (collapsed) {
+                val collapsedShape = xdRound(50.dp)
                 Row(
-                    Modifier.padding(10.dp).clip(RoundedCornerShape(50)).background(c.solid(c.sheet).copy(alpha = 0.92f))
-                        .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(50))
+                    Modifier.padding(10.dp).clip(collapsedShape).background(c.solid(c.sheet).copy(alpha = 0.92f))
+                        .border(1.dp, Color.White.copy(alpha = 0.08f), collapsedShape)
                         .clickable(role = Role.Button) { collapsed = false }.padding(horizontal = 16.dp, vertical = 9.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
@@ -366,9 +371,10 @@ private fun GamepadEditorContent(controller: GamepadController, onDone: () -> Un
                     Text(stringResource(R.string.xd_te_tools), style = XdText.labelSm, color = c.fg)
                 }
             } else {
+                val barShape = xdRound(16.dp)
                 FlowRow(
-                    Modifier.padding(horizontal = 10.dp, vertical = 8.dp).widthIn(max = 980.dp).clip(RoundedCornerShape(16.dp))
-                        .background(c.solid(c.sheet).copy(alpha = 0.94f)).border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(16.dp))
+                    Modifier.padding(horizontal = 10.dp, vertical = 8.dp).widthIn(max = 980.dp).clip(barShape)
+                        .background(c.solid(c.sheet).copy(alpha = 0.94f)).border(1.dp, Color.White.copy(alpha = 0.08f), barShape)
                         .onFocusChanged { barFocused = it.hasFocus }
                         .padding(horizontal = 10.dp, vertical = 8.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -446,7 +452,8 @@ private fun ControlPanel(
     modifier: Modifier,
 ) {
     val c = Xd.colors
-    val shape = RoundedCornerShape(14.dp)
+    val glyphStyle = LocalButtonGlyphStyle.current
+    val shape = xdRound(14.dp)
     val macroButton = (control as? OnScreenControl.Button)?.takeIf { it.id.isMacro }
     Column(
         modifier.width(if (macroButton != null) 340.dp else 250.dp).clip(shape)
@@ -495,8 +502,13 @@ private fun ControlPanel(
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     for (preset in MacroButtons.QUICK_PRESETS) {
+                        val presetText = preset.codes
+                            .map { ButtonGlyphs.macroCodeLabel(it, glyphStyle) }
+                            .filter { it.isNotEmpty() }
+                            .joinToString("+")
+                            .ifEmpty { preset.label }
                         XdChip(
-                            text = preset.label,
+                            text = presetText,
                             selected = macroButton.comboCodes == preset.codes,
                             onClick = { onMacroCombo(preset.codes) },
                         )
@@ -510,13 +522,16 @@ private fun ControlPanel(
                 ) {
                     for (code in MacroButtons.SELECTABLE_CODES) {
                         XdChip(
-                            text = MacroButtons.labelOf(code),
+                            text = ButtonGlyphs.macroCodeLabel(code, glyphStyle),
                             selected = code in macroButton.comboCodes,
                             onClick = { onMacroCombo(MacroButtons.toggleCode(macroButton.comboCodes, code)) },
                         )
                     }
                 }
-                val autoHint = MacroButtons.formatLabel(macroButton.comboCodes)
+                val autoHint = MacroButtons.sanitizeCombo(macroButton.comboCodes)
+                    .map { ButtonGlyphs.macroCodeLabel(it, glyphStyle) }
+                    .filter { it.isNotEmpty() }
+                    .joinToString("+")
                     .ifEmpty { MacroButtons.defaultShortLabel(macroButton.id) }
                 PanelRow(stringResource(R.string.xd_te_macro_label)) {
                     XdTextInput(
@@ -548,19 +563,23 @@ private fun PanelRow(label: String, control: @Composable () -> Unit) {
 
 /** A touch control's name as the player knows it. */
 @Composable
-internal fun controlName(id: ControlId): String = when (id) {
-    ControlId.DPAD -> stringResource(R.string.xd_te_ctl_dpad)
-    ControlId.BACK -> stringResource(R.string.xd_te_ctl_back)
-    ControlId.START -> stringResource(R.string.xd_te_ctl_start)
-    ControlId.LEFT_STICK -> stringResource(R.string.xd_te_ctl_ls)
-    ControlId.RIGHT_STICK -> stringResource(R.string.xd_te_ctl_rs)
-    ControlId.LS_CLICK -> stringResource(R.string.xd_te_ctl_l3)
-    ControlId.RS_CLICK -> stringResource(R.string.xd_te_ctl_r3)
-    ControlId.MACRO_1 -> stringResource(R.string.xd_te_ctl_macro_1)
-    ControlId.MACRO_2 -> stringResource(R.string.xd_te_ctl_macro_2)
-    ControlId.MACRO_3 -> stringResource(R.string.xd_te_ctl_macro_3)
-    ControlId.MACRO_4 -> stringResource(R.string.xd_te_ctl_macro_4)
-    else -> id.name
+internal fun controlName(id: ControlId): String {
+    val glyphStyle = LocalButtonGlyphStyle.current
+    return when (id) {
+        ControlId.DPAD -> stringResource(R.string.xd_te_ctl_dpad)
+        ControlId.BACK -> if (glyphStyle == ButtonGlyphStyle.XBOX) stringResource(R.string.xd_te_ctl_back) else ButtonGlyphs.mapLabel("Back", glyphStyle)
+        ControlId.START -> if (glyphStyle == ButtonGlyphStyle.XBOX) stringResource(R.string.xd_te_ctl_start) else ButtonGlyphs.mapLabel("Start", glyphStyle)
+        ControlId.LEFT_STICK -> stringResource(R.string.xd_te_ctl_ls)
+        ControlId.RIGHT_STICK -> stringResource(R.string.xd_te_ctl_rs)
+        ControlId.LS_CLICK -> stringResource(R.string.xd_te_ctl_l3)
+        ControlId.RS_CLICK -> stringResource(R.string.xd_te_ctl_r3)
+        ControlId.MACRO_1 -> stringResource(R.string.xd_te_ctl_macro_1)
+        ControlId.MACRO_2 -> stringResource(R.string.xd_te_ctl_macro_2)
+        ControlId.MACRO_3 -> stringResource(R.string.xd_te_ctl_macro_3)
+        ControlId.MACRO_4 -> stringResource(R.string.xd_te_ctl_macro_4)
+        ControlId.A, ControlId.B, ControlId.X, ControlId.Y,
+        ControlId.LB, ControlId.RB, ControlId.LT, ControlId.RT -> ButtonGlyphs.mapLabel(id.name, glyphStyle)
+    }
 }
 
 /** 15c: the name of a split-screen mode, for the editor and the in-game menu. */

@@ -138,10 +138,9 @@ void TestGameQuirksFixes(const std::filesystem::path& cpp_dir) {
     HOTFIX_CHECK(cp_cc.find("TilingBandDrawSet::InsertResult::kEarlierBand") !=
                  std::string::npos);
   }
-  // #65: spirv_ps_relaxed_math and host_alpha_to_coverage were removed for
-  // Forza Horizon (0x4D5309C9) due to ground/under-car flicker on Adreno
-  // 740/750, while preserving Forza Horizon 2 (0x4D530AA4) and remaining
-  // 0x4D5309C9 quirks.
+  // #65 + v0.6.0 A6: spirv_ps_relaxed_math and host_alpha_to_coverage are
+  // removed for both Forza Horizon (0x4D5309C9) and Forza Horizon 2
+  // (0x4D530AA4) while preserving merge_tiling_bands and spirv_vs_relaxed_math.
   HOTFIX_CHECK(
       content.find("{0x4D5309C9, \"spirv_ps_relaxed_math\",") ==
       std::string::npos);
@@ -156,10 +155,13 @@ void TestGameQuirksFixes(const std::filesystem::path& cpp_dir) {
   HOTFIX_CHECK(content.find("{0x4D530AA4, \"merge_tiling_bands\", true,") !=
                std::string::npos);
   HOTFIX_CHECK(
-      content.find("{0x4D530AA4, \"spirv_ps_relaxed_math\", int64_t(1),") !=
+      content.find("{0x4D530AA4, \"spirv_ps_relaxed_math\",") ==
       std::string::npos);
   HOTFIX_CHECK(
-      content.find("{0x4D530AA4, \"host_alpha_to_coverage\", true,") !=
+      content.find("{0x4D530AA4, \"host_alpha_to_coverage\",") ==
+      std::string::npos);
+  HOTFIX_CHECK(
+      content.find("{0x4D530AA4, \"spirv_vs_relaxed_math\", int64_t(1),") !=
       std::string::npos);
 
   // #186: FIFA Street (2012) (0x4541097B) uses readback_resolve="fast"

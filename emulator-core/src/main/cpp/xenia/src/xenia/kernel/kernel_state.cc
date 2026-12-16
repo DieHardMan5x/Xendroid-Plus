@@ -60,7 +60,10 @@ DECLARE_bool(network_enabled);
 namespace xe {
 namespace kernel {
 
-constexpr std::chrono::milliseconds kDeferredOverlappedDelayMillis(25);
+// has207/xenia-edge a31f5419e: complete deferred XAM overlapped requests at
+// least 15 ms (guest-scaled) after issue time, scheduled non-blockingly on the
+// dispatch thread's deadline min-heap so DPCs and sibling requests never stall.
+constexpr std::chrono::milliseconds kDeferredOverlappedDelayMillis(15);
 
 // This is a global object initialized with the XboxkrnlModule.
 // It references the current kernel state object that all kernel methods should
@@ -232,6 +235,8 @@ void KernelState::ShutdownDispatchThread() {
     {
       std::lock_guard lock(dispatch_mutex_);
       dispatch_paused_ = false;
+      dispatch_flush_delayed_ = false;
+      delayed_dispatch_heap_.clear();
       dispatch_thread_running_ = false;
     }
     dispatch_cond_.notify_all();
@@ -726,18 +731,41 @@ void KernelState::SetExecutableModule(object_ref<UserModule> module) {
             std::function<void()> fn;
             {
               std::unique_lock lock(dispatch_mutex_);
-              dispatch_cond_.wait(lock, [this]() {
-                return (!dispatch_paused_ && !dispatch_queue_.empty()) ||
-                       !dispatch_thread_running_;
-              });
+              while (true) {
+                if (!dispatch_thread_running_) {
+                  break;
+                }
+                if (dispatch_paused_) {
+                  dispatch_cond_.wait(lock);
+                  continue;
+                }
+                if (!dispatch_queue_.empty()) {
+                  fn = std::move(dispatch_queue_.front());
+                  dispatch_queue_.pop_front();
+                  dispatch_busy_ = true;
+                  break;
+                }
+                if (!delayed_dispatch_heap_.empty()) {
+                  const auto now = std::chrono::steady_clock::now();
+                  if (delayed_dispatch_heap_.TryPopReady(
+                          now, dispatch_flush_delayed_, fn)) {
+                    dispatch_busy_ = true;
+                    break;
+                  }
+                  const auto next_deadline =
+                      delayed_dispatch_heap_.NextDeadline();
+                  dispatch_cond_.wait_until(lock, next_deadline);
+                  continue;
+                }
+                dispatch_cond_.wait(lock);
+              }
               if (!dispatch_thread_running_) {
                 break;
               }
-              fn = std::move(dispatch_queue_.front());
-              dispatch_queue_.pop_front();
-              dispatch_busy_ = true;
             }
-            fn();
+            if (fn) {
+              fn();
+            }
             {
               std::lock_guard lock(dispatch_mutex_);
               dispatch_busy_ = false;
@@ -1490,12 +1518,21 @@ void KernelState::CompleteOverlappedDeferredEx(
     std::function<X_RESULT(uint32_t&, uint32_t&)> completion_callback,
     uint32_t overlapped_ptr, std::function<void()> pre_callback,
     std::function<void()> post_callback) {
+  const auto issue_time = std::chrono::steady_clock::now();
+  const uint32_t scaled_delay_ms = std::clamp<uint32_t>(
+      Clock::ScaleGuestDurationMillis(
+          static_cast<uint32_t>(kDeferredOverlappedDelayMillis.count())),
+      1u, 250u);
+  const auto target_deadline =
+      issue_time + std::chrono::milliseconds(scaled_delay_ms);
+
   auto ptr = memory()->TranslateVirtual(overlapped_ptr);
   uint64_t request_id = 0;
   {
     std::lock_guard<std::mutex> req_lock(deferred_overlapped_mutex_);
     request_id = ++next_deferred_overlapped_request_id_;
-    deferred_overlapped_requests_[overlapped_ptr] = {request_id, false, false};
+    deferred_overlapped_requests_[overlapped_ptr] = {request_id, false, false,
+                                                     false};
   }
   XOverlappedSetResult(ptr, X_ERROR_IO_PENDING);
   const X_HANDLE thread_handle = XThread::GetCurrentThreadHandle();
@@ -1510,8 +1547,8 @@ void KernelState::CompleteOverlappedDeferredEx(
   }
   std::lock_guard lock(dispatch_mutex_);
   dispatch_queue_.push_back([this, completion_callback, overlapped_ptr,
-                             request_id, thread_handle, pre_callback,
-                             post_callback]() {
+                             request_id, thread_handle, target_deadline,
+                             pre_callback, post_callback]() {
     if (pre_callback) {
       pre_callback();
     }
@@ -1527,31 +1564,69 @@ void KernelState::CompleteOverlappedDeferredEx(
       }
       it->second.running = true;
     }
-    // 5454082B infinitely loads free roam in netplay without sleep.
-    xe::threading::Sleep(kDeferredOverlappedDelayMillis);
     uint32_t extended_error = 0;
     uint32_t length = 0;
-    auto result = completion_callback(extended_error, length);
-    {
+    const auto result = completion_callback(extended_error, length);
+
+    auto finish_completion = [this, overlapped_ptr, request_id, thread_handle,
+                              result, extended_error, length,
+                              post_callback]() {
+      {
+        std::lock_guard<std::mutex> req_lock(deferred_overlapped_mutex_);
+        const auto it = deferred_overlapped_requests_.find(overlapped_ptr);
+        if (it != deferred_overlapped_requests_.end() &&
+            it->second.id == request_id) {
+          if (it->second.cancelled) {
+            SetOverlappedCompletion(overlapped_ptr, X_ERROR_CANCELLED,
+                                    X_HRESULT_FROM_WIN32(X_ERROR_CANCELLED), 0,
+                                    thread_handle);
+          } else {
+            CompleteOverlappedEx(overlapped_ptr, result, extended_error, length,
+                                 thread_handle);
+          }
+          deferred_overlapped_requests_.erase(it);
+        }
+        deferred_overlapped_cond_.notify_all();
+      }
+      if (post_callback) {
+        post_callback();
+      }
+    };
+
+    // 5454082B / Bangai-O / LEGO Indy 2 expect at least 15 ms (guest-scaled)
+    // between issue and completion. If the callback finished sooner and was not
+    // cancelled, park only the completion write on the non-blocking min-heap so
+    // the dispatch thread stays free for DPCs and sibling overlapped requests.
+    const auto now = std::chrono::steady_clock::now();
+    bool park_until_deadline = false;
+    if (now < target_deadline) {
       std::lock_guard<std::mutex> req_lock(deferred_overlapped_mutex_);
       const auto it = deferred_overlapped_requests_.find(overlapped_ptr);
       if (it != deferred_overlapped_requests_.end() &&
-          it->second.id == request_id) {
-        if (it->second.cancelled) {
-          SetOverlappedCompletion(overlapped_ptr, X_ERROR_CANCELLED,
-                                  X_HRESULT_FROM_WIN32(X_ERROR_CANCELLED), 0,
-                                  thread_handle);
-        } else {
-          CompleteOverlappedEx(overlapped_ptr, result, extended_error, length,
-                               thread_handle);
-        }
-        deferred_overlapped_requests_.erase(it);
+          it->second.id == request_id && !it->second.cancelled) {
+        it->second.running = false;
+        it->second.waiting_for_deadline = true;
+        park_until_deadline = true;
       }
-      deferred_overlapped_cond_.notify_all();
     }
-    if (post_callback) {
-      post_callback();
+    if (!park_until_deadline) {
+      finish_completion();
+      return;
     }
+    {
+      std::lock_guard dispatch_lock(dispatch_mutex_);
+      if (!dispatch_thread_running_ || dispatch_flush_delayed_) {
+        park_until_deadline = false;
+      } else {
+        delayed_dispatch_heap_.Push(target_deadline, overlapped_ptr, request_id,
+                                    std::move(finish_completion));
+      }
+    }
+    if (!park_until_deadline) {
+      finish_completion();
+      return;
+    }
+    dispatch_cond_.notify_all();
   });
   dispatch_cond_.notify_all();
 }
@@ -1572,7 +1647,7 @@ bool KernelState::CancelOverlapped(uint32_t overlapped_ptr, bool wait) {
     return false;
   }
 
-  if (!it->second.running) {
+  if (!it->second.running && !it->second.waiting_for_deadline) {
     deferred_overlapped_requests_.erase(it);
     req_lock.unlock();
     SetOverlappedCompletion(overlapped_ptr, X_ERROR_CANCELLED,
@@ -1581,9 +1656,23 @@ bool KernelState::CancelOverlapped(uint32_t overlapped_ptr, bool wait) {
     return true;
   }
 
+  const uint64_t request_id = it->second.id;
+  const bool was_waiting_for_deadline = it->second.waiting_for_deadline;
   it->second.cancelled = true;
+  if (was_waiting_for_deadline) {
+    // Promote the delayed completion out of the min-heap to the immediate queue
+    // so cancellation (and post_callback cleanup) finishes without waiting for
+    // the remaining 15 ms deadline.
+    req_lock.unlock();
+    {
+      std::lock_guard dispatch_lock(dispatch_mutex_);
+      delayed_dispatch_heap_.PromoteToImmediate(overlapped_ptr, request_id,
+                                                dispatch_queue_);
+    }
+    dispatch_cond_.notify_all();
+    req_lock.lock();
+  }
   if (wait) {
-    const uint64_t request_id = it->second.id;
     deferred_overlapped_cond_.wait(req_lock, [&]() {
       const auto current = deferred_overlapped_requests_.find(overlapped_ptr);
       return current == deferred_overlapped_requests_.end() ||
@@ -1961,10 +2050,14 @@ void KernelState::PauseForCheckpoint() {
   guest_scheduler_->Pause();
   if (dispatch_thread_running_) {
     std::unique_lock lock(dispatch_mutex_);
+    dispatch_flush_delayed_ = true;
+    dispatch_cond_.notify_all();
     dispatch_idle_cv_.wait(lock, [this]() {
-      return (!dispatch_busy_ && dispatch_queue_.empty()) ||
+      return (!dispatch_busy_ && dispatch_queue_.empty() &&
+              delayed_dispatch_heap_.empty()) ||
              !dispatch_thread_running_;
     });
+    dispatch_flush_delayed_ = false;
     dispatch_paused_ = true;
   }
 }
@@ -1986,6 +2079,7 @@ void KernelState::PrepareForRestore() {
       return !dispatch_busy_ || !dispatch_thread_running_;
     });
     dispatch_queue_.clear();
+    delayed_dispatch_heap_.clear();
     dispatch_dpcs_.clear();
   }
   {

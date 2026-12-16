@@ -565,6 +565,7 @@ inline GrowBarrierPlan ResolveGrowBarrierStates(
 DECLARE_bool(vulkan_defer_resolve_clears);
 DECLARE_bool(vulkan_depth_unorm24);
 DECLARE_bool(vulkan_depth_unorm24_probe);
+DECLARE_bool(vulkan_depth_unorm24_auto_aliasing_fallback);
 DECLARE_bool(vulkan_normalize_dontcare_keys);
 DECLARE_bool(vulkan_msaa_4x_as_2x2);
 DECLARE_bool(vulkan_msaa_single_sample_storage);
@@ -913,6 +914,15 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
   bool depth_unorm24_bit_exact_aliasing_supported() const {
     return depth_unorm24_bit_exact_aliasing_supported_;
   }
+  bool HasPendingDepthUnorm24AliasingPromotion() const {
+    return depth_unorm24_aliasing_promotion_pending_.load(
+        std::memory_order_acquire);
+  }
+  // A2 (v0.6.0): Executes a scheduled one-shot kD24S8 -> D32_SFLOAT_S8_UINT
+  // promotion at a quiescent submission/render-pass boundary (GPU + async
+  // pipeline creation threads idle). Returns true iff live D24S8 resources were
+  // invalidated and graphics pipelines targeting kD24S8 must be invalidated too.
+  bool ApplyPendingDepthUnorm24AliasingPromotion();
   bool depth_float24_round() const { return depth_float24_round_; }
   bool depth_float24_convert_in_pixel_shader() const {
     return depth_float24_convert_in_pixel_shader_;
@@ -1123,6 +1133,16 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
   VkPipelineLayout resolve_copy_native_pipeline_layout_ = VK_NULL_HANDLE;
   std::array<VkPipeline, size_t(draw_util::ResolveCopyShaderIndex::kCount)>
       resolve_copy_native_pipelines_{};
+  // A1 (v0.6.0): Lazily instantiated ACCURATE resolve compute pipelines when
+  // accurate_resolve_number_formats is false and a resolve requests signed /
+  // integer copy_dest_number or PWL gamma decode on demand.
+  std::array<VkPipeline, size_t(draw_util::ResolveCopyShaderIndex::kCount)>
+      resolve_copy_accurate_pipelines_{};
+  std::array<VkPipeline, size_t(draw_util::ResolveCopyShaderIndex::kCount)>
+      resolve_copy_accurate_native_pipelines_{};
+  VkPipeline GetResolveCopyPipeline(
+      draw_util::ResolveCopyShaderIndex copy_shader, bool copy_native,
+      bool need_accurate);
 
   VkPipelineLayout direct_host_resolve_pipeline_layout_color_ = VK_NULL_HANDLE;
   VkPipelineLayout direct_host_resolve_pipeline_layout_depth_ = VK_NULL_HANDLE;
@@ -2035,6 +2055,7 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
   bool depth_unorm24_bit_exact_aliasing_supported_ = false;
   std::atomic<bool> depth_unorm24_aliasing_detected_{false};
   std::atomic<bool> depth_unorm24_aliasing_warned_{false};
+  std::atomic<bool> depth_unorm24_aliasing_promotion_pending_{false};
   D24S8FormatLatch depth_unorm24_d24s8_format_latch_;
   bool depth_float24_round_ = false;
   bool depth_float24_convert_in_pixel_shader_ = false;

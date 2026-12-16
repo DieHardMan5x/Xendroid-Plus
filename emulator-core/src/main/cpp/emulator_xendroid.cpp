@@ -2635,6 +2635,17 @@ DECLARE_int32(network_mode);
 DECLARE_string(api_address);
 DECLARE_string(systemlink_stun_server);
 
+namespace ae {
+    extern void live_patches_notify_mp_state();
+    extern std::string live_patches_list_json();
+    extern int32_t live_patch_set_enabled(const std::string& patch_id,
+                                          bool enabled, bool persist_to_file);
+    extern int32_t live_patches_disable_all_cheats();
+    extern int32_t live_patch_import(const std::string& file_name,
+                                     const std::string& toml_content);
+    extern int32_t set_network_mode_live(int32_t network_mode);
+}
+
 namespace {
 std::string jstring_to_std_string(JNIEnv* env, jstring s) {
     if (!s) return "";
@@ -2688,18 +2699,28 @@ static jstring j_p2p_create_offer_preview(JNIEnv* env, jobject thiz,
 
 static jstring j_p2p_create_peer_offer(JNIEnv* env, jobject thiz) {
     const std::string invite = xe::kernel::systemlink::P2pCreateHostInvite(3000);
+    if (!invite.empty()) {
+        ae::live_patches_notify_mp_state();
+    }
     return env->NewStringUTF(invite.c_str());
 }
 
 static jstring j_p2p_accept_peer_offer(JNIEnv* env, jobject thiz, jstring offer_invite) {
     const std::string offer = jstring_to_std_string(env, offer_invite);
     const std::string answer = xe::kernel::systemlink::P2pAcceptOfferInvite(offer, 3000);
+    if (!answer.empty()) {
+        ae::live_patches_notify_mp_state();
+    }
     return env->NewStringUTF(answer.c_str());
 }
 
 static jboolean j_p2p_apply_remote_signal(JNIEnv* env, jobject thiz, jstring answer_invite) {
     const std::string answer = jstring_to_std_string(env, answer_invite);
-    return xe::kernel::systemlink::P2pApplyAnswerInvite(answer) ? JNI_TRUE : JNI_FALSE;
+    const bool applied = xe::kernel::systemlink::P2pApplyAnswerInvite(answer);
+    if (applied) {
+        ae::live_patches_notify_mp_state();
+    }
+    return applied ? JNI_TRUE : JNI_FALSE;
 }
 
 static jboolean j_p2p_remove_peer(JNIEnv* env, jobject thiz, jstring peer_virtual_ip) {
@@ -2710,6 +2731,7 @@ static jboolean j_p2p_remove_peer(JNIEnv* env, jobject thiz, jstring peer_virtua
     }
     if (vip_str.empty() || vip_str == "all" || vip_str == "*") {
         p2p.Shutdown();
+        ae::live_patches_notify_mp_state();
         return JNI_TRUE;
     }
     uint8_t bytes[4] = {};
@@ -2717,7 +2739,11 @@ static jboolean j_p2p_remove_peer(JNIEnv* env, jobject thiz, jstring peer_virtua
         return JNI_FALSE;
     }
     const uint32_t vip = xe::kernel::systemlink::p2p::ReadBe32(bytes);
-    return p2p.RemovePeer(vip) ? JNI_TRUE : JNI_FALSE;
+    const bool removed = p2p.RemovePeer(vip);
+    if (removed) {
+        ae::live_patches_notify_mp_state();
+    }
+    return removed ? JNI_TRUE : JNI_FALSE;
 }
 
 static jstring j_p2p_status_json(JNIEnv* env, jobject thiz) {
@@ -2749,6 +2775,44 @@ static jstring j_netplay_status_json(JNIEnv* env, jobject thiz) {
     ss << "\"nat\":" << xe::kernel::net::NatTraversalService::Instance().GetStatusJson();
     ss << "}";
     return env->NewStringUTF(ss.str().c_str());
+}
+
+static jstring j_native_list_live_patches(JNIEnv* env, jobject thiz) {
+    (void)thiz;
+    const std::string json = ae::live_patches_list_json();
+    return env->NewStringUTF(json.c_str());
+}
+
+static jint j_native_set_live_patch_enabled(JNIEnv* env, jobject thiz,
+                                            jstring patch_id, jboolean enabled,
+                                            jboolean persist_to_file) {
+    (void)thiz;
+    const std::string id = jstring_to_std_string(env, patch_id);
+    return static_cast<jint>(ae::live_patch_set_enabled(
+        id, enabled == JNI_TRUE, persist_to_file == JNI_TRUE));
+}
+
+static jint j_native_disable_all_live_cheats(JNIEnv* env, jobject thiz) {
+    (void)env;
+    (void)thiz;
+    return static_cast<jint>(ae::live_patches_disable_all_cheats());
+}
+
+static jint j_native_import_live_patch(JNIEnv* env, jobject thiz,
+                                       jstring file_name,
+                                       jstring toml_content) {
+    (void)thiz;
+    const std::string name = jstring_to_std_string(env, file_name);
+    const std::string content = jstring_to_std_string(env, toml_content);
+    return static_cast<jint>(ae::live_patch_import(name, content));
+}
+
+static jint j_native_set_network_mode_live(JNIEnv* env, jobject thiz,
+                                           jint network_mode) {
+    (void)env;
+    (void)thiz;
+    return static_cast<jint>(
+        ae::set_network_mode_live(static_cast<int32_t>(network_mode)));
 }
 
 int register_xendroid_Emulator(JNIEnv* env){
@@ -2847,6 +2911,11 @@ int register_xendroid_Emulator(JNIEnv* env){
             ,{"p2p_remove_peer", "(Ljava/lang/String;)Z", (void *) j_p2p_remove_peer}
             ,{"p2p_status_json", "()Ljava/lang/String;", (void *) j_p2p_status_json}
             ,{"netplay_status_json", "()Ljava/lang/String;", (void *) j_netplay_status_json}
+            ,{"nativeListLivePatches", "()Ljava/lang/String;", (void *) j_native_list_live_patches}
+            ,{"nativeSetLivePatchEnabled", "(Ljava/lang/String;ZZ)I", (void *) j_native_set_live_patch_enabled}
+            ,{"nativeDisableAllLiveCheats", "()I", (void *) j_native_disable_all_live_cheats}
+            ,{"nativeImportLivePatch", "(Ljava/lang/String;Ljava/lang/String;)I", (void *) j_native_import_live_patch}
+            ,{"nativeSetNetworkModeLive", "(I)I", (void *) j_native_set_network_mode_live}
     };
     const int rc = env->RegisterNatives(g_class_Emulator,methods, sizeof(methods)/sizeof(methods[0]));
     if (rc == JNI_OK) {

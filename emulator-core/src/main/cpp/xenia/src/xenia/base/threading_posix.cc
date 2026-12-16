@@ -13,6 +13,7 @@
 #include "xenia/base/threading.h"
 
 #include "xenia/base/assert.h"
+#include "xenia/base/cpu_topology.h"
 #include "xenia/base/logging.h"
 #include "xenia/base/chrono_steady_cast.h"
 #include "xenia/base/platform.h"
@@ -1625,21 +1626,40 @@ class PosixCondition<Thread> final : public PosixConditionBase {
     return 0;
 #else
     cpu_set_t cpu_set;
+    CPU_ZERO(&cpu_set);
 #if XE_PLATFORM_ANDROID||XE_PLATFORM_xendroid
     if (sched_getaffinity(pthread_gettid_np(thread_), sizeof(cpu_set_t),
                           &cpu_set) != 0) {
-      assert_always();
+      static std::atomic<uint32_t> get_fail_count{0};
+      const uint32_t n =
+          get_fail_count.fetch_add(1, std::memory_order_relaxed) + 1;
+      if (n <= 3 || (n % 256) == 0) {
+        const int err = errno;
+        XELOGW("threading: sched_getaffinity failed (count={}, errno={}: {})",
+               n, err, std::strerror(err));
+      }
+      return 0;
     }
 #else
-    if (pthread_getaffinity_np(thread_, sizeof(cpu_set_t), &cpu_set) != 0) {
-      assert_always();
+    const int rc = pthread_getaffinity_np(thread_, sizeof(cpu_set_t), &cpu_set);
+    if (rc != 0) {
+      static std::atomic<uint32_t> get_fail_count{0};
+      const uint32_t n =
+          get_fail_count.fetch_add(1, std::memory_order_relaxed) + 1;
+      if (n <= 3 || (n % 256) == 0) {
+        XELOGW("threading: pthread_getaffinity_np failed (count={}, rc={}: {})",
+               n, rc, std::strerror(rc));
+      }
+      return 0;
     }
 #endif
     uint64_t result = 0;
-    auto cpu_count = std::min(CPU_SETSIZE, 64);
-    for (auto i = 0u; i < cpu_count; i++) {
-      auto set = CPU_ISSET(i, &cpu_set);
-      result |= set << i;
+    const uint32_t cpu_count =
+        static_cast<uint32_t>(std::min<int>(CPU_SETSIZE, 64));
+    for (uint32_t i = 0; i < cpu_count; ++i) {
+      if (CPU_ISSET(i, &cpu_set)) {
+        result |= (uint64_t(1) << i);
+      }
     }
     return result;
 #endif
@@ -1652,21 +1672,67 @@ class PosixCondition<Thread> final : public PosixConditionBase {
     (void)mask;
     return;
 #else
+    const uint64_t allowed_mask = xe::QueryProcessAllowedCpuMask();
+    const uint64_t effective_mask = xe::SanitizeAffinityMask(mask, allowed_mask);
+    if (effective_mask == 0) {
+      return;
+    }
+
+    auto fill_cpu_set = [](uint64_t m, cpu_set_t* out_set) {
+      CPU_ZERO(out_set);
+      const uint32_t cpu_count =
+          static_cast<uint32_t>(std::min<int>(CPU_SETSIZE, 64));
+      for (uint32_t i = 0; i < cpu_count; ++i) {
+        if (m & (uint64_t(1) << i)) {
+          CPU_SET(i, out_set);
+        }
+      }
+    };
+
     cpu_set_t cpu_set;
-    CPU_ZERO(&cpu_set);
-    for (auto i = 0u; i < 64; i++) {
-      if (mask & (1 << i)) {
-        CPU_SET(i, &cpu_set);
+    fill_cpu_set(effective_mask, &cpu_set);
+
+    auto log_set_failure = [](const char* fn_name, int err, uint64_t req_mask,
+                              uint64_t eff_mask, uint64_t fallback_mask) {
+      static std::atomic<uint32_t> set_fail_count{0};
+      const uint32_t n =
+          set_fail_count.fetch_add(1, std::memory_order_relaxed) + 1;
+      if (n <= 3 || (n % 256) == 0) {
+        XELOGW(
+            "threading: {} failed (count={}, errno={}: {}, req=0x{:X}, "
+            "eff=0x{:X}, fallback=0x{:X}); continuing safely",
+            fn_name, n, err, std::strerror(err), req_mask, eff_mask,
+            fallback_mask);
+      }
+    };
+
+#if XE_PLATFORM_ANDROID||XE_PLATFORM_xendroid
+    const pid_t tid = pthread_gettid_np(thread_);
+    if (sched_setaffinity(tid, sizeof(cpu_set_t), &cpu_set) != 0) {
+      const int err = errno;
+      const uint64_t fresh_allowed = xe::QueryProcessAllowedCpuMask();
+      log_set_failure("sched_setaffinity", err, mask, effective_mask,
+                      fresh_allowed);
+      // Safe fallback to the process's cgroup/thermal-allowed mask without
+      // asserting or crashing (EINVAL/EPERM on offline cores or restricted
+      // cpuset cgroups).
+      if (fresh_allowed != 0 && fresh_allowed != effective_mask) {
+        cpu_set_t fallback_set;
+        fill_cpu_set(fresh_allowed, &fallback_set);
+        (void)sched_setaffinity(tid, sizeof(cpu_set_t), &fallback_set);
       }
     }
-#if XE_PLATFORM_ANDROID||XE_PLATFORM_xendroid
-    if (sched_setaffinity(pthread_gettid_np(thread_), sizeof(cpu_set_t),
-                          &cpu_set) != 0) {
-      assert_always();
-    }
 #else
-    if (pthread_setaffinity_np(thread_, sizeof(cpu_set_t), &cpu_set) != 0) {
-      assert_always();
+    const int rc = pthread_setaffinity_np(thread_, sizeof(cpu_set_t), &cpu_set);
+    if (rc != 0) {
+      const uint64_t fresh_allowed = xe::QueryProcessAllowedCpuMask();
+      log_set_failure("pthread_setaffinity_np", rc, mask, effective_mask,
+                      fresh_allowed);
+      if (fresh_allowed != 0 && fresh_allowed != effective_mask) {
+        cpu_set_t fallback_set;
+        fill_cpu_set(fresh_allowed, &fallback_set);
+        (void)pthread_setaffinity_np(thread_, sizeof(cpu_set_t), &fallback_set);
+      }
     }
 #endif
 #endif

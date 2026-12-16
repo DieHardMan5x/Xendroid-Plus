@@ -62,6 +62,8 @@ import kotlin.math.hypot
 import kotlinx.coroutines.launch
 import xendroid.compose.R
 import xendroid.compose.gamepad.AnalogTriggers
+import xendroid.compose.gamepad.ButtonGlyphStyle
+import xendroid.compose.gamepad.ButtonGlyphs
 import xendroid.compose.gamepad.ControlOptions
 import xendroid.compose.gamepad.ControlOptionsStore
 import xendroid.compose.gamepad.ControllerTestModel
@@ -80,6 +82,7 @@ import xendroid.compose.ui.controls.InputDevices
 import xendroid.compose.ui.controls.PadRumbleState
 import xendroid.compose.ui.controls.rememberPadRumble
 import xendroid.compose.ui.design.BadgeTone
+import xendroid.compose.ui.design.LocalButtonGlyphStyle
 import xendroid.compose.ui.design.LocalSwapConfirm
 import xendroid.compose.ui.design.NoteTone
 import xendroid.compose.ui.design.Xd
@@ -302,6 +305,15 @@ private fun DeviceCard(
     onBorrow: (TestedDevice) -> Unit = {},
 ) {
     val context = LocalContext.current
+    val globalGlyph = LocalButtonGlyphStyle.current
+    val glyphStyle = remember(device.vendor, device.product, globalGlyph) {
+        val pref = ButtonGlyphs.read(context)
+        if (pref == ButtonGlyphStyle.AUTO && device.vendor != 0) {
+            ButtonGlyphs.detectFromVendorProduct(device.vendor, device.product)
+        } else {
+            globalGlyph
+        }
+    }
     val hasHandheldMotor = remember { PadMotors.handheld(context) != null }
     val default = options.rumble
     val c = Xd.colors
@@ -326,7 +338,9 @@ private fun DeviceCard(
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     if (withPad) TestPad(device, Modifier.widthIn(max = 320.dp))
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        ControllerTestModel.CHECKLIST.forEach { button -> CheckChip(button, button in device.pressed, button in device.seen) }
+                        ControllerTestModel.CHECKLIST.forEach { button ->
+                            CheckChip(ButtonGlyphs.mapLabel(button, glyphStyle), button in device.pressed, button in device.seen)
+                        }
                     }
                 }
             }
@@ -336,13 +350,15 @@ private fun DeviceCard(
                         Stick(device.axes.lx, device.axes.ly, dzLeft, options.leftStickOuterDeadzone, stringResource(R.string.xd_ct_left))
                         Stick(device.axes.rx, device.axes.ry, dzRight, options.rightStickOuterDeadzone, stringResource(R.string.xd_ct_right))
                         Column(Modifier.weight(1f)) {
+                            val leftShort = stringResource(R.string.xd_ct_left_short)
+                            val rightShort = stringResource(R.string.xd_ct_right_short)
                             Text(stringResource(R.string.xd_ct_game_gets), style = XdText.small, color = c.fg3)
-                            Text("E ${n2(gets(device.axes.lx, dzLeft, options.leftStickOuterDeadzone))}; ${n2(gets(device.axes.ly, dzLeft, options.leftStickOuterDeadzone))}", style = XdText.mono.copy(fontSize = 12.sp), color = c.fg)
-                            Text("D ${n2(gets(device.axes.rx, dzRight, options.rightStickOuterDeadzone))}; ${n2(gets(device.axes.ry, dzRight, options.rightStickOuterDeadzone))}", style = XdText.mono.copy(fontSize = 12.sp), color = c.fg)
+                            Text("$leftShort ${n2(gets(device.axes.lx, dzLeft, options.leftStickOuterDeadzone))}; ${n2(gets(device.axes.ly, dzLeft, options.leftStickOuterDeadzone))}", style = XdText.mono.copy(fontSize = 12.sp), color = c.fg)
+                            Text("$rightShort ${n2(gets(device.axes.rx, dzRight, options.rightStickOuterDeadzone))}; ${n2(gets(device.axes.ry, dzRight, options.rightStickOuterDeadzone))}", style = XdText.mono.copy(fontSize = 12.sp), color = c.fg)
                         }
                     }
-                    Trigger("LT", device.axes.lt)
-                    Trigger("RT", device.axes.rt)
+                    Trigger(ButtonGlyphs.mapLabel("LT", glyphStyle), device.axes.lt)
+                    Trigger(ButtonGlyphs.mapLabel("RT", glyphStyle), device.axes.rt)
                     if (editing != null && left != null && right != null) {
                         Column(Modifier.fillMaxWidth().clip(xdRound(12.dp)).background(c.s2).padding(horizontal = 12.dp, vertical = 10.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -411,7 +427,7 @@ private fun DeviceCard(
 @Composable
 private fun DevicePicker(devices: List<TestedDevice>, shownId: Int?, onPick: (Int) -> Unit) {
     val c = Xd.colors
-    val shape = RoundedCornerShape(50)
+    val shape = xdRound(50.dp)
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         devices.forEach { device ->
             val on = device.id == shownId
@@ -425,7 +441,7 @@ private fun DevicePicker(devices: List<TestedDevice>, shownId: Int?, onPick: (In
 @Composable
 private fun CheckChip(name: String, pressed: Boolean, seen: Boolean) {
     val c = Xd.colors
-    val shape = RoundedCornerShape(50)
+    val shape = xdRound(50.dp)
     Row(
         Modifier.height(28.dp).clip(shape)
             .background(when { pressed -> c.acc; seen -> c.acc.copy(alpha = 0.16f); else -> c.s2 })

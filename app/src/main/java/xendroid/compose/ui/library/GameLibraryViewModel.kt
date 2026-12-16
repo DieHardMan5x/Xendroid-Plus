@@ -31,6 +31,8 @@ import xendroid.compose.data.GameFormat
 import xendroid.compose.data.GameLibraryRepository
 import xendroid.compose.data.IconCache
 import xendroid.compose.data.MissingTitle
+import xendroid.compose.data.OrphanArtifactCleaner
+import xendroid.compose.data.OrphanCleanupReport
 import xendroid.compose.data.PreferencesStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -616,6 +618,16 @@ class GameLibraryViewModel(
     private val _folders = MutableStateFlow<List<String>>(emptyList())
     val folders: StateFlow<List<String>> = _folders
 
+    /** Emitted after a post-Undo orphan cache sweep frees artifacts so the UI can show a toast. */
+    data class OrphanCleanupNotice(val report: OrphanCleanupReport, val id: Long = SystemClock.uptimeMillis())
+    private val _orphanCleanupNotice = MutableStateFlow<OrphanCleanupNotice?>(null)
+    val orphanCleanupNotice: StateFlow<OrphanCleanupNotice?> = _orphanCleanupNotice.asStateFlow()
+    private var pendingOrphanCleanupJob: Job? = null
+
+    fun consumeOrphanCleanupNotice(id: Long) {
+        if (_orphanCleanupNotice.value?.id == id) _orphanCleanupNotice.value = null
+    }
+
     fun loadFolders() {
         viewModelScope.launch { _folders.value = repo.gameDirPaths() }
     }
@@ -623,6 +635,7 @@ class GameLibraryViewModel(
     /** Real-path (All Files Access) folder chosen in the built-in browser: added to the
      *  library's folders (a readable directory only) + rescan. */
     fun onRealPathFolderPicked(path: String) {
+        pendingOrphanCleanupJob?.cancel()
         viewModelScope.launch {
             repo.addGameDirPath(path)
             _folders.value = repo.gameDirPaths()
@@ -640,6 +653,7 @@ class GameLibraryViewModel(
 
     /** Replaces [oldPath] in place with [newPath] (readable directories only) + rescan. */
     fun replaceFolder(oldPath: String, newPath: String, onReplaced: (() -> Unit)? = null) {
+        pendingOrphanCleanupJob?.cancel()
         viewModelScope.launch {
             if (repo.replaceGameDirPath(oldPath, newPath)) {
                 _folders.value = repo.gameDirPaths()
@@ -649,21 +663,75 @@ class GameLibraryViewModel(
         }
     }
 
-    /** Stops scanning [path] (its files stay where they are) + rescan. */
+    /**
+     * Stops scanning [path] (its game files stay untouched), triggers a rescan, and schedules
+     * safe orphan cache cleanup AFTER the Undo window expires (cancelled if [restoreFolders] runs).
+     */
     fun removeFolder(path: String) {
+        pendingOrphanCleanupJob?.cancel()
+        val removedPrefix = path.replace('\\', '/').trim().trimEnd('/') + "/"
+        val candidateTitlesFromUi = (_state.value as? LibraryUiState.Loaded)?.games.orEmpty()
+            .filter { it.launchUri.replace('\\', '/').startsWith(removedPrefix) }
+            .mapNotNull { OrphanArtifactCleaner.normalizeTitleId(it.titleId) }
+            .toSet()
         viewModelScope.launch {
             repo.removeGameDirPath(path)
+            val remaining = repo.gameDirPaths()
+            _folders.value = remaining
+            refresh()
+            scheduleOrphanCleanupAfterUndo(removedRoot = path, candidateTitleIds = candidateTitlesFromUi)
+        }
+    }
+
+    /** Lote 6: Undo of [removeFolder]: cancels pending orphan cleanup and restores [before]. */
+    fun restoreFolders(before: List<String>) {
+        pendingOrphanCleanupJob?.cancel()
+        pendingOrphanCleanupJob = null
+        viewModelScope.launch {
+            repo.setGameDirPaths(before)
             _folders.value = repo.gameDirPaths()
             refresh()
         }
     }
 
-    /** Lote 6: Undo of [removeFolder]: [before] comes back in its order (installs go where they went). */
-    fun restoreFolders(before: List<String>) {
-        viewModelScope.launch {
-            repo.setGameDirPaths(before)
-            _folders.value = repo.gameDirPaths()
-            refresh()
+    private fun scheduleOrphanCleanupAfterUndo(removedRoot: String, candidateTitleIds: Set<String>) {
+        pendingOrphanCleanupJob?.cancel()
+        pendingOrphanCleanupJob = viewModelScope.launch {
+            delay(OrphanArtifactCleaner.UNDO_GRACE_DELAY_MS)
+            val remainingRoots = repo.gameDirPaths()
+            val normalizedRemoved = removedRoot.replace('\\', '/').trim().trimEnd('/')
+            if (remainingRoots.any { it.replace('\\', '/').trim().trimEnd('/') == normalizedRemoved }) {
+                return@launch
+            }
+            val remainingTitles = (_state.value as? LibraryUiState.Loaded)?.games.orEmpty()
+                .mapNotNull { OrphanArtifactCleaner.normalizeTitleId(it.titleId) }
+                .toSet()
+            val report = withContext(Dispatchers.IO) {
+                try {
+                    xendroid.compose.core.StorageAccess.acquire().use {
+                        OrphanArtifactCleaner.cleanOrphans(
+                            remainingRoots = remainingRoots,
+                            remainingLibraryTitleIds = remainingTitles,
+                            cacheDir = appContext.cacheDir,
+                            shaderCacheRoot = shaderCacheRoot(),
+                            coversDir = File(appContext.filesDir, "covers"),
+                            activeTitleId = null,
+                            removedRoots = listOf(removedRoot),
+                            explicitCandidateTitleIds = candidateTitleIds,
+                        )
+                    }
+                } catch (_: xendroid.compose.archive.ContentBusyException) {
+                    // A game is actively running in :emu: never touch caches while running.
+                    null
+                } catch (e: Exception) {
+                    if (e is CancellationException) throw e
+                    Log.w("GameLibrary", "Post-Undo orphan cleanup failed", e)
+                    null
+                }
+            }
+            if (report != null && report.hasChanges) {
+                _orphanCleanupNotice.value = OrphanCleanupNotice(report)
+            }
         }
     }
 

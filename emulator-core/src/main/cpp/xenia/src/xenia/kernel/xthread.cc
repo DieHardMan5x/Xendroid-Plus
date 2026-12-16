@@ -21,6 +21,7 @@
 #include "third_party/lz4/lz4.h"
 #include "xenia/base/byte_stream.h"
 #include "xenia/base/clock.h"
+#include "xenia/base/cpu_topology.h"
 #include "xenia/base/logging.h"
 #include "xenia/base/platform.h"
 #include "xenia/base/profiling.h"
@@ -1206,16 +1207,16 @@ void XThread::SetActiveCpu(uint8_t cpu_index) {
     thread_object.current_cpu = cpu_index;
   }
 
-  if (xe::threading::logical_processor_count() >= 6) {
-    // Pin only guest threads; host service threads (XHostThread) keep a
-    // thread_ under the cooperative scheduler and must not be pinned.
-    if (!cvars::ignore_thread_affinities && thread_ && is_guest_thread()) {
-      thread_->set_affinity_mask(uint64_t(1) << cpu_index);
+  // Pin only guest threads to the Big | Prime performance cluster (never a
+  // rigid 1 << cpu_index mask, which trapped guest cores 0..3 on LITTLE cores
+  // on heterogeneous ARM64 SoCs). Host service threads (XHostThread) keep a
+  // thread_ under the cooperative scheduler and are not pinned here.
+  if (!cvars::ignore_thread_affinities && thread_ && is_guest_thread()) {
+    const uint64_t cluster_mask = xe::SelectClusterAffinityMask(
+        xe::GetHostCpuTopology(), xe::HostThreadAffinityRole::kGuestMain);
+    if (cluster_mask != 0) {
+      thread_->set_affinity_mask(cluster_mask);
     }
-  } else {
-    // there no good reason why we need to log this... we don't perfectly
-    // emulate the 360's scheduler in any way
-    // XELOGW("Too few processor cores - scheduling will be wonky");
   }
 
   // The ready queues are per CPU, so a queued thread has to move.

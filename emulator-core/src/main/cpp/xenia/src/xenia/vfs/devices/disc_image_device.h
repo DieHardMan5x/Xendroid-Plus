@@ -16,6 +16,8 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <unordered_set>
+#include <utility>
 #include <vector>
 
 #include "xenia/base/cvar.h"
@@ -113,8 +115,14 @@ class DiscImageDevice : public Device {
   Error Verify(ParseState* state);
   Error ReadAllEntries(ParseState* state, const uint8_t* root_buffer,
                        size_t root_buffer_size);
-  bool ReadEntry(ParseState* state, const uint8_t* buffer, size_t buffer_size,
-                 uint32_t entry_ordinal, DiscImageEntry* parent, int depth);
+  bool ReadDirectoryEntries(ParseState* state, const uint8_t* buffer,
+                            size_t buffer_size, DiscImageEntry* parent,
+                            int depth);
+  bool ReadEntry(
+      ParseState* state, const uint8_t* buffer, size_t buffer_size,
+      uint32_t entry_ordinal, DiscImageEntry* parent, int depth,
+      std::unordered_set<uint32_t>& visited_ordinals,
+      std::vector<std::pair<uint32_t, std::unique_ptr<Entry>>>& entries_out);
 
   std::string name_;
   std::filesystem::path host_path_;

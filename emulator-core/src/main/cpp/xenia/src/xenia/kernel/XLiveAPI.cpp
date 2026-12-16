@@ -9,7 +9,9 @@
 
 #include <algorithm>
 #include <chrono>
+#include <future>
 #include <sstream>
+#include <thread>
 
 #include "xenia/base/platform.h"
 
@@ -1709,19 +1711,53 @@ void XLiveAPI::DeleteSession(uint64_t sessionId) {
 }
 
 // TODO(Adrian): Deprecate once we can detect user logoff better.
-void XLiveAPI::SessionHeartbeat(uint64_t session_id, uint64_t xuid) {
+bool XLiveAPI::SessionHeartbeat(uint64_t session_id, uint64_t xuid) {
+  if (!cvars::network_enabled || GetInitState() == InitState::Failed ||
+      !IsConnectedToServer()) {
+    return false;
+  }
+
+  bool expected = false;
+  if (!session_heartbeat_in_flight_->compare_exchange_strong(
+          expected, true, std::memory_order_acq_rel)) {
+    XELOGD("SessionHeartbeat: skipping overlapping heartbeat for {:016x}",
+           session_id);
+    return false;
+  }
+
   const std::string endpoint =
       BuildEndpoint(fmt::format("title/{:08X}/sessions/{:016x}/heartbeat",
                                 kernel_state()->title_id(), session_id));
-
   const std::string body = fmt::format(R"({{"xuid":"{:016X}"}})", xuid);
 
-  std::unique_ptr<HTTPResponseObjectJSON> response =
-      Post(endpoint, reinterpret_cast<const uint8_t*>(body.c_str()));
+  auto promise = std::make_shared<std::promise<bool>>();
+  std::future<bool> future = promise->get_future();
+  auto in_flight = session_heartbeat_in_flight_;
 
-  if (response->StatusCode() != HTTP_STATUS_CODE::HTTP_CREATED) {
-    XELOGE("SessionHeartbeat error message: {}", response->Message());
+  std::thread([endpoint, body, in_flight, promise]() {
+    bool ok = false;
+    HttpResponse res = HttpClient::PostJson(endpoint, body);
+    if (res.has_error()) {
+      XELOGW("SessionHeartbeat HttpClient error: {}", res.error);
+    } else if (res.status_code ==
+                   static_cast<int32_t>(HTTP_STATUS_CODE::HTTP_CREATED) ||
+               res.status_code ==
+                   static_cast<int32_t>(HTTP_STATUS_CODE::HTTP_OK)) {
+      ok = true;
+    } else {
+      XELOGW("SessionHeartbeat failed: HTTP {}", res.status_code);
+    }
+    in_flight->store(false, std::memory_order_release);
+    promise->set_value(ok);
+  }).detach();
+
+  if (future.wait_for(std::chrono::seconds(kSessionHeartbeatTimeoutSeconds)) !=
+      std::future_status::ready) {
+    XELOGW("SessionHeartbeat timed out after {}s for session {:016x}",
+           kSessionHeartbeatTimeoutSeconds, session_id);
+    return false;
   }
+  return future.get();
 }
 
 void XLiveAPI::DeleteAllSessionsByMac() {

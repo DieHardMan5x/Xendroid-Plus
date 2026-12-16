@@ -23,6 +23,7 @@
 #include "xenia/base/logging.h"
 #include "xenia/base/math.h"
 #include "xenia/vfs/devices/disc_image_entry.h"
+#include "xenia/vfs/gdfx_ordinal_sort.h"
 #include "xenia/vfs/gdfx_util.h"
 #if XE_PLATFORM_ANDROID || XE_PLATFORM_xendroid
 #include "xenia/vfs/saf_tree_device.h"
@@ -426,18 +427,46 @@ DiscImageDevice::Error DiscImageDevice::ReadAllEntries(
   root_entry->attributes_ = kFileAttributeDirectory;
   root_entry_ = std::unique_ptr<Entry>(root_entry);
 
-  if (!ReadEntry(state, root_buffer, root_buffer_size, 0, root_entry, 0)) {
+  if (!ReadDirectoryEntries(state, root_buffer, root_buffer_size, root_entry,
+                            0)) {
     return Error::kErrorOutOfMemory;
   }
 
   return Error::kSuccess;
 }
 
-bool DiscImageDevice::ReadEntry(ParseState* state, const uint8_t* buffer,
-                                size_t buffer_size, uint32_t entry_ordinal,
-                                DiscImageEntry* parent, int depth) {
+bool DiscImageDevice::ReadDirectoryEntries(ParseState* state,
+                                           const uint8_t* buffer,
+                                           size_t buffer_size,
+                                           DiscImageEntry* parent, int depth) {
+  // has207/xenia-edge e3f15839f: traverse the GDFX BST to discover all valid
+  // live entries, then emit children in ascending directory-table ordinal order
+  // (matching Xbox 360 NtQueryDirectoryFile listing order, e.g. Dreamcast
+  // Collection).
+  std::unordered_set<uint32_t> visited_ordinals;
+  std::vector<std::pair<uint32_t, std::unique_ptr<Entry>>> ordered_entries;
+  if (!ReadEntry(state, buffer, buffer_size, 0, parent, depth, visited_ordinals,
+                 ordered_entries)) {
+    return false;
+  }
+  xe::vfs::SortGdfxEntriesByOrdinal(ordered_entries);
+  parent->children_.reserve(parent->children_.size() + ordered_entries.size());
+  for (auto& item : ordered_entries) {
+    parent->children_.emplace_back(std::move(item.second));
+  }
+  return true;
+}
+
+bool DiscImageDevice::ReadEntry(
+    ParseState* state, const uint8_t* buffer, size_t buffer_size,
+    uint32_t entry_ordinal, DiscImageEntry* parent, int depth,
+    std::unordered_set<uint32_t>& visited_ordinals,
+    std::vector<std::pair<uint32_t, std::unique_ptr<Entry>>>& entries_out) {
   if (depth > kMaxDirectoryTreeDepth) {
     return false;
+  }
+  if (!visited_ordinals.insert(entry_ordinal).second) {
+    return true;
   }
 
   const size_t entry_offset = static_cast<size_t>(entry_ordinal) * 4;
@@ -447,7 +476,7 @@ bool DiscImageDevice::ReadEntry(ParseState* state, const uint8_t* buffer,
   if (xe::load<uint16_t>(buffer + entry_offset) == kGdfxPaddingOffset) {
     const uint32_t padded = GdfxPaddedEntryOrdinal(entry_ordinal);
     return padded ? ReadEntry(state, buffer, buffer_size, padded, parent,
-                              depth + 1)
+                              depth + 1, visited_ordinals, entries_out)
                   : true;
   }
   if (entry_offset + 14 > buffer_size) {
@@ -467,8 +496,8 @@ bool DiscImageDevice::ReadEntry(ParseState* state, const uint8_t* buffer,
   }
   auto name_buffer = reinterpret_cast<const char*>(p + 14);
 
-  if (node_l &&
-      !ReadEntry(state, buffer, buffer_size, node_l, parent, depth + 1)) {
+  if (node_l && !ReadEntry(state, buffer, buffer_size, node_l, parent,
+                           depth + 1, visited_ordinals, entries_out)) {
     return false;
   }
 
@@ -504,8 +533,8 @@ bool DiscImageDevice::ReadEntry(ParseState* state, const uint8_t* buffer,
           folder_table_size, state->size - folder_offset));
       if (state->ptr) {
         const uint8_t* folder_ptr = state->ptr + folder_offset;
-        if (!ReadEntry(state, folder_ptr, clamped_table_size, 0, entry.get(),
-                       depth + 1)) {
+        if (!ReadDirectoryEntries(state, folder_ptr, clamped_table_size,
+                                  entry.get(), depth + 1)) {
           return false;
         }
       } else {
@@ -514,8 +543,8 @@ bool DiscImageDevice::ReadEntry(ParseState* state, const uint8_t* buffer,
                                folder_buf.size())) {
           return false;
         }
-        if (!ReadEntry(state, folder_buf.data(), folder_buf.size(), 0,
-                       entry.get(), depth + 1)) {
+        if (!ReadDirectoryEntries(state, folder_buf.data(), folder_buf.size(),
+                                  entry.get(), depth + 1)) {
           return false;
         }
       }
@@ -526,10 +555,10 @@ bool DiscImageDevice::ReadEntry(ParseState* state, const uint8_t* buffer,
     entry->data_size_ = length;
   }
 
-  parent->children_.emplace_back(std::move(entry));
+  entries_out.emplace_back(entry_ordinal, std::move(entry));
 
-  if (node_r &&
-      !ReadEntry(state, buffer, buffer_size, node_r, parent, depth + 1)) {
+  if (node_r && !ReadEntry(state, buffer, buffer_size, node_r, parent,
+                           depth + 1, visited_ordinals, entries_out)) {
     return false;
   }
 

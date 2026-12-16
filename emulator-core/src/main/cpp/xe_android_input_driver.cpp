@@ -86,12 +86,49 @@ bool IsFrameGenerationPacingActive() {
   return false;
 }
 
+constexpr uint16_t VirtualKeyToXInputDigitalButton(
+    ui::VirtualKey key) noexcept {
+  switch (key) {
+    case ui::VirtualKey::kXInputPadDpadUp:
+      return 0x0001u;
+    case ui::VirtualKey::kXInputPadDpadDown:
+      return 0x0002u;
+    case ui::VirtualKey::kXInputPadDpadLeft:
+      return 0x0004u;
+    case ui::VirtualKey::kXInputPadDpadRight:
+      return 0x0008u;
+    case ui::VirtualKey::kXInputPadStart:
+      return 0x0010u;
+    case ui::VirtualKey::kXInputPadBack:
+      return 0x0020u;
+    case ui::VirtualKey::kXInputPadLThumbPress:
+      return 0x0040u;
+    case ui::VirtualKey::kXInputPadRThumbPress:
+      return 0x0080u;
+    case ui::VirtualKey::kXInputPadLShoulder:
+      return 0x0100u;
+    case ui::VirtualKey::kXInputPadRShoulder:
+      return 0x0200u;
+    case ui::VirtualKey::kXInputPadA:
+      return 0x1000u;
+    case ui::VirtualKey::kXInputPadB:
+      return 0x2000u;
+    case ui::VirtualKey::kXInputPadX:
+      return 0x4000u;
+    case ui::VirtualKey::kXInputPadY:
+      return 0x8000u;
+    default:
+      return 0u;
+  }
+}
+
 void ResetKeys(AndroidInputDriver::Slot& slot) {
   for (size_t i = 0; i < kKeyOrder.size(); ++i) {
     slot.keys[i] = {kKeyOrder[i], false, 0, false};
   }
   slot.prev_keys = slot.keys;
   slot.mask = 0;
+  slot.press_latch.Reset();
 }
 
 }  // namespace
@@ -288,6 +325,11 @@ X_RESULT AndroidInputDriver::GetState(uint32_t user_index,
           break;
       }
     }
+    if (cvars::input_press_latch) {
+      buttons = slot.press_latch.ConsumeForPoll(buttons, SteadyNowNs());
+    } else {
+      slot.press_latch.ClearLatched();
+    }
   }
 
   if (user_index == 0) {
@@ -415,6 +457,11 @@ void AndroidInputDriver::OnKey(size_t slot_index, int key_index, bool pressed,
   key.pressed = pressed;
   key.value = value;
   key.stroke = stroke;
+
+  const uint16_t digital_bit = VirtualKeyToXInputDigitalButton(key.id);
+  if (digital_bit != 0) {
+    slot.press_latch.OnButtonState(digital_bit, pressed, SteadyNowNs());
+  }
 }
 
 void AndroidInputDriver::SetSlotConnected(size_t slot_index, bool connected,

@@ -590,4 +590,60 @@ if (Test-Path $XStorageCompatSrc) {
   $Passed++
 }
 
+# v0.6.0 Onda 1: Core CPU topology, PM4 NOP skipper, Audio pacer, Log sink, Input latch, Vulkan tier,
+# GPU/Kernel/XAM/Halo 3 structural fixes, and LivePatchController (15 suites).
+$V060CpuSrc = Join-Path $TestDir "v060_cpu_topology_affinity_test.cc"
+if (Test-Path $V060CpuSrc) {
+  $V060CpuExe = Join-Path $BuildDir "v060_cpu_topology_affinity_test.exe"
+  & $Compiler @CommonFlags "-Werror" $V060CpuSrc (Join-Path $XeniaSrc "xenia\base\cpu_topology.cc") -o $V060CpuExe
+  if ($LASTEXITCODE -ne 0) { throw "Compile failed for v060_cpu_topology_affinity_test" }
+  & $V060CpuExe $Cpp
+  if ($LASTEXITCODE -ne 0) { throw "Test failed: v060_cpu_topology_affinity_test" }
+  $Passed++
+}
+
+$V060LivePatchSrc = Join-Path $TestDir "v060_live_patch_controller_test.cc"
+if (Test-Path $V060LivePatchSrc) {
+  $V060LivePatchExe = Join-Path $BuildDir "v060_live_patch_controller_test.exe"
+  & $Compiler @CommonFlags "-Werror" $V060LivePatchSrc (Join-Path $XeniaSrc "xenia\patcher\live_patch_controller.cc") -o $V060LivePatchExe
+  if ($LASTEXITCODE -ne 0) { throw "Compile failed for v060_live_patch_controller_test" }
+  & $V060LivePatchExe
+  if ($LASTEXITCODE -ne 0) { throw "Test failed: v060_live_patch_controller_test" }
+  $Passed++
+}
+
+foreach ($Entry in @(
+  @("v060_pm4_nop_skipper_test", $false, $false),
+  @("v060_audio_pacer_exact_test", $false, $true),
+  @("v060_batched_log_sink_test", $true, $true),
+  @("v060_input_press_latch_test", $false, $true),
+  @("v060_vulkan_tier_test", $false, $true),
+  @("v060_resolve_number_format_test", $false, $true),
+  @("d24s8_precision_probe_test", $true, $true),
+  @("v060_xboxkrnl_io_memory_test", $false, $true),
+  @("v060_command_processor_telemetry_test", $false, $true),
+  @("v060_texture_native_resolve_test", $false, $true),
+  @("v060_gpu_accuracy_w1_test", $false, $true),
+  @("v060_kernel_net_vfs_test", $true, $true),
+  @("v060_halo3_io_regression_test", $false, $true)
+)) {
+  $Name = $Entry[0]
+  $UsePthread = $Entry[1]
+  $PassCppArg = $Entry[2]
+  $Src = Join-Path $TestDir "$Name.cc"
+  if (-not (Test-Path $Src)) { continue }
+  $Exe = Join-Path $BuildDir "$Name.exe"
+  $Extra = @("-Werror")
+  if ($UsePthread) { $Extra += "-pthread" }
+  & $Compiler @CommonFlags @Extra $Src -o $Exe
+  if ($LASTEXITCODE -ne 0) { throw "Compile failed for $Name" }
+  if ($PassCppArg) {
+    & $Exe $Cpp
+  } else {
+    & $Exe
+  }
+  if ($LASTEXITCODE -ne 0) { throw "Test failed: $Name" }
+  $Passed++
+}
+
 Write-Output "test-native-logic.ps1: PASS ($Passed suite(s) passed on Windows host via $Compiler)"

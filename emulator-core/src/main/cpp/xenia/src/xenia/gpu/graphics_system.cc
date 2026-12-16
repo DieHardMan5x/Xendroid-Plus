@@ -11,6 +11,9 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <new>
 
 #include "xenia/base/byte_stream.h"
 #include "xenia/base/clock.h"
@@ -90,9 +93,13 @@ __declspec(dllexport) uint32_t AmdPowerXpressRequestHighPerformance = 1;
 #endif  // XE_PLATFORM_WIN32
 
 GraphicsSystem::GraphicsSystem() : frame_limiter_worker_running_(false) {
-  register_file_ = reinterpret_cast<RegisterFile*>(memory::AllocFixed(
+  // f60b85d0c: Placement-new RegisterFile so its constructor initializes
+  // hardware reset register values (including guard band clip registers)
+  // instead of leaving AllocFixed memory all-zero.
+  void* register_file_mem = memory::AllocFixed(
       nullptr, sizeof(RegisterFile), memory::AllocationType::kReserveCommit,
-      memory::PageAccess::kReadWrite));
+      memory::PageAccess::kReadWrite);
+  register_file_ = new (register_file_mem) RegisterFile();
 }
 
 GraphicsSystem::~GraphicsSystem() = default;
@@ -370,21 +377,35 @@ void GraphicsSystem::OnHostGpuLossFromAnyThread(
   // in this case there's no user who needs uninterrupted gameplay, or somehow
   // protect it with a mutex so any thread can be considered a UI thread and
   // reset).
-  if (host_gpu_loss_reported_.test_and_set(std::memory_order_relaxed)) {
+  if (host_gpu_loss_reported_.test_and_set(std::memory_order_acq_rel)) {
     return;
   }
+  host_gpu_lost_.store(true, std::memory_order_release);
+
+  std::string summary;
+  if (command_processor_) {
+    summary = command_processor_->FormatDeviceLostDiagnosticSummary();
+  }
+  if (summary.empty()) {
+    summary = "GPU_DEVICE_LOST: no command processor summary available\n";
+  }
+
+  XELOGE(
+      "GraphicsSystem: Host GPU device lost (responsible={}); shutting down "
+      "cleanly with EXIT_GPU_DEVICE_LOST ({}) instead of SIGABRT:\n{}",
+      is_responsible, kExitCodeGpuDeviceLost, summary);
 
 #if !XE_PLATFORM_xendroid
   // Android (xendroid) fork: do NOT rewrite the config from the emulator
-  // process. This path fires routinely on Adreno/Turnip device-loss, and
-  // SaveConfig() is a full-cvar dump that reseeds keys absent from the file to
-  // their DEFINE defaults and reformats it -- silently corrupting the in-app
-  // editor's config, right before we crash anyway. The editor is the only
-  // intended writer; the emulator reads at boot (see config.cc:57-64).
+  // process (see config.cc:57-64).
   config::SaveConfig();
 #endif
 
-  xe::FatalError("Graphics device lost (probably due to an internal error)");
+  // Flush both standard and async-signal-safe log buffers before clean exit so
+  // BootTrapAnalyzer / diagnostic zip always captures the full GPU report.
+  xe::FlushLog();
+  xe::FlushAllLogsBeforeAbort();
+  std::_Exit(kExitCodeGpuDeviceLost);
 }
 
 uint32_t GraphicsSystem::ReadRegisterThunk(void* ppc_context,

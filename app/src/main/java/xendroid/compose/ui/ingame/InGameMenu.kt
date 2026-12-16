@@ -304,11 +304,8 @@ fun InGameMenu(
     BoxWithConstraints(
         modifier.fillMaxSize()
             .drawBehind { drawRect((if (XdSkin.x360) Color.Black.copy(alpha = 0.5f) else c.scrim).let { it.copy(alpha = it.alpha * slide().coerceIn(0f, 1f)) }) }
-            .then(
-                if (XdSkin.x360) Modifier.pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } }
-                // A tap on the scrim steps back or closes (not in the Xbox 360 Experience, whose panels take the whole screen).
-                else Modifier.focusProperties { canFocus = false }.clickable(interactionSource = scrimInteraction, indication = null, onClick = onDismiss)
-            ),
+            .focusProperties { canFocus = false }
+            .clickable(interactionSource = scrimInteraction, indication = null, onClick = onDismiss),
     ) {
         val portrait = maxHeight > maxWidth
         val short = maxHeight < 400.dp
@@ -486,8 +483,12 @@ private fun MetroMenuPanel(
 ) {
     val c = Xd.colors
     val dialog = state.confirmingQuit || state.logPicker
+    val panelInteraction = remember { MutableInteractionSource() }
     Column(
-        panel.shadow(22.dp, RectangleShape, clip = false, ambientColor = Color.Black, spotColor = Color.Black).background(MenuLight),
+        panel.shadow(22.dp, RectangleShape, clip = false, ambientColor = Color.Black, spotColor = Color.Black)
+            .background(MenuLight)
+            .focusProperties { canFocus = false }
+            .clickable(interactionSource = panelInteraction, indication = null, onClick = {}),
     ) {
         // The band: the game, how it is, and the figures.
         XdMetroPanelColors(grey = true) {
@@ -982,9 +983,11 @@ internal fun HudPreviewBox(preview: HudPreview) {
         xendroid.compose.HudSample(fps = 60.0, frameMs = 16.7, submissionsPerSecond = 60.0, cpu = 42f, gpu = 76, ramUsed = 6_600_000_000L,
             ramTotal = 11_500_000_000L, batteryCelsius = 38.5f, socCelsius = 64f,
             power = xendroid.compose.PowerReading(watts = 5.8, percent = 81, pluggedIn = false, minutesLeft = 142, minutesToFull = null),
-            gpuMemory = 1_300_000_000L)
+            gpuMemory = 1_300_000_000L, p2pPingMs = 38)
     }
-    val graph = remember { List(60) { i -> 57f + 3f * kotlin.math.sin(i / 3f) - if (i in 40..42) 18f else 0f } }
+    val fpsGraph = remember { List(60) { i -> 57f + 3f * kotlin.math.sin(i / 3f) - if (i in 40..42) 18f else 0f } }
+    val frametimeGraph = remember { List(60) { i -> 16.7f + 1.4f * kotlin.math.sin(i / 3f) + if (i in 40..42) 20f else 0f } }
+    val graph = if (preview.style.graphMode == xendroid.compose.core.HudGraphMode.FRAMETIME) frametimeGraph else fpsGraph
     val scale = preview.scale.coerceIn(0.6f, 1.1f)
     Box(
         Modifier
@@ -1328,10 +1331,12 @@ internal fun InGameAction.title(): String = stringResource(
         InGameAction.MSAA_4X_AS_2X -> R.string.menu_t_msaa_2x
         InGameAction.CUTOUT_TRANSPARENCY -> R.string.menu_t_cutout
         InGameAction.SHADING_RATE -> R.string.menu_t_shading_rate
+        InGameAction.HUD_PRESET -> R.string.menu_t_hud_preset
         InGameAction.PERFORMANCE_HUD -> R.string.menu_t_hud
         InGameAction.HUD_LAYOUT -> R.string.menu_t_hud_layout
         InGameAction.HUD_STYLE -> R.string.menu_t_hud_detail
         InGameAction.HUD_METRICS -> R.string.menu_t_hud_metrics
+        InGameAction.HUD_GRAPH_MODE -> R.string.menu_t_hud_graph_mode
         InGameAction.HUD_POSITION -> R.string.menu_t_hud_position
         InGameAction.HUD_LOOK -> R.string.menu_t_hud_look
         InGameAction.HUD_SIZE -> R.string.menu_t_hud_size

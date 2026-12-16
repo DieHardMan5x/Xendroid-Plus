@@ -21,6 +21,7 @@
 #include "xenia/base/cvar.h"
 #include "xenia/base/mutex.h"
 #include "xenia/hid/input_driver.h"
+#include "xenia/hid/input_system.h"
 #include "xenia/ui/virtual_key.h"
 
 DECLARE_int32(jit_frame_start);
@@ -52,6 +53,7 @@ class AndroidInputDriver final : public InputDriver {
     uint32_t packet_number = 1;
     bool connected = false;
     std::string name;
+    DigitalButtonPressLatch press_latch;
   };
 
   // Deliberately not the global critical region: analog axes push a

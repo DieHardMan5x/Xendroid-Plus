@@ -13,16 +13,127 @@
 #include <array>
 #include <atomic>
 #include <bitset>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <set>
 #include <string>
 #include <vector>
+
+#if !defined(XENIA_HID_INPUT_SYSTEM_PURE_LATCH_ONLY)
+#include "xenia/base/cvar.h"
 #include "xenia/base/mutex.h"
 #include "xenia/hid/input.h"
 #include "xenia/hid/input_driver.h"
 #include "xenia/hid/portal/portal.h"
 #include "xenia/xbox.h"
+
+DECLARE_bool(input_press_latch);
+#endif
+
+namespace xe {
+namespace hid {
+
+// Digital button press latch (inspired by ARMSX2 82437fc69):
+// Retains rapid digital button presses that occur and release between two
+// guest XInputGetState polls (common at 20-30 FPS on touch/gamepad) so quick
+// taps are not swallowed. Each latched press is delivered to at most ONE guest
+// read and expires automatically after kDefaultMaxTtlNs (100 ms) so taps made
+// while paused never stick or fire late when resuming.
+class DigitalButtonPressLatch {
+ public:
+  // All 15 valid Xbox 360 digital gamepad buttons (D-Pad, Start, Back,
+  // L/R Thumb, L/R Shoulder, Guide, A/B/X/Y; excludes reserved bit 0x0800).
+  static constexpr uint16_t kLatchableButtonMask = 0xF7FFu;
+  static constexpr uint64_t kDefaultMaxTtlNs = 100ULL * 1000ULL * 1000ULL;
+
+  void Reset() noexcept {
+    live_mask_ = 0;
+    latched_mask_ = 0;
+    press_timestamp_ns_.fill(0);
+  }
+
+  // Records a digital button state transition at monotonic timestamp now_ns.
+  // Only rising edges (0 -> 1) arm the latch so OS key-repeat events while a
+  // button is already held never re-arm it after the guest has observed it.
+  void OnButtonState(uint16_t button_bit, bool pressed,
+                     uint64_t now_ns) noexcept {
+    const uint16_t masked = static_cast<uint16_t>(button_bit & kLatchableButtonMask);
+    if (masked == 0) {
+      return;
+    }
+    if (pressed) {
+      const uint16_t rising = static_cast<uint16_t>(masked & ~live_mask_);
+      live_mask_ = static_cast<uint16_t>(live_mask_ | masked);
+      if (rising != 0) {
+        latched_mask_ = static_cast<uint16_t>(latched_mask_ | rising);
+        for (size_t i = 0; i < 16; ++i) {
+          if (rising & (uint16_t(1u) << i)) {
+            press_timestamp_ns_[i] = now_ns;
+          }
+        }
+      }
+    } else {
+      live_mask_ = static_cast<uint16_t>(live_mask_ & ~masked);
+    }
+  }
+
+  // Convenience overload accepting a full 16-bit live digital button mask.
+  void OnButtonsMask(uint16_t new_live_mask, uint64_t now_ns) noexcept {
+    const uint16_t masked =
+        static_cast<uint16_t>(new_live_mask & kLatchableButtonMask);
+    const uint16_t rising = static_cast<uint16_t>(masked & ~live_mask_);
+    live_mask_ = masked;
+    if (rising != 0) {
+      latched_mask_ = static_cast<uint16_t>(latched_mask_ | rising);
+      for (size_t i = 0; i < 16; ++i) {
+        if (rising & (uint16_t(1u) << i)) {
+          press_timestamp_ns_[i] = now_ns;
+        }
+      }
+    }
+  }
+
+  // Consumes latched presses for one guest poll at monotonic time now_ns.
+  // Any latched button pressed within max_ttl_ns is OR'd into live_buttons;
+  // all latched bits are cleared immediately (1-read window).
+  uint16_t ConsumeForPoll(uint16_t live_buttons, uint64_t now_ns,
+                          uint64_t max_ttl_ns = kDefaultMaxTtlNs) noexcept {
+    uint16_t valid_latched = 0;
+    const uint16_t pending = latched_mask_;
+    if (pending != 0) {
+      for (size_t i = 0; i < 16; ++i) {
+        const uint16_t bit = static_cast<uint16_t>(uint16_t(1u) << i);
+        if ((pending & bit) == 0) {
+          continue;
+        }
+        const uint64_t press_ns = press_timestamp_ns_[i];
+        if (now_ns >= press_ns && (now_ns - press_ns) <= max_ttl_ns) {
+          valid_latched = static_cast<uint16_t>(valid_latched | bit);
+        }
+      }
+      latched_mask_ = 0;
+    }
+    return static_cast<uint16_t>(live_buttons | valid_latched);
+  }
+
+  void ClearLatched(uint16_t mask = 0xFFFFu) noexcept {
+    latched_mask_ = static_cast<uint16_t>(latched_mask_ & ~mask);
+  }
+
+  uint16_t live_mask() const noexcept { return live_mask_; }
+  uint16_t latched_mask() const noexcept { return latched_mask_; }
+
+ private:
+  uint16_t live_mask_ = 0;
+  uint16_t latched_mask_ = 0;
+  std::array<uint64_t, 16> press_timestamp_ns_{};
+};
+
+}  // namespace hid
+}  // namespace xe
+
+#if !defined(XENIA_HID_INPUT_SYSTEM_PURE_LATCH_ONLY)
 
 namespace xe {
 namespace ui {
@@ -191,5 +302,7 @@ class InputSystem {
 
 }  // namespace hid
 }  // namespace xe
+
+#endif  // !defined(XENIA_HID_INPUT_SYSTEM_PURE_LATCH_ONLY)
 
 #endif  // XENIA_HID_INPUT_SYSTEM_H_

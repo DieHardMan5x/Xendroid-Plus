@@ -13,6 +13,9 @@
 #include <array>
 #include <memory>
 #include <unordered_map>
+#include <unordered_set>
+#include <utility>
+#include <vector>
 
 #include "xenia/base/filesystem.h"
 #include "xenia/vfs/devices/stfs_xbox.h"
@@ -55,8 +58,11 @@ class SvodContainerDevice : public XContentContainerDevice {
   Result LoadHostFiles() override;
 
   Result Read() override;
-  Result ReadEntry(uint32_t sector, uint32_t ordinal,
-                   SvodContainerEntry* parent);
+  Result ReadDirectoryEntries(uint32_t sector, SvodContainerEntry* parent);
+  Result ReadEntry(
+      uint32_t sector, uint32_t ordinal, SvodContainerEntry* parent,
+      std::unordered_set<uint32_t>& visited_ordinals,
+      std::vector<std::pair<uint32_t, std::unique_ptr<Entry>>>& entries_out);
   // Null when the read fails.
   const uint8_t* ReadDirectoryBlock(size_t block);
   void BlockToOffset(size_t sector, size_t* address, size_t* file_index) const;

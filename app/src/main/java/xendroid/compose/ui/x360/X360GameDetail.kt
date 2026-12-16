@@ -3,6 +3,8 @@ package xendroid.compose.ui.x360
 import android.os.SystemClock
 import android.view.KeyEvent as AndroidKeyEvent
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -60,16 +62,20 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import java.io.File
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import xendroid.compose.PadBack
 import xendroid.compose.R
+import xendroid.compose.core.FrontendLaunch
 import xendroid.compose.data.CoverStore
 import xendroid.compose.data.Game
 import xendroid.compose.data.GameFormat
 import xendroid.compose.gamepad.NavRepeat
 import xendroid.compose.sessions.TitleActivity
 import xendroid.compose.ui.design.LocalSwapConfirm
+import xendroid.compose.ui.design.LocalXdToast
 import xendroid.compose.ui.design.PadButton
 import xendroid.compose.ui.design.XdIcons
 import xendroid.compose.ui.design.padButtonOf
@@ -116,8 +122,39 @@ internal fun X360GameDetail(
     onOpenGuide: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
+    val toast = LocalXdToast.current
     val sound = LocalX360Sound.current
     val scope = rememberCoroutineScope()
+    val exportShortcutLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                runCatching {
+                    val payload = FrontendLaunch.formatShortcut(
+                        path = game.launchUri,
+                        titleId = game.titleId,
+                        name = game.name,
+                    )
+                    context.contentResolver.openOutputStream(uri, "wt")?.use { out ->
+                        out.write(payload.toByteArray(Charsets.UTF_8))
+                        out.flush()
+                    } ?: error("OutputStream unavailable")
+                }.isSuccess
+            }
+            toast.show(
+                context.getString(
+                    if (ok) R.string.xd_data_export_xendroid_done else R.string.xd_data_export_xendroid_failed,
+                    game.name,
+                ),
+            )
+        }
+    }
+    fun exportXendroidShortcut() {
+        sound(X360Sound.SELECT)
+        exportShortcutLauncher.launch(
+            FrontendLaunch.suggestShortcutFileName(game.name, game.titleId ?: "game"),
+        )
+    }
     val focus = remember { FocusRequester() }
     val repeat = remember { NavRepeat() }
     val show = remember { Animatable(0f) }
@@ -300,6 +337,7 @@ internal fun X360GameDetail(
                 when (padButtonOf(e)) {
                     PadButton.LB -> toTab(tab - 1)
                     PadButton.RB -> toTab(tab + 1)
+                    PadButton.X -> exportXendroidShortcut()
                     PadButton.Y -> onPin()
                     else -> {}
                 }
@@ -486,6 +524,7 @@ internal fun X360GameDetail(
                 listOf(
                     Triple(if (swap) "B" else "A", stringResource(R.string.x360_select), { if (!legendHidden) onSelect() }),
                     Triple(if (swap) "A" else "B", stringResource(R.string.x360_back), { if (!legendHidden) close() }),
+                    Triple("X", stringResource(R.string.x360_gd_export_shortcut), { if (!legendHidden) exportXendroidShortcut() }),
                     Triple("Y", stringResource(if (pinned) R.string.x360_unpin else R.string.x360_pin), { if (!legendHidden) onPin() }),
                 ),
                 modifier = Modifier.graphicsLayer {

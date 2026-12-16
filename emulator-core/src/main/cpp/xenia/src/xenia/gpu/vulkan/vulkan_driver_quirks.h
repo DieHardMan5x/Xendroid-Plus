@@ -153,6 +153,7 @@ struct MaliDriverQuirks {
   bool normalize_mixed_load_ops = false;
   bool allow_push_descriptor = true;
   bool enforce_host_coherent_readback = false;
+  bool allow_ps_hw_rtz = true;
 };
 
 // Centralized Arm Mali proprietary errata matrix (r34p0 / r40p0 / r47p0 /
@@ -183,6 +184,7 @@ inline MaliDriverQuirks ComputeMaliQuirks(bool is_arm_proprietary,
   q.normalize_mixed_load_ops = unknown_version || rp < 3801u;
   q.allow_push_descriptor = false;
   q.enforce_host_coherent_readback = true;
+  q.allow_ps_hw_rtz = !unknown_version && major >= 47u;
   return q;
 }
 
@@ -688,6 +690,58 @@ inline double UpdateSubmissionGpuNsPerUnit(double current_ns_per_unit,
     return sample;
   }
   return current_ns_per_unit + (sample - current_ns_per_unit) * 0.125;
+}
+
+// -----------------------------------------------------------------------------
+// A6 (v0.6.0): Adreno 8xx / Turnip resolve burst guard.
+// Limits consecutive resolves packed into one Vulkan submission (default 24 on
+// Adreno 830/825/840 under Turnip) to prevent kgsl GPU timeouts /
+// VK_ERROR_DEVICE_LOST during heavy resolve bursts (e.g. Forza Horizon 2).
+// -----------------------------------------------------------------------------
+inline bool IsAdreno8xxDeviceName(const char* device_name) {
+  if (!device_name) {
+    return false;
+  }
+  return ContainsCaseInsensitive(device_name, "adreno (tm) 8") ||
+         ContainsCaseInsensitive(device_name, "adreno 8") ||
+         ContainsCaseInsensitive(device_name, "a830") ||
+         ContainsCaseInsensitive(device_name, "a825") ||
+         ContainsCaseInsensitive(device_name, "a840");
+}
+
+inline uint32_t EffectiveSubmissionMaxResolves(uint32_t driver_id,
+                                               const char* device_name,
+                                               int32_t cvar_max_resolves) {
+  if (cvar_max_resolves >= 0) {
+    return static_cast<uint32_t>(cvar_max_resolves);
+  }
+  if (driver_id == kVkDriverIdMesaTurnip &&
+      IsAdreno8xxDeviceName(device_name)) {
+    return 24u;
+  }
+  return 0u;
+}
+
+// -----------------------------------------------------------------------------
+// 1904cc0c2 (v0.6.0): Quirk gate for hardware RoundingModeRTZ in Pixel Shaders.
+// Enabled when VK_KHR_shader_float_controls reports shaderRoundingModeRTZFloat32
+// on Turnip, PanVK, RADV, Qualcomm, Xclipse, and Arm Mali r47p0+; disabled on
+// older/unknown Arm Mali proprietary blobs where PS RTZ execution mode can hurt
+// compiler optimization or miscompile.
+// -----------------------------------------------------------------------------
+inline bool ShouldAllowPsHardwareRtz(uint32_t driver_id, uint32_t vendor_id,
+                                     const char* driver_name,
+                                     const char* driver_info,
+                                     bool hw_rtz_float32_supported) {
+  if (!hw_rtz_float32_supported) {
+    return false;
+  }
+  const DriverClassification cls =
+      ClassifyVulkanDriver(vendor_id, driver_id, driver_name, driver_info);
+  const MaliDriverQuirks mali = ComputeMaliQuirks(
+      cls.is_arm_proprietary, cls.is_panvk, cls.mali_driver_major,
+      cls.mali_driver_minor, /*is_job_manager=*/false);
+  return mali.allow_ps_hw_rtz;
 }
 
 }  // namespace vulkan

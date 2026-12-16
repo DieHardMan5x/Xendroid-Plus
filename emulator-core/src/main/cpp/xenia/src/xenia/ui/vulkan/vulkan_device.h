@@ -18,6 +18,7 @@
 #include <utility>
 #include <vector>
 
+#include "xenia/ui/vulkan/vulkan_capability_tier.h"
 #include "xenia/ui/vulkan/vulkan_instance.h"
 // This header is also consumed by GPU targets that do not link ZeroFG. Keep
 // the data-only capability type reachable without adding a core dependency.
@@ -387,12 +388,24 @@ class VulkanDevice {
     int32_t maliDriverMinorP = 0;
     bool maliCapSpirv13 = false;
     bool maliRewriteScalarSelect = false;
+
+    // Passive telemetry only: records whether VK_QCOM_tile_shading was
+    // advertised by the physical device. The extension is NEVER requested or
+    // enabled in 0.6.0.
+    bool qcomTileShadingAdvertised = false;
   };
 
   // Properties of the core API and enabled extensions, and enabled features.
   // Some supported functionality is enabled conditionally based on the
   // `with_swapchain` and `with_gpu_emulation` options.
   const Properties& properties() const { return properties_; }
+
+  const VulkanCapabilityProfile& capability_profile() const {
+    return capability_profile_;
+  }
+  VulkanCapabilityTier capability_tier() const {
+    return capability_profile_.tier;
+  }
 
   // Enabled extensions not fully covered by the device properties and optional
   // feature flags in the `Properties` structure (primarily those adding API
@@ -785,6 +798,7 @@ class VulkanDevice {
 
   Properties properties_;
   Extensions extensions_;
+  VulkanCapabilityProfile capability_profile_;
   zerofg::Capabilities zerofg_backend_capabilities_;
 
   VkDevice device_ = nullptr;

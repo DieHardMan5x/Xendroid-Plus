@@ -37,6 +37,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import xendroid.compose.ui.design.LocalButtonGlyphStyle
 import kotlin.math.hypot
 
 /** Pure layout math: control center in px for the given surface size. */
@@ -88,9 +89,10 @@ fun GamepadOverlay(
     onDragEnd: (ControlId) -> Unit = {},
     /** Round 2: dark glass buttons (modern, the default) or the coloured ones (classic). */
     style: ControlStyle = ControlStyle.MODERN,
-    /** Button glyph labels: Xbox (A/B/X/Y, default) or PlayStation (✕/○/□/△). */
-    glyphStyle: ButtonGlyphStyle = ButtonGlyphStyle.XBOX,
+    /** Button glyph labels: Auto (VID/PID), Xbox, PlayStation, or Nintendo. */
+    glyphStyle: ButtonGlyphStyle = LocalButtonGlyphStyle.current,
 ) {
+    val resolvedGlyphStyle = remember(glyphStyle) { ButtonGlyphs.resolve(glyphStyle) }
     // Create the emitter ONCE. The host's onKeyEvent lambda is unstable (captures the
     // Activity), so remember(onKeyEvent) would recreate the emitter on every touch (poke
     // -> tick++ -> recomposition) -- which, with the dispose-release below, would fire
@@ -336,7 +338,7 @@ fun GamepadOverlay(
                 activePos = activePos(c.id),
                 centerOverride = stickOrigins[c.id],
                 style = style,
-                glyphStyle = glyphStyle,
+                glyphStyle = resolvedGlyphStyle,
             )
             if (editMode && c.id == selectedId) drawSelection(c, sizePx, density)
         }
@@ -528,6 +530,8 @@ private val PS_CROSS = Color(0xFF4F7FE0)
 private val PS_CIRCLE = Color(0xFFD6514C)
 private val PS_SQUARE = Color(0xFFD166A3)
 private val PS_TRIANGLE = Color(0xFF3FA885)
+// Nintendo face-button colour (dark charcoal disc with crisp white B/A/Y/X).
+private val NINTENDO_FACE = Color(0xFF363A3E)
 private val PILL_IDS = setOf(ControlId.LB, ControlId.RB)
 private val TRIGGER_IDS = setOf(ControlId.LT, ControlId.RT)
 
@@ -683,14 +687,17 @@ private fun DrawScope.drawButton(
 ) {
     fun white(a: Float) = ink.copy(alpha = a * opacity)
     val labelText = ButtonGlyphs.controlLabel(c, glyphStyle)
-    val face = if (glyphStyle == ButtonGlyphStyle.PLAYSTATION) {
-        when (c.id) {
+    val face = when (glyphStyle) {
+        ButtonGlyphStyle.PLAYSTATION -> when (c.id) {
             ControlId.A -> PS_CROSS; ControlId.B -> PS_CIRCLE
             ControlId.X -> PS_SQUARE; ControlId.Y -> PS_TRIANGLE
             else -> null
         }
-    } else {
-        when (c.id) {
+        ButtonGlyphStyle.NINTENDO -> when (c.id) {
+            ControlId.A, ControlId.B, ControlId.X, ControlId.Y -> NINTENDO_FACE
+            else -> null
+        }
+        ButtonGlyphStyle.XBOX, ButtonGlyphStyle.AUTO -> when (c.id) {
             ControlId.A -> XBOX_GREEN; ControlId.B -> XBOX_RED
             ControlId.X -> XBOX_BLUE; ControlId.Y -> XBOX_YELLOW
             else -> null
@@ -824,6 +831,7 @@ private val PS_LETTER_CROSS = Color(0xFF7CA7FF)
 private val PS_LETTER_CIRCLE = Color(0xFFFF726B)
 private val PS_LETTER_SQUARE = Color(0xFFF08EC4)
 private val PS_LETTER_TRIANGLE = Color(0xFF5CE0B3)
+private val NINTENDO_LETTER = Color(0xFFE8ECEF)
 
 private fun DrawScope.glassDisc(center: Offset, radius: Float, rim: Float, opacity: Float, pressed: Boolean, rimColor: Color = Color.White) {
     drawCircle((if (pressed) GLASS_PRESSED else GLASS).copy(alpha = (if (pressed) 0.72f else 0.46f) * opacity), radius, center)
@@ -835,14 +843,17 @@ private fun DrawScope.drawGlassButton(
     glyphStyle: ButtonGlyphStyle = ButtonGlyphStyle.XBOX,
 ) {
     val labelText = ButtonGlyphs.controlLabel(c, glyphStyle)
-    val letter = if (glyphStyle == ButtonGlyphStyle.PLAYSTATION) {
-        when (c.id) {
+    val letter = when (glyphStyle) {
+        ButtonGlyphStyle.PLAYSTATION -> when (c.id) {
             ControlId.A -> PS_LETTER_CROSS; ControlId.B -> PS_LETTER_CIRCLE
             ControlId.X -> PS_LETTER_SQUARE; ControlId.Y -> PS_LETTER_TRIANGLE
             else -> null
         }
-    } else {
-        when (c.id) {
+        ButtonGlyphStyle.NINTENDO -> when (c.id) {
+            ControlId.A, ControlId.B, ControlId.X, ControlId.Y -> NINTENDO_LETTER
+            else -> null
+        }
+        ButtonGlyphStyle.XBOX, ButtonGlyphStyle.AUTO -> when (c.id) {
             ControlId.A -> LETTER_A; ControlId.B -> LETTER_B
             ControlId.X -> LETTER_X; ControlId.Y -> LETTER_Y
             else -> null

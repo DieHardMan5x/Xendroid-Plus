@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Xendroid+ 0.6.0 Onda 1 UX: glifos unificados, presets de HUD/frametime, limpeza de órfãos, export .xendroid, Vulkan 1.1 UX -->
+    <string name="xd_ct_left_short">E</string>
+    <string name="xd_ct_right_short">D</string>
+
+    <string name="menu_glyphs_auto">Automático</string>
+    <string name="menu_glyphs_nintendo">Nintendo (B/A/Y/X)</string>
+
+    <string name="st_t_hid_input_press_latch">Reter toques rápidos</string>
+    <string name="st_d_hid_input_press_latch">Mantém toques rápidos nos botões retidos por até 100 ms até a leitura do controle pelo jogo, evitando comandos perdidos a 20-30 FPS.</string>
+
+    <string name="menu_t_hud_preset">Preset do HUD</string>
+    <string name="menu_t_hud_graph_mode">Modo do gráfico</string>
+    <string name="menu_hud_preset_minimal">Mínimo</string>
+    <string name="menu_hud_preset_compact">Compacto</string>
+    <string name="menu_hud_preset_full">Completo</string>
+    <string name="menu_hud_preset_custom_note">Métricas ou layout personalizados ativos — toque em um preset acima para redefinir.</string>
+    <string name="menu_opt_frametime">Frametime (ms)</string>
+    <string name="menu_opt_fps">FPS</string>
+    <string name="menu_chip_p2p_ping">Ping P2P</string>
+
+    <string name="xd_orphan_cleaned_toast">%1$d itens órfãos limpos (%2$s liberados)</string>
+    <string name="cache_clean_orphans_now">Limpar caches órfãos agora</string>
+    <string name="cache_clean_orphans_none">Nenhum cache órfão encontrado</string>
+    <string name="cache_clean_orphans_unavailable">Não foi possível escanear todas as pastas de jogos; limpeza adiada para proteger os caches</string>
+
+    <string name="xd_data_export_xendroid">Atalho de frontend (.xendroid)</string>
+    <string name="xd_data_export_xendroid_sub">Exporta um arquivo .xendroid para Daijishō, ES-DE ou Beacon</string>
+    <string name="xd_data_export">Exportar</string>
+    <string name="xd_data_export_xendroid_done">Atalho .xendroid exportado para %1$s</string>
+    <string name="xd_data_export_xendroid_failed">Não foi possível exportar o atalho .xendroid para %1$s</string>
+    <string name="x360_gd_export_shortcut">exportar .xendroid</string>
+
+    <string name="xd_nv_vk11_banner">Modo de compatibilidade Vulkan 1.1: o Xendroid+ 0.6.0 consegue rodar em GPUs Vulkan 1.1+ com render passes clássicos (sem geração de quadros ZeroFG e com desempenho reduzido), mas este dispositivo não expõe um driver Vulkan 1.1+ utilizável.</string>
+</resources>

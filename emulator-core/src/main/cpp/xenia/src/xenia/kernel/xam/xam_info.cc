@@ -417,9 +417,54 @@ dword_result_t XamGetSystemVersion_entry() {
 DECLARE_XAM_EXPORT1(XamGetSystemVersion, kNone, kStub);
 
 void XCustomRegisterDynamicActions_entry() {
-  // ???
+  // Stub: dynamic custom gamercard actions.
 }
 DECLARE_XAM_EXPORT1(XCustomRegisterDynamicActions, kNone, kStub);
+
+// has207/xenia-edge 5eede7b21: XCustom* exports to prevent unimplemented
+// syscall traps when titles interact with custom gamercard actions.
+void XCustomUnregisterDynamicActions_entry() {}
+DECLARE_XAM_EXPORT1(XCustomUnregisterDynamicActions, kNone, kStub);
+
+void XCustomSetDynamicActions_entry(dword_t user_index, qword_t xuid,
+                                    lpvoid_t actions_ptr, word_t action_count) {
+  XELOGD("XCustomSetDynamicActions(user={}, xuid={:016X}, ptr={:08X}, count={})",
+         user_index.value(), xuid.value(), actions_ptr.guest_address(),
+         action_count.value());
+}
+DECLARE_XAM_EXPORT1(XCustomSetDynamicActions, kNone, kStub);
+
+dword_result_t XCustomGetLastActionPressEx_entry(
+    lpdword_t user_index_ptr, lpdword_t action_index_ptr, lpqword_t xuid_ptr,
+    lpvoid_t payload_ptr, lpword_t payload_size_ptr) {
+  if (user_index_ptr) {
+    *user_index_ptr = 0;
+  }
+  if (action_index_ptr) {
+    *action_index_ptr = 0;
+  }
+  if (xuid_ptr) {
+    *xuid_ptr = 0;
+  }
+  if (payload_size_ptr) {
+    *payload_size_ptr = 0;
+  }
+  (void)payload_ptr;
+  return 0;  // FALSE: no pending custom action press.
+}
+DECLARE_XAM_EXPORT1(XCustomGetLastActionPressEx, kNone, kStub);
+
+dword_result_t XCustomGetCurrentGamercard_entry(lpdword_t user_index_ptr,
+                                                lpqword_t xuid_ptr) {
+  if (user_index_ptr) {
+    *user_index_ptr = 0;
+  }
+  if (xuid_ptr) {
+    *xuid_ptr = 0;
+  }
+  return 0;  // FALSE: no gamercard UI currently open.
+}
+DECLARE_XAM_EXPORT1(XCustomGetCurrentGamercard, kNone, kStub);
 
 dword_result_t XGetAVPack_entry() {
   // Value from

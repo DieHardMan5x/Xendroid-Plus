@@ -92,14 +92,75 @@ struct LogLine {
   size_t buffer_length;
   uint32_t thread_id;
   uint32_t frame_number;
-  uint16_t _pad_0;  // (2b) padding
+  int8_t log_level;
+  uint8_t _pad_0;
   bool terminate;
   char prefix_char;
 };
 
 thread_local char thread_log_buffer_[64_KiB];
 
+namespace {
+
+constexpr size_t kMaxCrashSinks = 8;
+std::atomic<FileLogSink*> g_crash_file_sinks[kMaxCrashSinks] = {};
+
+void RegisterCrashFileSink(FileLogSink* sink) noexcept {
+  for (size_t i = 0; i < kMaxCrashSinks; ++i) {
+    FileLogSink* expected = nullptr;
+    if (g_crash_file_sinks[i].compare_exchange_strong(
+            expected, sink, std::memory_order_acq_rel,
+            std::memory_order_relaxed)) {
+      return;
+    }
+  }
+}
+
+void UnregisterCrashFileSink(FileLogSink* sink) noexcept {
+  for (size_t i = 0; i < kMaxCrashSinks; ++i) {
+    FileLogSink* expected = sink;
+    if (g_crash_file_sinks[i].compare_exchange_strong(
+            expected, nullptr, std::memory_order_acq_rel,
+            std::memory_order_relaxed)) {
+      return;
+    }
+  }
+}
+
+int FileDescriptorFromStream(FILE* file) noexcept {
+  if (!file) {
+    return -1;
+  }
+#if defined(_WIN32)
+  return ::_fileno(file);
+#else
+  return ::fileno(file);
+#endif
+}
+
+}  // namespace
+
+FileLogSink::FileLogSink(FILE* file, bool own_file)
+    : file_(file),
+      owns_file_(own_file),
+      fd_(FileDescriptorFromStream(file)),
+      batcher_(
+          [file](const char* data, size_t size) {
+            if (file && data && size) {
+              std::fwrite(data, 1, size, file);
+            }
+          },
+          [file]() {
+            if (file) {
+              std::fflush(file);
+            }
+          }) {
+  RegisterCrashFileSink(this);
+}
+
 FileLogSink::~FileLogSink() {
+  UnregisterCrashFileSink(this);
+  batcher_.Flush();
   if (file_) {
     fflush(file_);
     if (owns_file_) {
@@ -109,14 +170,37 @@ FileLogSink::~FileLogSink() {
 }
 
 void FileLogSink::Write(const char* buf, size_t size) {
-  if (file_) {
-    fwrite(buf, 1, size, file_);
+  if (!file_) {
+    return;
   }
+  const bool looks_like_error =
+      size >= 2 && (buf[0] == '!' || buf[0] == 'x') && buf[1] == '>';
+  batcher_.Write(buf, size, looks_like_error);
+}
+
+void FileLogSink::WriteWithLevel(const char* buf, size_t size, LogLevel level) {
+  if (!file_) {
+    return;
+  }
+  batcher_.Write(buf, size, level == LogLevel::Error);
 }
 
 void FileLogSink::Flush() {
   if (file_) {
-    fflush(file_);
+    batcher_.Flush();
+  }
+}
+
+void FileLogSink::EmergencyFlushBeforeAbort() noexcept {
+  batcher_.EmergencyFlushToFd(fd_);
+}
+
+void FlushAllLogsBeforeAbort() noexcept {
+  for (size_t i = 0; i < kMaxCrashSinks; ++i) {
+    FileLogSink* sink = g_crash_file_sinks[i].load(std::memory_order_acquire);
+    if (sink) {
+      sink->EmergencyFlushBeforeAbort();
+    }
   }
 }
 
@@ -128,6 +212,14 @@ void DebugPrintLogSink::Write(const char* buf, size_t size) {
 class AndroidLogSink final : public LogSink {
  public:
   explicit AndroidLogSink(const std::string_view tag) : tag_(tag) {}
+  ~AndroidLogSink() override {
+    if (line_buffer_used_) {
+      WriteLineBuffer();
+    }
+    dedup_.FlushPending([this](int prio, std::string_view text) {
+      EmitRawLogcat(static_cast<android_LogPriority>(prio), text);
+    });
+  }
 
   void Write(const char* buf, size_t size) override;
   void Flush() override;
@@ -136,11 +228,23 @@ class AndroidLogSink final : public LogSink {
   // May be called with an empty line_buffer_ to write an empty log message (if
   // the original message contains a blank line as a separator, for instance).
   void WriteLineBuffer();
+  void EmitRawLogcat(android_LogPriority prio, std::string_view text) {
+    if (text.empty()) {
+      __android_log_write(prio, tag_.c_str(), " ");
+      return;
+    }
+    char tmp[1024];
+    const size_t n = std::min(text.size(), sizeof(tmp) - 1);
+    std::memcpy(tmp, text.data(), n);
+    tmp[n] = '\0';
+    __android_log_write(prio, tag_.c_str(), tmp);
+  }
 
   const std::string tag_;
   android_LogPriority current_priority_ = ANDROID_LOG_INFO;
   bool is_line_continuation_ = false;
   size_t line_buffer_used_ = 0;
+  LogLineDeduplicator dedup_;
   // LOGGER_ENTRY_MAX_PAYLOAD is defined as 4076 on older Android versions and
   // as 4068 on newer ones. An attempt to write more than that amount to the
   // kernel logger will result in a truncated log entry. 4000 is the commonly
@@ -228,8 +332,17 @@ void AndroidLogSink::WriteLineBuffer() {
   // Terminate the text.
   assert_true(line_buffer_used_ < xe::countof(line_buffer_));
   line_buffer_[line_buffer_used_] = '\0';
-  // Write.
-  __android_log_write(current_priority_, tag_.c_str(), line_buffer_);
+  const std::string_view line_view(line_buffer_, line_buffer_used_);
+  auto emit_cb = [this](int prio, std::string_view text) {
+    EmitRawLogcat(static_cast<android_LogPriority>(prio), text);
+  };
+  if (is_line_continuation_) {
+    dedup_.FlushPending(emit_cb);
+    dedup_.Reset();
+    __android_log_write(current_priority_, tag_.c_str(), line_buffer_);
+  } else {
+    dedup_.Submit(static_cast<int>(current_priority_), line_view, emit_cb);
+  }
   line_buffer_used_ = 0;
 }
 #endif  // XE_PLATFORM_ANDROID
@@ -290,9 +403,9 @@ class Logger {
 
   std::unique_ptr<xe::threading::Thread> write_thread_;
 
-  void Write(const char* buf, size_t size) {
+  void Write(const char* buf, size_t size, LogLevel level = LogLevel::Info) {
     for (const auto& sink : sinks_) {
-      sink->Write(buf, size);
+      sink->WriteWithLevel(buf, size, level);
     }
   }
 
@@ -349,13 +462,16 @@ class Logger {
           read_count += needed_count;
           i += needed_count;
 
+          const bool is_error_line =
+              (line.log_level == static_cast<int8_t>(LogLevel::Error)) ||
+              line.prefix_char == '!' || line.prefix_char == 'x';
           if (line.prefix_char) {
             // <type>> f:<frame> <thread id>
             char prefix[32];
             auto result = fmt::format_to_n(
                 prefix, sizeof(prefix), "{}> f:{:07} {:08X} ", line.prefix_char,
                 line.frame_number, line.thread_id);
-            Write(prefix, result.size);
+            Write(prefix, result.size, LogLevel::Info);
           }
 
           if (line.buffer_length) {
@@ -363,10 +479,10 @@ class Logger {
             // buffer - and write it out in parts.
             auto line_range = rb.BeginRead(line.buffer_length);
             Write(reinterpret_cast<const char*>(line_range.first),
-                  line_range.first_length);
+                  line_range.first_length, LogLevel::Info);
             if (line_range.second_length) {
               Write(reinterpret_cast<const char*>(line_range.second),
-                    line_range.second_length);
+                    line_range.second_length, LogLevel::Info);
             }
 
             // Always ensure there is a newline.
@@ -376,14 +492,17 @@ class Logger {
                     : line_range.first[line_range.first_length - 1];
             if (last_char != '\n') {
               constexpr char suffix[1] = {'\n'};
-              Write(suffix, 1);
+              Write(suffix, 1,
+                    is_error_line ? LogLevel::Error : LogLevel::Info);
+            } else if (is_error_line) {
+              FlushAllSinks();
             }
 
             rb.EndRead(std::move(line_range));
           } else {
             // Always ensure there is a newline.
             constexpr char suffix[1] = {'\n'};
-            Write(suffix, 1);
+            Write(suffix, 1, is_error_line ? LogLevel::Error : LogLevel::Info);
           }
 
           if (line.terminate) {
@@ -425,7 +544,7 @@ class Logger {
  public:
   void AppendLine(uint32_t thread_id, const char prefix_char,
                   const char* buffer_data, size_t buffer_length,
-                  bool terminate = false) {
+                  bool terminate = false, LogLevel log_level = LogLevel::Info) {
     size_t count = BlockCount(sizeof(LogLine) + buffer_length);
 
     auto range = claim_strategy_.claim(count);
@@ -439,6 +558,7 @@ class Logger {
     line.buffer_length = buffer_length;
     line.thread_id = thread_id;
     line.frame_number = global_frame_number_.load(std::memory_order_relaxed);
+    line.log_level = static_cast<int8_t>(log_level);
     line.prefix_char = prefix_char;
     line.terminate = terminate;
 
@@ -537,16 +657,16 @@ void logging::internal::AppendLogLine(LogLevel log_level,
     return;
   }
   logger_->AppendLine(xe::threading::current_thread_id(), prefix_char,
-                      thread_log_buffer_, written);
+                      thread_log_buffer_, written, false, log_level);
 }
 
 void logging::AppendLogLine(LogLevel log_level, const char prefix_char,
                             const std::string_view str, uint32_t log_mask) {
-  if (!ShouldLog(log_level, log_mask) || !str.size()) {
+  if (!logger_ || !ShouldLog(log_level, log_mask) || !str.size()) {
     return;
   }
   logger_->AppendLine(xe::threading::current_thread_id(), prefix_char,
-                      str.data(), str.size());
+                      str.data(), str.size(), false, log_level);
 }
 
 void FatalError(const std::string_view str) {
@@ -557,6 +677,7 @@ void FatalError(const std::string_view str) {
   }
 
   ShutdownLogging();
+  FlushAllLogsBeforeAbort();
 
 #if XE_PLATFORM_ANDROID||XE_PLATFORM_xendroid
   // Throw an error that can be reported to the developers via the store.
