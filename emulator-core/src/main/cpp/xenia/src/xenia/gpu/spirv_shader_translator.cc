@@ -1684,7 +1684,8 @@ std::vector<uint8_t> SpirvShaderTranslator::CompleteTranslation() {
               current_shader().writes_depth(), DSV_IsApplyingPolygonOffset(),
               GetSpirvShaderModification().pixel.depth_stencil_mode ==
                   Modification::DepthStencilMode::kFloat24Truncating,
-              IsSampleRate(), features_.sample_rate_shading)) {
+              IsSampleRate(), features_.sample_rate_shading,
+              bool(cvars::vulkan_float24_conservative_depth))) {
         builder_->addExecutionMode(function_main_, spv::ExecutionModeDepthLess);
       }
     }
@@ -4277,7 +4278,7 @@ void SpirvShaderTranslator::StartFragmentShaderBeforeMain() {
   // Scaled pixel memexport also needs XY to suppress duplicate host exports.
   bool need_frag_coord =
       edram_fragment_shader_interlock_ || param_gen_needed || IsSampleRate() ||
-      DSV_IsApplyingPolygonOffset() ||
+      DSV_IsWritingFloat24Depth() || DSV_IsApplyingPolygonOffset() ||
       IsGuestPixelCenterVertexFetchNeeded() ||
       IsHostPixelTextureFetchCoordNeeded() ||
       (current_shader().memexport_eM_written() &&

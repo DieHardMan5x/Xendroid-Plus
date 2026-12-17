@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "xenia/base/platform.h"
+#include "xenia/gpu/gpu_flags.h"
 #include "xenia/gpu/shader_translator.h"
 #include "xenia/gpu/spirv_builder.h"
 #include "xenia/gpu/structured_jumps.h"
@@ -896,8 +897,18 @@ class SpirvShaderTranslator : public ShaderTranslator {
   // float24 from the rasterizer's own depth (not guest oDepth), each sample
   // needs its own depth value for intersections to be antialiased.
   bool IsSampleRate() const {
-    return is_pixel_shader() && !IsDrawSamplesAsPixels() &&
-           DSV_IsWritingFloat24Depth() && !current_shader().writes_depth();
+    if (!(is_pixel_shader() && !IsDrawSamplesAsPixels() &&
+          DSV_IsWritingFloat24Depth() && !current_shader().writes_depth())) {
+      return false;
+    }
+    // Per-sample invocation can be turned off for the float24 depth path
+    // (guest pixel shaders and the depth-only substitute shader separately):
+    // the quantized pixel-center depth is then written to every covered
+    // sample, no gl_SampleID is declared and no conservative DepthLess is
+    // emitted.
+    return is_depth_only_fragment_shader_
+               ? bool(cvars::vulkan_float24_substitute_sample_shading)
+               : bool(cvars::vulkan_float24_ps_sample_shading);
   }
 
   uint32_t GetModificationInterpolatorMask() const {

@@ -115,6 +115,15 @@ DECLARE_bool(gpu_skip_type2_nop_runs);
 
 DECLARE_bool(vulkan_fable2_float24_depth);
 
+// Per-sample shading for 4x/2x MSAA draws on the float24 in-pixel-shader depth
+// path (Fable II). Off = one pixel-center quantized depth per pixel (no
+// sample-rate shading, no gl_SampleID, no conservative DepthLess).
+DECLARE_bool(vulkan_float24_ps_sample_shading);
+DECLARE_bool(vulkan_float24_substitute_sample_shading);
+// Emit conservative DepthLess for truncating float24 depth writes even when
+// per-sample shading is off (lets the GPU keep coarse early-Z for them).
+DECLARE_bool(vulkan_float24_conservative_depth);
+
 DECLARE_bool(vulkan_shared_memory_bda);
 
 #define XE_GPU_FINE_GRAINED_DRAW_SCOPES 1

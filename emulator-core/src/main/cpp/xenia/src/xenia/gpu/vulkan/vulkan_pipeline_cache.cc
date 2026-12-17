@@ -71,6 +71,33 @@ namespace shaders {
 }  // namespace shaders
 
 DEFINE_bool(
+    vulkan_float24_ps_sample_shading, true,
+    "Fable II float24 depth path: run guest pixel shaders that write the "
+    "quantized float24 depth once per sample under MSAA (sample-rate "
+    "shading, gl_SampleID, conservative DepthLess). Off runs them once per "
+    "pixel with the pixel-center quantized depth written to every covered "
+    "sample: much faster with 4x MSAA, at the cost of pixel-center depth on "
+    "MSAA edge pixels.",
+    "Vulkan");
+DEFINE_bool(
+    vulkan_float24_substitute_sample_shading, true,
+    "Fable II float24 depth path: run the float24 depth-only substitute "
+    "fragment shader once per sample under MSAA (sample-rate shading). Off "
+    "runs it once per pixel (pixel-center quantized depth for every covered "
+    "sample): much faster with 4x MSAA, at the cost of pixel-center depth on "
+    "MSAA edge pixels.",
+    "Vulkan");
+
+DEFINE_bool(
+    vulkan_float24_conservative_depth, false,
+    "Fable II float24 depth path: declare ExecutionModeDepthLess for "
+    "truncating float24 depth writes even when per-sample shading is off, so "
+    "the GPU can keep conservative early-Z. Default off: with pixel-center "
+    "depth under MSAA the contract does not hold and early-Z corrupts the "
+    "image (blue/white bands in Bowerstone).",
+    "Vulkan");
+
+DEFINE_bool(
     pipeline_storage_precreate, true,
     "Create the pipelines described by previous runs when a title starts, so "
     "they do not compile mid-gameplay. Off still loads and reuses the stored "
@@ -3865,7 +3892,12 @@ bool VulkanPipelineCache::EnsurePipelineCreated(
             ? true
             : (description.depth_float24_convert &&
                !description.depth_only_skip_float24);
-    if (wave7_spirv::ShouldEnableSampleRateShading(
+    const bool float24_rate_shading_allowed =
+        creation_arguments.pixel_shader != nullptr
+            ? bool(cvars::vulkan_float24_ps_sample_shading)
+            : bool(cvars::vulkan_float24_substitute_sample_shading);
+    if (float24_rate_shading_allowed &&
+        wave7_spirv::ShouldEnableSampleRateShading(
             edram_fragment_shader_interlock,
             host_msaa_samples != xenos::MsaaSamples::k1X,
             vulkan_device->properties().sampleRateShading,
