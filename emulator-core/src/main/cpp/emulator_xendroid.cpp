@@ -827,7 +827,7 @@ using entries=std::vector<std::string>;
 static const std::pair<std::string,entries> gen_list[]={
         //str
         {"APU|apu",{"nop","aaudio","opensles"}},
-        {"Display|postprocess_antialiasing",{"none", "fxaa", "fxaa_extreme"}},
+        {"Display|postprocess_antialiasing",{"none", "fxaa", "fxaa_extreme", "cmaa2"}},
         {"Display|postprocess_scaling_and_sharpening",{"bilinear", "cas", "fsr", "sgsr", "lanczos", "crt", "sgsr_edge"}},
         {"GPU|gpu",{"vulkan", "null"}},
         {"GPU|render_target_path_vulkan",{"any", "fbo","fsi"}},
@@ -1234,7 +1234,7 @@ static void j_set_scaling_effect(JNIEnv* env, jobject thiz, jint effect) {
 static void j_set_image_tuning(JNIEnv* env, jobject thiz, jint antialiasing, jfloat cas_sharpness,
                                jfloat fsr_sharpness_reduction, jint dither) {
     auto& runtime = xe::ui::RuntimePresentation();
-    runtime.antialiasing = antialiasing >= 0 && antialiasing <= 2 ? int(antialiasing) : -1;
+    runtime.antialiasing = antialiasing >= 0 && antialiasing <= 3 ? int(antialiasing) : -1;
     runtime.cas_sharpness = cas_sharpness >= 0.0f ? std::min(float(cas_sharpness), 1.0f) : -1.0f;
     runtime.fsr_sharpness_reduction = fsr_sharpness_reduction >= 0.0f ? std::min(float(fsr_sharpness_reduction), 2.0f) : -1.0f;
     runtime.dither = dither >= 0 ? (dither != 0 ? 1 : 0) : -1;

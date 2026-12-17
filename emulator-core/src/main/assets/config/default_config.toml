@@ -63,13 +63,15 @@ show_debug_overlay = false                        	# Show an on-screen debug ove
 host_present_from_non_ui_thread = true            	# Allow the GPU emulation thread to present the guest output to the host surface directly instead of requesting the UI thread to do so through the host window system.
 postprocess_antialiasing = ""                     	# Post-processing anti-aliasing effect to apply to the image output of the game.
                                                   	# Using post-process anti-aliasing is heavily recommended when AMD FidelityFX Contrast Adaptive Sharpening or Super Resolution 1.0 is active.
-                                                  	# Use: [none, fxaa, fxaa_extreme]
+                                                  	# Use: [none, fxaa, fxaa_extreme, cmaa2]
                                                   	#  none (or any value not listed here):
                                                   	#   Don't alter the original image.
                                                   	#  fxaa:
                                                   	#   NVIDIA Fast Approximate Anti-Aliasing 3.11, normal quality preset (12).
                                                   	#  fxaa_extreme:
                                                   	#   NVIDIA Fast Approximate Anti-Aliasing 3.11, extreme quality preset (39).
+                                                  	#  cmaa2 (Vulkan only):
+                                                  	#   Intel Conservative Morphological Anti-Aliasing 2.0, compute (edge detection, shape processing, deferred apply).
 
 postprocess_dither = true                         	# Dither the final image output from the internal precision to 8 bits per channel so gradients are smoother.
                                                   	# On a 10bpc display, the lower 2 bits will still be kept, but noise will be added to them - disabling may be recommended for 10bpc, but it depends on the 10bpc displaying capabilities of the actual display used.

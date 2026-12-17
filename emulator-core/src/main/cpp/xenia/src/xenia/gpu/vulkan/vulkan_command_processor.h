@@ -2705,6 +2705,37 @@ class VulkanCommandProcessor final : public CommandProcessor {
   std::array<VkDescriptorSet, kMaxFramesInFlight>
       fxaa_source_storage_descriptors_;
 
+  // CMAA2 post-processing (selected by postprocess_antialiasing = "cmaa2" or
+  // the in-game menu's Antialiasing option). The gamma pass writes the colour
+  // into the FXAA source image (reused as the CMAA2 colour input), then three
+  // compute passes run: edge detection (R8_UNORM edges), candidate processing
+  // (four RGBA16F deferred item images) and the deferred apply writing the
+  // guest output image.
+  static constexpr VkFormat kCmaa2EdgesFormat = VK_FORMAT_R8_UNORM;
+  static constexpr VkFormat kCmaa2ItemsFormat = VK_FORMAT_R16G16B16A16_SFLOAT;
+  VkDescriptorSetLayout cmaa2_edge_descriptor_set_layout_ = VK_NULL_HANDLE;
+  VkDescriptorSetLayout cmaa2_process_descriptor_set_layout_ = VK_NULL_HANDLE;
+  VkDescriptorSetLayout cmaa2_items_descriptor_set_layout_ = VK_NULL_HANDLE;
+  VkPipelineLayout cmaa2_edge_pipeline_layout_ = VK_NULL_HANDLE;
+  VkPipelineLayout cmaa2_process_pipeline_layout_ = VK_NULL_HANDLE;
+  VkPipelineLayout cmaa2_apply_pipeline_layout_ = VK_NULL_HANDLE;
+  VkPipeline cmaa2_edge_pipeline_ = VK_NULL_HANDLE;
+  VkPipeline cmaa2_process_pipeline_ = VK_NULL_HANDLE;
+  VkPipeline cmaa2_apply_pipeline_ = VK_NULL_HANDLE;
+  std::array<VkDescriptorSet, kMaxFramesInFlight> cmaa2_edge_descriptors_{};
+  std::array<VkDescriptorSet, kMaxFramesInFlight> cmaa2_process_descriptors_{};
+  std::array<VkDescriptorSet, kMaxFramesInFlight> cmaa2_items_descriptors_{};
+  // Persistent CMAA2 intermediates, frontbuffer sized (recreated on resize).
+  VkDeviceMemory cmaa2_edges_memory_ = VK_NULL_HANDLE;
+  VkImage cmaa2_edges_image_ = VK_NULL_HANDLE;
+  VkImageView cmaa2_edges_image_view_ = VK_NULL_HANDLE;
+  std::array<VkDeviceMemory, 4> cmaa2_items_memory_{};
+  std::array<VkImage, 4> cmaa2_items_image_{};
+  std::array<VkImageView, 4> cmaa2_items_image_view_{};
+  uint32_t cmaa2_width_ = 0;
+  uint32_t cmaa2_height_ = 0;
+  uint64_t cmaa2_last_submission_ = 0;
+
   // Pending pipeline barriers.
   std::vector<VkBufferMemoryBarrier> pending_barriers_buffer_memory_barriers_;
   std::vector<VkImageMemoryBarrier> pending_barriers_image_memory_barriers_;

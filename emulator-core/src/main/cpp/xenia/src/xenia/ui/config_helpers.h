@@ -327,7 +327,7 @@ GetKnownEnumOptions() {
         {"occlusion_query", {"fake", "fast", "fast-alt", "strict"}},
         {"readback_resolve", {"fast", "all", "none"}},
         {"render_target_path", {"performance", "accuracy"}},
-        {"postprocess_antialiasing", {"off", "fxaa", "fxaa_extreme"}},
+        {"postprocess_antialiasing", {"off", "fxaa", "fxaa_extreme", "cmaa2"}},
         {"postprocess_scaling_and_sharpening", {"none", "cas", "fsr"}},
         {"spirv_version_override", {"auto", "1.0", "1.3", "1.4", "1.5", "1.6"}},
         {"xma_decoder", {"old", "new", "master", "fake"}},

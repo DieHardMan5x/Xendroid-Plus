@@ -291,6 +291,7 @@ class CommandProcessor {
     kNone,
     kFxaa,
     kFxaaExtreme,
+    kCmaa2,
   };
 
   CommandProcessor(GraphicsSystem* graphics_system,
@@ -1023,7 +1024,7 @@ class CommandProcessor {
     // FXAA pipelines exist from setup, so it can change between two swaps.
     const int antialiasing =
         ui::RuntimePresentation().antialiasing.load(std::memory_order_relaxed);
-    if (antialiasing >= 0 && antialiasing <= 2) {
+    if (antialiasing >= 0 && antialiasing <= 3) {
       return SwapPostEffect(antialiasing);
     }
     return swap_post_effect_actual_;

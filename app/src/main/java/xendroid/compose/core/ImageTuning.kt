@@ -3,7 +3,7 @@ package xendroid.compose.core
 /**
  * The in-game menu's Image options, tried live (the core applies them from the next frame) and
  * kept for the game on request. -1 in each: the game's Settings value.
- *  - [antialiasing]: 0 none, 1 FXAA, 2 FXAA extreme;
+ *  - [antialiasing]: 0 none, 1 FXAA, 2 FXAA extreme, 3 CMAA2;
  *  - [sharpness]: 0 soft .. 4 maximum, for CAS (extra sharpness) and FSR (less sharpness
  *    reduction) alike, on the values the Settings lists offer;
  *  - [dither]: 0 off, 1 on.
@@ -15,7 +15,7 @@ data class ImageTuning(val antialiasing: Int = -1, val sharpness: Int = -1, val 
     /** FSR sharpness reduction (stops) for [sharpness]; negative: the Settings value. */
     val fsrSharpnessReduction: Float get() = if (sharpness in FSR.indices) FSR[sharpness].toFloat() else -1f
 
-    fun nextAntialiasing() = copy(antialiasing = if (antialiasing >= 2) -1 else antialiasing + 1)
+    fun nextAntialiasing() = copy(antialiasing = if (antialiasing >= 3) -1 else antialiasing + 1)
     fun nextSharpness() = copy(sharpness = if (sharpness >= 4) -1 else sharpness + 1)
     fun nextDither() = copy(dither = when (dither) { -1 -> 1; 1 -> 0; else -> -1 })
 
@@ -51,7 +51,7 @@ data class ImageTuning(val antialiasing: Int = -1, val sharpness: Int = -1, val 
 
         /** The core's scaling effects in the menu's order (Presenter's Effect). */
         val EFFECTS = listOf("bilinear", "cas", "fsr", "sgsr", "lanczos", "crt", "sgsr_edge")
-        private val AA = listOf("none", "fxaa", "fxaa_extreme")
+        private val AA = listOf("none", "fxaa", "fxaa_extreme", "cmaa2")
         private val CAS = listOf("0.0", "0.25", "0.5", "0.75", "1.0")
         private val FSR = listOf("2.0", "1.0", "0.5", "0.2", "0.0")
     }

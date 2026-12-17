@@ -32,6 +32,7 @@ DECLARE_int32(spin_park_mode);
 DECLARE_uint32(guest_yield_sleep_us);
 DECLARE_int32(apu_queue_target);
 DECLARE_bool(kernel_delay0_backoff);
+DECLARE_string(postprocess_antialiasing);
 #if defined(__ANDROID__)
 DECLARE_bool(vulkan_late_swap_present);
 #endif
@@ -451,6 +452,21 @@ ZPDMode ParseZPDMode(const std::string& mode) {
 }
 
 ZPDMode ParseZPDMode() { return ParseZPDMode(cvars::occlusion_query); }
+
+// "none" / "fxaa" / "fxaa_extreme" / "cmaa2" in postprocess_antialiasing.
+CommandProcessor::SwapPostEffect ParsePostProcessAntialiasingCvar() {
+  const std::string& value = cvars::postprocess_antialiasing;
+  if (value == "fxaa") {
+    return CommandProcessor::SwapPostEffect::kFxaa;
+  }
+  if (value == "fxaa_extreme") {
+    return CommandProcessor::SwapPostEffect::kFxaaExtreme;
+  }
+  if (value == "cmaa2") {
+    return CommandProcessor::SwapPostEffect::kCmaa2;
+  }
+  return CommandProcessor::SwapPostEffect::kNone;
+}
 }  // namespace
 
 ReadbackResolveMode GetReadbackResolveMode() {
@@ -516,6 +532,12 @@ CommandProcessor::CommandProcessor(GraphicsSystem* graphics_system,
   cached_readback_resolve_mode_ = ParseReadbackResolveMode();
   // Parse and cache ZPD mode once.
   cached_zpd_mode_ = ParseZPDMode();
+  // Post-processing anti-aliasing from the configuration, as the initial
+  // "actual" effect (the in-game menu's live override starts unset, -1, so
+  // without this the configured FXAA / CMAA2 would never be applied on
+  // Android, where there is no desktop window to push it).
+  swap_post_effect_desired_ = swap_post_effect_actual_ =
+      ParsePostProcessAntialiasingCvar();
 }
 
 CommandProcessor::~CommandProcessor() = default;

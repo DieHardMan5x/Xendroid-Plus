@@ -218,7 +218,7 @@ object SettingsSchema {
             i("Display", "present_safe_area_y", "Keep at least this much of the height (%)", 100, 50, 100),
             b("Display", "present_render_pass_clear", "Present render-pass clear", true),
             l("Display", "postprocess_antialiasing", "Antialiasing", "",
-                "none" to "none", "fxaa" to "fxaa", "fxaa_extreme" to "fxaa_extreme"), // "" => none
+                "none" to "none", "fxaa" to "fxaa", "fxaa_extreme" to "fxaa_extreme", "cmaa2" to "cmaa2"), // "" => none
             // host_present_from_non_ui_thread intentionally NOT exposed: forced true on Android
             // (false black-screens the app), so there is no valid user choice to make.
             b("Display", "show_debug_overlay", "Show debug overlay", false),

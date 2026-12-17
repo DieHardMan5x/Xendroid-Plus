@@ -4299,7 +4299,7 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
             InGameAction.SCALING_EFFECT to MenuValue(text = listOf(fromSettings, "Bilinear", "CAS", "FSR", "SGSR", "Lanczos", "CRT", "SGSR1 Edge Direction")
                 [(scalingEffect.intValue + 1).coerceIn(0, 7)], own = SCALING_KEY in own),
             InGameAction.ANTIALIASING to MenuValue(text = when (image.antialiasing) {
-                0 -> off; 1 -> "FXAA"; 2 -> stringResource(R.string.menu_aa_fxaa_extreme); else -> fromSettings
+                0 -> off; 1 -> "FXAA"; 2 -> stringResource(R.string.menu_aa_fxaa_extreme); 3 -> "CMAA2"; else -> fromSettings
             }, own = AA_KEY in own),
             InGameAction.SHARPNESS to MenuValue(text = image.sharpness.takeIf { it in 0..4 }?.let { level ->
                 stringResource(listOf(R.string.menu_sharpness_soft, R.string.menu_sharpness_low, R.string.menu_sharpness_medium,
@@ -4807,7 +4807,7 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
                 session.setScalingEffect(scalingEffect.intValue)
                 keepChange(SCALING_KEY, xendroid.compose.core.ImageTuning.scalingValue(scalingEffect.intValue))
             }
-            InGameAction.ANTIALIASING -> applyImageTuning(imageTuning.value.copy(antialiasing = around((-1..2).toList(), imageTuning.value.antialiasing)))
+            InGameAction.ANTIALIASING -> applyImageTuning(imageTuning.value.copy(antialiasing = around((-1..3).toList(), imageTuning.value.antialiasing)))
             InGameAction.SHARPNESS -> applyImageTuning(imageTuning.value.copy(sharpness = around((-1..4).toList(), imageTuning.value.sharpness)))
             InGameAction.DITHER -> applyImageTuning(imageTuning.value.copy(dither = around(listOf(-1, 1, 0), imageTuning.value.dither)))
             InGameAction.COLOR_FILTER -> {

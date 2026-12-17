@@ -335,7 +335,7 @@ fun optionText(context: Context, s: Setting.ListChoice, value: String, english: 
         "GPU|framerate_limit" -> if (value == "0") t(R.string.set_fps_unlimited) else english
         "GPU|anisotropic_override" -> when (value) { "-1" -> t(R.string.set_aniso_game); "0" -> t(R.string.set_option_off); else -> english }
         "HID|left_stick_deadzone_percentage", "HID|right_stick_deadzone_percentage" -> if (value == "0.0") t(R.string.set_option_off) else english
-        "Display|postprocess_antialiasing" -> when (value) { "", "none" -> t(R.string.set_option_off); "fxaa" -> "FXAA"; "fxaa_extreme" -> t(R.string.xd_opt_fxaa_extreme); else -> english }
+        "Display|postprocess_antialiasing" -> when (value) { "", "none" -> t(R.string.set_option_off); "fxaa" -> "FXAA"; "fxaa_extreme" -> t(R.string.xd_opt_fxaa_extreme); "cmaa2" -> "CMAA2"; else -> english }
         "Display|postprocess_scaling_and_sharpening" -> when (value) {
             "", "bilinear" -> "Bilinear"; "cas" -> "AMD CAS"; "fsr" -> "FSR 1"; "sgsr" -> "SGSR (beta)"; "lanczos" -> "Lanczos"; "crt" -> "CRT"; else -> english
         }

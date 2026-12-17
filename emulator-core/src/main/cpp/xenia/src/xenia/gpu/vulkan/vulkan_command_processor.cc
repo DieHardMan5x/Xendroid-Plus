@@ -1116,6 +1116,9 @@ namespace shaders {
 #include "xenia/gpu/shaders/bytecode/vulkan_spirv/apply_gamma_pwl_fxaa_luma_cs.h"
 #include "xenia/gpu/shaders/bytecode/vulkan_spirv/apply_gamma_table_cs.h"
 #include "xenia/gpu/shaders/bytecode/vulkan_spirv/apply_gamma_table_fxaa_luma_cs.h"
+#include "xenia/gpu/shaders/bytecode/vulkan_spirv/cmaa2_apply_cs.h"
+#include "xenia/gpu/shaders/bytecode/vulkan_spirv/cmaa2_edge_detect_cs.h"
+#include "xenia/gpu/shaders/bytecode/vulkan_spirv/cmaa2_process_cs.h"
 #include "xenia/gpu/shaders/bytecode/vulkan_spirv/fxaa_cs.h"
 #include "xenia/gpu/shaders/bytecode/vulkan_spirv/fxaa_extreme_cs.h"
 #include "xenia/gpu/shaders/bytecode/vulkan_spirv/resolve_downscale_cs.h"
@@ -2676,6 +2679,73 @@ bool VulkanCommandProcessor::SetupContext() {
     XELOGE("Failed to create the FXAA source descriptor set layout");
     return false;
   }
+  // CMAA2 descriptor set layouts:
+  //  - edge detection: binding 0 combined image sampler (colour), binding 1
+  //    storage image (R8 edges);
+  //  - candidate processing: bindings 0, 1 combined image samplers (colour,
+  //    edges), bindings 2-5 storage images (four RGBA16F deferred item images);
+  //  - apply inputs: bindings 0-3 combined image samplers (deferred items).
+  {
+    const VkDescriptorSetLayoutBinding cmaa2_edge_bindings[2] = {
+        {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1,
+         VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+        {1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1,
+         VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+    };
+    VkDescriptorSetLayoutCreateInfo cmaa2_layout_info;
+    cmaa2_layout_info.sType =
+        VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+    cmaa2_layout_info.pNext = nullptr;
+    cmaa2_layout_info.flags = 0;
+    cmaa2_layout_info.bindingCount = 2;
+    cmaa2_layout_info.pBindings = cmaa2_edge_bindings;
+    if (dfn.vkCreateDescriptorSetLayout(
+            device, &cmaa2_layout_info, nullptr,
+            &cmaa2_edge_descriptor_set_layout_) != VK_SUCCESS) {
+      XELOGE("Failed to create the CMAA2 edge descriptor set layout");
+      return false;
+    }
+    const VkDescriptorSetLayoutBinding cmaa2_process_bindings[6] = {
+        {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1,
+         VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+        {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1,
+         VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+        {2, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1,
+         VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+        {3, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1,
+         VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+        {4, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1,
+         VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+        {5, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1,
+         VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+    };
+    cmaa2_layout_info.bindingCount = 6;
+    cmaa2_layout_info.pBindings = cmaa2_process_bindings;
+    if (dfn.vkCreateDescriptorSetLayout(
+            device, &cmaa2_layout_info, nullptr,
+            &cmaa2_process_descriptor_set_layout_) != VK_SUCCESS) {
+      XELOGE("Failed to create the CMAA2 process descriptor set layout");
+      return false;
+    }
+    const VkDescriptorSetLayoutBinding cmaa2_items_bindings[4] = {
+        {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1,
+         VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+        {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1,
+         VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+        {2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1,
+         VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+        {3, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1,
+         VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+    };
+    cmaa2_layout_info.bindingCount = 4;
+    cmaa2_layout_info.pBindings = cmaa2_items_bindings;
+    if (dfn.vkCreateDescriptorSetLayout(
+            device, &cmaa2_layout_info, nullptr,
+            &cmaa2_items_descriptor_set_layout_) != VK_SUCCESS) {
+      XELOGE("Failed to create the CMAA2 items descriptor set layout");
+      return false;
+    }
+  }
 
   // Swap descriptor pool.
   std::array<VkDescriptorPoolSize, 4> swap_descriptor_pool_sizes;
@@ -2720,11 +2790,15 @@ bool VulkanCommandProcessor::SetupContext() {
                                        .poolSizeCount++];
     swap_descriptor_pool_size_storage_image.type =
         VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+    // dest + FXAA source storage + CMAA2 edges (1) and deferred items (4).
     swap_descriptor_pool_size_storage_image.descriptorCount =
-        kMaxFramesInFlight * 2;  // dest + FXAA source storage
+        kMaxFramesInFlight * 7;
+    swap_descriptor_pool_create_info.maxSets += kMaxFramesInFlight * 2;
+    // CMAA2 edge and process sets.
     swap_descriptor_pool_create_info.maxSets += kMaxFramesInFlight * 2;
   }
-  // FXAA source combined image samplers.
+  // Combined image samplers: FXAA source (1), CMAA2 edge (1), process (2) and
+  // item inputs (4).
   {
     VkDescriptorPoolSize& swap_descriptor_pool_size_combined_image_sampler =
         swap_descriptor_pool_sizes[swap_descriptor_pool_create_info
@@ -2732,7 +2806,9 @@ bool VulkanCommandProcessor::SetupContext() {
     swap_descriptor_pool_size_combined_image_sampler.type =
         VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
     swap_descriptor_pool_size_combined_image_sampler.descriptorCount =
-        kMaxFramesInFlight;
+        kMaxFramesInFlight * 8;
+    swap_descriptor_pool_create_info.maxSets += kMaxFramesInFlight;
+    // CMAA2 items set.
     swap_descriptor_pool_create_info.maxSets += kMaxFramesInFlight;
   }
   if (dfn.vkCreateDescriptorPool(device, &swap_descriptor_pool_create_info,
@@ -2800,6 +2876,38 @@ bool VulkanCommandProcessor::SetupContext() {
                                      &fxaa_source_storage_descriptors_[i]) !=
         VK_SUCCESS) {
       XELOGE("Failed to allocate the FXAA source storage descriptor sets");
+      return false;
+    }
+  }
+  // Allocate CMAA2 descriptor sets (edge detection, candidate processing and
+  // the deferred item inputs of the apply pass).
+  swap_descriptor_set_allocate_info.pSetLayouts =
+      &cmaa2_edge_descriptor_set_layout_;
+  for (uint32_t i = 0; i < kMaxFramesInFlight; ++i) {
+    if (dfn.vkAllocateDescriptorSets(device, &swap_descriptor_set_allocate_info,
+                                     &cmaa2_edge_descriptors_[i]) !=
+        VK_SUCCESS) {
+      XELOGE("Failed to allocate the CMAA2 edge descriptor sets");
+      return false;
+    }
+  }
+  swap_descriptor_set_allocate_info.pSetLayouts =
+      &cmaa2_process_descriptor_set_layout_;
+  for (uint32_t i = 0; i < kMaxFramesInFlight; ++i) {
+    if (dfn.vkAllocateDescriptorSets(device, &swap_descriptor_set_allocate_info,
+                                     &cmaa2_process_descriptors_[i]) !=
+        VK_SUCCESS) {
+      XELOGE("Failed to allocate the CMAA2 process descriptor sets");
+      return false;
+    }
+  }
+  swap_descriptor_set_allocate_info.pSetLayouts =
+      &cmaa2_items_descriptor_set_layout_;
+  for (uint32_t i = 0; i < kMaxFramesInFlight; ++i) {
+    if (dfn.vkAllocateDescriptorSets(device, &swap_descriptor_set_allocate_info,
+                                     &cmaa2_items_descriptors_[i]) !=
+        VK_SUCCESS) {
+      XELOGE("Failed to allocate the CMAA2 item descriptor sets");
       return false;
     }
   }
@@ -3062,6 +3170,123 @@ bool VulkanCommandProcessor::SetupContext() {
       fxaa_extreme_pipeline_create_result != VK_SUCCESS) {
     XELOGE("Failed to create the FXAA compute pipelines");
     return false;
+  }
+
+  // CMAA2 compute pipelines: edge detection, candidate processing and the
+  // deferred apply. None of them uses push constants (sizes come from the
+  // bound images).
+  {
+    VkShaderModule cmaa2_edge_shader_module =
+        ui::vulkan::util::CreateShaderModule(
+            vulkan_device, shaders::cmaa2_edge_detect_cs,
+            sizeof(shaders::cmaa2_edge_detect_cs));
+    VkShaderModule cmaa2_process_shader_module =
+        ui::vulkan::util::CreateShaderModule(
+            vulkan_device, shaders::cmaa2_process_cs,
+            sizeof(shaders::cmaa2_process_cs));
+    VkShaderModule cmaa2_apply_shader_module =
+        ui::vulkan::util::CreateShaderModule(
+            vulkan_device, shaders::cmaa2_apply_cs,
+            sizeof(shaders::cmaa2_apply_cs));
+    if (cmaa2_edge_shader_module == VK_NULL_HANDLE ||
+        cmaa2_process_shader_module == VK_NULL_HANDLE ||
+        cmaa2_apply_shader_module == VK_NULL_HANDLE) {
+      XELOGE("Failed to create the CMAA2 compute shader modules");
+      if (cmaa2_edge_shader_module != VK_NULL_HANDLE) {
+        dfn.vkDestroyShaderModule(device, cmaa2_edge_shader_module, nullptr);
+      }
+      if (cmaa2_process_shader_module != VK_NULL_HANDLE) {
+        dfn.vkDestroyShaderModule(device, cmaa2_process_shader_module,
+                                  nullptr);
+      }
+      if (cmaa2_apply_shader_module != VK_NULL_HANDLE) {
+        dfn.vkDestroyShaderModule(device, cmaa2_apply_shader_module, nullptr);
+      }
+      return false;
+    }
+    VkPipelineLayoutCreateInfo cmaa2_layout_create_info;
+    cmaa2_layout_create_info.sType =
+        VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+    cmaa2_layout_create_info.pNext = nullptr;
+    cmaa2_layout_create_info.flags = 0;
+    cmaa2_layout_create_info.setLayoutCount = 1;
+    cmaa2_layout_create_info.pSetLayouts =
+        &cmaa2_edge_descriptor_set_layout_;
+    cmaa2_layout_create_info.pushConstantRangeCount = 0;
+    cmaa2_layout_create_info.pPushConstantRanges = nullptr;
+    bool cmaa2_layouts_ok =
+        dfn.vkCreatePipelineLayout(device, &cmaa2_layout_create_info, nullptr,
+                                   &cmaa2_edge_pipeline_layout_) ==
+        VK_SUCCESS;
+    if (cmaa2_layouts_ok) {
+      cmaa2_layout_create_info.pSetLayouts =
+          &cmaa2_process_descriptor_set_layout_;
+      cmaa2_layouts_ok =
+          dfn.vkCreatePipelineLayout(device, &cmaa2_layout_create_info,
+                                     nullptr,
+                                     &cmaa2_process_pipeline_layout_) ==
+          VK_SUCCESS;
+    }
+    if (cmaa2_layouts_ok) {
+      const VkDescriptorSetLayout cmaa2_apply_set_layouts[2] = {
+          swap_descriptor_set_layout_storage_image_,
+          cmaa2_items_descriptor_set_layout_,
+      };
+      cmaa2_layout_create_info.setLayoutCount = 2;
+      cmaa2_layout_create_info.pSetLayouts = cmaa2_apply_set_layouts;
+      cmaa2_layouts_ok =
+          dfn.vkCreatePipelineLayout(device, &cmaa2_layout_create_info,
+                                     nullptr,
+                                     &cmaa2_apply_pipeline_layout_) ==
+          VK_SUCCESS;
+    }
+    if (!cmaa2_layouts_ok) {
+      XELOGE("Failed to create the CMAA2 pipeline layouts");
+      dfn.vkDestroyShaderModule(device, cmaa2_edge_shader_module, nullptr);
+      dfn.vkDestroyShaderModule(device, cmaa2_process_shader_module, nullptr);
+      dfn.vkDestroyShaderModule(device, cmaa2_apply_shader_module, nullptr);
+      return false;
+    }
+
+    VkComputePipelineCreateInfo cmaa2_pipeline_create_info;
+    cmaa2_pipeline_create_info.sType =
+        VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
+    cmaa2_pipeline_create_info.pNext = nullptr;
+    cmaa2_pipeline_create_info.flags = 0;
+    cmaa2_pipeline_create_info.stage.sType =
+        VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    cmaa2_pipeline_create_info.stage.pNext = nullptr;
+    cmaa2_pipeline_create_info.stage.flags = 0;
+    cmaa2_pipeline_create_info.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+    cmaa2_pipeline_create_info.stage.pName = "main";
+    cmaa2_pipeline_create_info.stage.pSpecializationInfo = nullptr;
+    cmaa2_pipeline_create_info.basePipelineHandle = VK_NULL_HANDLE;
+    cmaa2_pipeline_create_info.basePipelineIndex = -1;
+
+    cmaa2_pipeline_create_info.stage.module = cmaa2_edge_shader_module;
+    cmaa2_pipeline_create_info.layout = cmaa2_edge_pipeline_layout_;
+    VkResult cmaa2_edge_result = dfn.vkCreateComputePipelines(
+        device, VK_NULL_HANDLE, 1, &cmaa2_pipeline_create_info, nullptr,
+        &cmaa2_edge_pipeline_);
+    cmaa2_pipeline_create_info.stage.module = cmaa2_process_shader_module;
+    cmaa2_pipeline_create_info.layout = cmaa2_process_pipeline_layout_;
+    VkResult cmaa2_process_result = dfn.vkCreateComputePipelines(
+        device, VK_NULL_HANDLE, 1, &cmaa2_pipeline_create_info, nullptr,
+        &cmaa2_process_pipeline_);
+    cmaa2_pipeline_create_info.stage.module = cmaa2_apply_shader_module;
+    cmaa2_pipeline_create_info.layout = cmaa2_apply_pipeline_layout_;
+    VkResult cmaa2_apply_result = dfn.vkCreateComputePipelines(
+        device, VK_NULL_HANDLE, 1, &cmaa2_pipeline_create_info, nullptr,
+        &cmaa2_apply_pipeline_);
+    dfn.vkDestroyShaderModule(device, cmaa2_edge_shader_module, nullptr);
+    dfn.vkDestroyShaderModule(device, cmaa2_process_shader_module, nullptr);
+    dfn.vkDestroyShaderModule(device, cmaa2_apply_shader_module, nullptr);
+    if (cmaa2_edge_result != VK_SUCCESS ||
+        cmaa2_process_result != VK_SUCCESS ||
+        cmaa2_apply_result != VK_SUCCESS) {
+      XELOGE("Failed to create the CMAA2 compute pipelines");
+      return false;
+    }
   }
 
   // Resolve downscale compute shader for scaled resolution readback.
@@ -3491,6 +3716,46 @@ void VulkanCommandProcessor::ShutdownContext() {
   ui::vulkan::util::DestroyAndNullHandle(dfn.vkDestroyDescriptorSetLayout,
                                          device,
                                          fxaa_source_descriptor_set_layout_);
+
+  // CMAA2 cleanup.
+  ui::vulkan::util::DestroyAndNullHandle(dfn.vkDestroyPipeline, device,
+                                         cmaa2_edge_pipeline_);
+  ui::vulkan::util::DestroyAndNullHandle(dfn.vkDestroyPipeline, device,
+                                         cmaa2_process_pipeline_);
+  ui::vulkan::util::DestroyAndNullHandle(dfn.vkDestroyPipeline, device,
+                                         cmaa2_apply_pipeline_);
+  ui::vulkan::util::DestroyAndNullHandle(dfn.vkDestroyPipelineLayout, device,
+                                         cmaa2_edge_pipeline_layout_);
+  ui::vulkan::util::DestroyAndNullHandle(dfn.vkDestroyPipelineLayout, device,
+                                         cmaa2_process_pipeline_layout_);
+  ui::vulkan::util::DestroyAndNullHandle(dfn.vkDestroyPipelineLayout, device,
+                                         cmaa2_apply_pipeline_layout_);
+  ui::vulkan::util::DestroyAndNullHandle(dfn.vkDestroyImageView, device,
+                                         cmaa2_edges_image_view_);
+  ui::vulkan::util::DestroyAndNullHandle(dfn.vkDestroyImage, device,
+                                         cmaa2_edges_image_);
+  ui::vulkan::util::DestroyAndNullHandle(dfn.vkFreeMemory, device,
+                                         cmaa2_edges_memory_);
+  for (size_t i = 0; i < cmaa2_items_image_view_.size(); ++i) {
+    ui::vulkan::util::DestroyAndNullHandle(dfn.vkDestroyImageView, device,
+                                           cmaa2_items_image_view_[i]);
+    ui::vulkan::util::DestroyAndNullHandle(dfn.vkDestroyImage, device,
+                                           cmaa2_items_image_[i]);
+    ui::vulkan::util::DestroyAndNullHandle(dfn.vkFreeMemory, device,
+                                           cmaa2_items_memory_[i]);
+  }
+  cmaa2_width_ = 0;
+  cmaa2_height_ = 0;
+  cmaa2_last_submission_ = 0;
+  ui::vulkan::util::DestroyAndNullHandle(dfn.vkDestroyDescriptorSetLayout,
+                                         device,
+                                         cmaa2_edge_descriptor_set_layout_);
+  ui::vulkan::util::DestroyAndNullHandle(dfn.vkDestroyDescriptorSetLayout,
+                                         device,
+                                         cmaa2_process_descriptor_set_layout_);
+  ui::vulkan::util::DestroyAndNullHandle(dfn.vkDestroyDescriptorSetLayout,
+                                         device,
+                                         cmaa2_items_descriptor_set_layout_);
 
   // Memexport readback snapshot cleanup.
   if (memexport_snapshot_mapping_) {
@@ -5764,9 +6029,12 @@ void VulkanCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr,
         SwapPostEffect swap_post_effect = GetActualSwapPostEffect();
         bool use_fxaa = swap_post_effect == SwapPostEffect::kFxaa ||
                         swap_post_effect == SwapPostEffect::kFxaaExtreme;
+        bool use_cmaa2 = swap_post_effect == SwapPostEffect::kCmaa2;
 
-        if (use_fxaa) {
-          // Make sure the texture of the correct size is available for FXAA.
+        if (use_fxaa || use_cmaa2) {
+          // Make sure the texture of the correct size is available for FXAA /
+          // CMAA2 (the gamma pass output, also the post-processing colour
+          // source).
           if (fxaa_source_image_ != VK_NULL_HANDLE &&
               (fxaa_source_width_ != frontbuffer_width_scaled ||
                fxaa_source_height_ != frontbuffer_height_scaled)) {
@@ -5821,6 +6089,7 @@ void VulkanCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr,
                                   nullptr, &fxaa_source_image_) != VK_SUCCESS) {
               XELOGE("Failed to create the FXAA source image");
               use_fxaa = false;
+            use_cmaa2 = false;
             } else {
               VkMemoryRequirements fxaa_source_memory_requirements;
               dfn.vkGetImageMemoryRequirements(
@@ -5845,6 +6114,7 @@ void VulkanCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr,
                 dfn.vkDestroyImage(device, fxaa_source_image_, nullptr);
                 fxaa_source_image_ = VK_NULL_HANDLE;
                 use_fxaa = false;
+            use_cmaa2 = false;
               } else if (dfn.vkBindImageMemory(device, fxaa_source_image_,
                                                fxaa_source_memory_,
                                                0) != VK_SUCCESS) {
@@ -5854,6 +6124,7 @@ void VulkanCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr,
                 dfn.vkDestroyImage(device, fxaa_source_image_, nullptr);
                 fxaa_source_image_ = VK_NULL_HANDLE;
                 use_fxaa = false;
+            use_cmaa2 = false;
               } else {
                 VkImageViewCreateInfo fxaa_source_image_view_create_info;
                 fxaa_source_image_view_create_info.sType =
@@ -5891,6 +6162,7 @@ void VulkanCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr,
                   dfn.vkDestroyImage(device, fxaa_source_image_, nullptr);
                   fxaa_source_image_ = VK_NULL_HANDLE;
                   use_fxaa = false;
+            use_cmaa2 = false;
                 } else {
                   fxaa_source_width_ = frontbuffer_width_scaled;
                   fxaa_source_height_ = frontbuffer_height_scaled;
@@ -5900,8 +6172,196 @@ void VulkanCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr,
           }
         }
 
-        // FXAA can result in more than 8 bits of precision.
-        context.SetIs8bpc(!use_pwl_gamma_ramp && !use_fxaa);
+        // CMAA2 intermediates: the R8 edge mask and the four RGBA16F deferred
+        // item images, all frontbuffer sized and recreated on a size change.
+        if (use_cmaa2) {
+          const bool cmaa2_size_changed =
+              cmaa2_width_ != 0 &&
+              (cmaa2_width_ != frontbuffer_width_scaled ||
+               cmaa2_height_ != frontbuffer_height_scaled);
+          if (cmaa2_size_changed) {
+            if (GetCompletedSubmission() < cmaa2_last_submission_) {
+              if (cmaa2_edges_memory_ != VK_NULL_HANDLE) {
+                destroy_memory_.emplace_back(cmaa2_last_submission_,
+                                             cmaa2_edges_memory_);
+              }
+              if (cmaa2_edges_image_ != VK_NULL_HANDLE) {
+                destroy_images_.emplace_back(cmaa2_last_submission_,
+                                             cmaa2_edges_image_);
+              }
+              if (cmaa2_edges_image_view_ != VK_NULL_HANDLE) {
+                destroy_image_views_.emplace_back(cmaa2_last_submission_,
+                                                  cmaa2_edges_image_view_);
+              }
+              for (size_t i = 0; i < cmaa2_items_image_.size(); ++i) {
+                if (cmaa2_items_memory_[i] != VK_NULL_HANDLE) {
+                  destroy_memory_.emplace_back(cmaa2_last_submission_,
+                                               cmaa2_items_memory_[i]);
+                }
+                if (cmaa2_items_image_[i] != VK_NULL_HANDLE) {
+                  destroy_images_.emplace_back(cmaa2_last_submission_,
+                                               cmaa2_items_image_[i]);
+                }
+                if (cmaa2_items_image_view_[i] != VK_NULL_HANDLE) {
+                  destroy_image_views_.emplace_back(cmaa2_last_submission_,
+                                                    cmaa2_items_image_view_[i]);
+                }
+              }
+            } else {
+              dfn.vkDestroyImageView(device, cmaa2_edges_image_view_, nullptr);
+              dfn.vkDestroyImage(device, cmaa2_edges_image_, nullptr);
+              dfn.vkFreeMemory(device, cmaa2_edges_memory_, nullptr);
+              for (size_t i = 0; i < cmaa2_items_image_.size(); ++i) {
+                dfn.vkDestroyImageView(device, cmaa2_items_image_view_[i],
+                                       nullptr);
+                dfn.vkDestroyImage(device, cmaa2_items_image_[i], nullptr);
+                dfn.vkFreeMemory(device, cmaa2_items_memory_[i], nullptr);
+              }
+            }
+            cmaa2_edges_memory_ = VK_NULL_HANDLE;
+            cmaa2_edges_image_ = VK_NULL_HANDLE;
+            cmaa2_edges_image_view_ = VK_NULL_HANDLE;
+            for (size_t i = 0; i < cmaa2_items_image_.size(); ++i) {
+              cmaa2_items_memory_[i] = VK_NULL_HANDLE;
+              cmaa2_items_image_[i] = VK_NULL_HANDLE;
+              cmaa2_items_image_view_[i] = VK_NULL_HANDLE;
+            }
+            cmaa2_width_ = 0;
+            cmaa2_height_ = 0;
+            cmaa2_last_submission_ = 0;
+          }
+          if (cmaa2_width_ == 0) {
+            auto create_cmaa2_image = [&](VkFormat format,
+                                          VkDeviceMemory* memory_out,
+                                          VkImage* image_out,
+                                          VkImageView* view_out) -> bool {
+              VkImageCreateInfo image_create_info;
+              image_create_info.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+              image_create_info.pNext = nullptr;
+              image_create_info.flags = 0;
+              image_create_info.imageType = VK_IMAGE_TYPE_2D;
+              image_create_info.format = format;
+              image_create_info.extent.width = frontbuffer_width_scaled;
+              image_create_info.extent.height = frontbuffer_height_scaled;
+              image_create_info.extent.depth = 1;
+              image_create_info.mipLevels = 1;
+              image_create_info.arrayLayers = 1;
+              image_create_info.samples = VK_SAMPLE_COUNT_1_BIT;
+              image_create_info.tiling = VK_IMAGE_TILING_OPTIMAL;
+              image_create_info.usage =
+                  VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+              image_create_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+              image_create_info.queueFamilyIndexCount = 0;
+              image_create_info.pQueueFamilyIndices = nullptr;
+              image_create_info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+              if (dfn.vkCreateImage(device, &image_create_info, nullptr,
+                                    image_out) != VK_SUCCESS) {
+                return false;
+              }
+              VkMemoryRequirements memory_requirements;
+              dfn.vkGetImageMemoryRequirements(device, *image_out,
+                                               &memory_requirements);
+              VkMemoryAllocateInfo memory_allocate_info;
+              memory_allocate_info.sType =
+                  VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+              memory_allocate_info.pNext = nullptr;
+              memory_allocate_info.allocationSize = memory_requirements.size;
+              memory_allocate_info.memoryTypeIndex =
+                  ui::vulkan::util::ChooseMemoryType(
+                      vulkan_device->memory_types(),
+                      memory_requirements.memoryTypeBits,
+                      ui::vulkan::util::MemoryPurpose::kDeviceLocal);
+              if (memory_allocate_info.memoryTypeIndex == UINT32_MAX ||
+                  dfn.vkAllocateMemory(device, &memory_allocate_info, nullptr,
+                                       memory_out) != VK_SUCCESS) {
+                dfn.vkDestroyImage(device, *image_out, nullptr);
+                *image_out = VK_NULL_HANDLE;
+                return false;
+              }
+              if (dfn.vkBindImageMemory(device, *image_out, *memory_out, 0) !=
+                  VK_SUCCESS) {
+                dfn.vkFreeMemory(device, *memory_out, nullptr);
+                dfn.vkDestroyImage(device, *image_out, nullptr);
+                *memory_out = VK_NULL_HANDLE;
+                *image_out = VK_NULL_HANDLE;
+                return false;
+              }
+              VkImageViewCreateInfo view_create_info;
+              view_create_info.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+              view_create_info.pNext = nullptr;
+              view_create_info.flags = 0;
+              view_create_info.image = *image_out;
+              view_create_info.viewType = VK_IMAGE_VIEW_TYPE_2D;
+              view_create_info.format = format;
+              view_create_info.components.r = VK_COMPONENT_SWIZZLE_IDENTITY;
+              view_create_info.components.g = VK_COMPONENT_SWIZZLE_IDENTITY;
+              view_create_info.components.b = VK_COMPONENT_SWIZZLE_IDENTITY;
+              view_create_info.components.a = VK_COMPONENT_SWIZZLE_IDENTITY;
+              view_create_info.subresourceRange.aspectMask =
+                  VK_IMAGE_ASPECT_COLOR_BIT;
+              view_create_info.subresourceRange.baseMipLevel = 0;
+              view_create_info.subresourceRange.levelCount = 1;
+              view_create_info.subresourceRange.baseArrayLayer = 0;
+              view_create_info.subresourceRange.layerCount = 1;
+              if (dfn.vkCreateImageView(device, &view_create_info, nullptr,
+                                        view_out) != VK_SUCCESS) {
+                dfn.vkFreeMemory(device, *memory_out, nullptr);
+                dfn.vkDestroyImage(device, *image_out, nullptr);
+                *memory_out = VK_NULL_HANDLE;
+                *image_out = VK_NULL_HANDLE;
+                return false;
+              }
+              return true;
+            };
+            bool cmaa2_images_ok = create_cmaa2_image(
+                kCmaa2EdgesFormat, &cmaa2_edges_memory_, &cmaa2_edges_image_,
+                &cmaa2_edges_image_view_);
+            for (size_t i = 0; cmaa2_images_ok && i < cmaa2_items_image_.size();
+                 ++i) {
+              cmaa2_images_ok = create_cmaa2_image(
+                  kCmaa2ItemsFormat, &cmaa2_items_memory_[i],
+                  &cmaa2_items_image_[i], &cmaa2_items_image_view_[i]);
+            }
+            if (cmaa2_images_ok) {
+              cmaa2_width_ = frontbuffer_width_scaled;
+              cmaa2_height_ = frontbuffer_height_scaled;
+            } else {
+              XELOGE("Failed to create the CMAA2 intermediate images");
+              if (cmaa2_edges_image_view_ != VK_NULL_HANDLE) {
+                dfn.vkDestroyImageView(device, cmaa2_edges_image_view_,
+                                       nullptr);
+                cmaa2_edges_image_view_ = VK_NULL_HANDLE;
+              }
+              if (cmaa2_edges_image_ != VK_NULL_HANDLE) {
+                dfn.vkDestroyImage(device, cmaa2_edges_image_, nullptr);
+                cmaa2_edges_image_ = VK_NULL_HANDLE;
+              }
+              if (cmaa2_edges_memory_ != VK_NULL_HANDLE) {
+                dfn.vkFreeMemory(device, cmaa2_edges_memory_, nullptr);
+                cmaa2_edges_memory_ = VK_NULL_HANDLE;
+              }
+              for (size_t i = 0; i < cmaa2_items_image_.size(); ++i) {
+                if (cmaa2_items_image_view_[i] != VK_NULL_HANDLE) {
+                  dfn.vkDestroyImageView(device, cmaa2_items_image_view_[i],
+                                         nullptr);
+                  cmaa2_items_image_view_[i] = VK_NULL_HANDLE;
+                }
+                if (cmaa2_items_image_[i] != VK_NULL_HANDLE) {
+                  dfn.vkDestroyImage(device, cmaa2_items_image_[i], nullptr);
+                  cmaa2_items_image_[i] = VK_NULL_HANDLE;
+                }
+                if (cmaa2_items_memory_[i] != VK_NULL_HANDLE) {
+                  dfn.vkFreeMemory(device, cmaa2_items_memory_[i], nullptr);
+                  cmaa2_items_memory_[i] = VK_NULL_HANDLE;
+                }
+              }
+              use_cmaa2 = false;
+            }
+          }
+        }
+
+        // FXAA and CMAA2 can result in more than 8 bits of precision.
+        context.SetIs8bpc(!use_pwl_gamma_ramp && !use_fxaa && !use_cmaa2);
 
         // Update the gamma ramp if it's out of date.
         uint32_t& gamma_ramp_frame_index_ref =
@@ -5987,21 +6447,27 @@ void VulkanCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr,
               gamma_ramp_has_upload_buffer ? 0 : swap_frame_index;
         }
 
-        // Track FXAA source texture submission.
-        if (use_fxaa) {
+        // Track FXAA / CMAA2 source texture submission.
+        if (use_fxaa || use_cmaa2) {
           fxaa_source_last_submission_ = GetCurrentSubmission();
+        }
+        if (use_cmaa2) {
+          cmaa2_last_submission_ = GetCurrentSubmission();
         }
 
         // Determine the destination image for gamma application.
         // If FXAA is enabled, gamma writes to the FXAA source texture.
         // Otherwise, it writes directly to the guest output.
-        VkImage apply_gamma_dest_image =
-            use_fxaa ? fxaa_source_image_ : vulkan_context.image();
+        const bool use_post_source = use_fxaa || use_cmaa2;
+        VkImage apply_gamma_dest_image = use_post_source
+                                             ? fxaa_source_image_
+                                             : vulkan_context.image();
         VkImageView apply_gamma_dest_image_view =
-            use_fxaa ? fxaa_source_image_view_ : vulkan_context.image_view();
+            use_post_source ? fxaa_source_image_view_
+                            : vulkan_context.image_view();
 
         // Transition destination image for compute shader storage image write.
-        if (use_fxaa) {
+        if (use_post_source) {
           // FXAA source - transition from undefined (we'll be overwriting).
           PushImageMemoryBarrier(apply_gamma_dest_image,
                                  ui::vulkan::util::InitializeSubresourceRange(),
@@ -6081,8 +6547,9 @@ void VulkanCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr,
         // FXAA source to avoid the issue where both passes would use the same
         // descriptor set (which gets updated twice before submission).
         VkDescriptorSet swap_descriptor_dest =
-            use_fxaa ? fxaa_source_storage_descriptors_[swap_frame_index]
-                     : swap_descriptors_dest_[swap_frame_index];
+            use_post_source
+                ? fxaa_source_storage_descriptors_[swap_frame_index]
+                : swap_descriptors_dest_[swap_frame_index];
         VkDescriptorImageInfo swap_descriptor_dest_image_info;
         swap_descriptor_dest_image_info.sampler = VK_NULL_HANDLE;
         swap_descriptor_dest_image_info.imageView = apply_gamma_dest_image_view;
@@ -6259,6 +6726,214 @@ void VulkanCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr,
           ++submission_in_progress_.dispatch_count;
           deferred_command_buffer().CmdVkDispatch(group_count_x, group_count_y,
                                                  1);
+
+          PopDebugMarker();
+        }
+
+        // Apply CMAA2 if enabled: edge detection, candidate processing into the
+        // deferred item images, then the deferred apply into guest output.
+        if (use_cmaa2) {
+          PushDebugMarker("CMAA2");
+
+          // Colour source (gamma output, GENERAL) to compute sampled read;
+          // guest output (GENERAL) to storage image write.
+          PushImageMemoryBarrier(
+              fxaa_source_image_,
+              ui::vulkan::util::InitializeSubresourceRange(),
+              VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+              VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
+              VK_ACCESS_SHADER_READ_BIT, VK_IMAGE_LAYOUT_GENERAL,
+              VK_IMAGE_LAYOUT_GENERAL);
+          if (vulkan_context.image_ever_written_previously()) {
+            PushImageMemoryBarrier(
+                vulkan_context.image(),
+                ui::vulkan::util::InitializeSubresourceRange(),
+                ui::vulkan::VulkanPresenter::kGuestOutputInternalStageMask,
+                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                ui::vulkan::VulkanPresenter::kGuestOutputInternalAccessMask,
+                VK_ACCESS_SHADER_WRITE_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
+                VK_IMAGE_LAYOUT_GENERAL);
+          } else {
+            PushImageMemoryBarrier(
+                vulkan_context.image(),
+                ui::vulkan::util::InitializeSubresourceRange(),
+                VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0,
+                VK_ACCESS_SHADER_WRITE_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
+                VK_IMAGE_LAYOUT_GENERAL);
+          }
+          // Edges (fully rewritten every frame) and deferred items (rewritten
+          // in full by the process pass) to GENERAL for storage writes.
+          PushImageMemoryBarrier(
+              cmaa2_edges_image_,
+              ui::vulkan::util::InitializeSubresourceRange(),
+              VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+              VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+              VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_SHADER_WRITE_BIT,
+              VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
+          for (size_t i = 0; i < cmaa2_items_image_.size(); ++i) {
+            PushImageMemoryBarrier(
+                cmaa2_items_image_[i],
+                ui::vulkan::util::InitializeSubresourceRange(),
+                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_SHADER_WRITE_BIT,
+                VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
+          }
+          SubmitBarriers(true);
+
+          const VkDescriptorSet cmaa2_edge_set =
+              cmaa2_edge_descriptors_[swap_frame_index];
+          const VkDescriptorSet cmaa2_process_set =
+              cmaa2_process_descriptors_[swap_frame_index];
+          const VkDescriptorSet cmaa2_items_set =
+              cmaa2_items_descriptors_[swap_frame_index];
+          const VkDescriptorSet cmaa2_dest_set =
+              swap_descriptors_dest_[swap_frame_index];
+          const VkDescriptorImageInfo color_sampled_info = {
+              fxaa_sampler_, fxaa_source_image_view_,
+              VK_IMAGE_LAYOUT_GENERAL};
+          const VkDescriptorImageInfo edges_sampled_info = {
+              fxaa_sampler_, cmaa2_edges_image_view_, VK_IMAGE_LAYOUT_GENERAL};
+          const VkDescriptorImageInfo edges_storage_info = {
+              VK_NULL_HANDLE, cmaa2_edges_image_view_,
+              VK_IMAGE_LAYOUT_GENERAL};
+          const VkDescriptorImageInfo dest_storage_info = {
+              VK_NULL_HANDLE, vulkan_context.image_view(),
+              VK_IMAGE_LAYOUT_GENERAL};
+          std::array<VkDescriptorImageInfo, 4> items_sampled_info;
+          std::array<VkDescriptorImageInfo, 4> items_storage_info;
+          for (size_t i = 0; i < items_sampled_info.size(); ++i) {
+            items_sampled_info[i] = {fxaa_sampler_, cmaa2_items_image_view_[i],
+                                     VK_IMAGE_LAYOUT_GENERAL};
+            items_storage_info[i] = {VK_NULL_HANDLE,
+                                     cmaa2_items_image_view_[i],
+                                     VK_IMAGE_LAYOUT_GENERAL};
+          }
+          auto cmaa2_image_write = [](VkDescriptorSet set, uint32_t binding,
+                                      VkDescriptorType type,
+                                      const VkDescriptorImageInfo* info) {
+            VkWriteDescriptorSet write;
+            write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            write.pNext = nullptr;
+            write.dstSet = set;
+            write.dstBinding = binding;
+            write.dstArrayElement = 0;
+            write.descriptorCount = 1;
+            write.descriptorType = type;
+            write.pImageInfo = info;
+            write.pBufferInfo = nullptr;
+            write.pTexelBufferView = nullptr;
+            return write;
+          };
+          std::array<VkWriteDescriptorSet, 13> cmaa2_writes = {
+              cmaa2_image_write(cmaa2_edge_set, 0,
+                                VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                                &color_sampled_info),
+              cmaa2_image_write(cmaa2_edge_set, 1,
+                                VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+                                &edges_storage_info),
+              cmaa2_image_write(cmaa2_process_set, 0,
+                                VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                                &color_sampled_info),
+              cmaa2_image_write(cmaa2_process_set, 1,
+                                VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                                &edges_sampled_info),
+              cmaa2_image_write(cmaa2_process_set, 2,
+                                VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+                                &items_storage_info[0]),
+              cmaa2_image_write(cmaa2_process_set, 3,
+                                VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+                                &items_storage_info[1]),
+              cmaa2_image_write(cmaa2_process_set, 4,
+                                VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+                                &items_storage_info[2]),
+              cmaa2_image_write(cmaa2_process_set, 5,
+                                VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+                                &items_storage_info[3]),
+              cmaa2_image_write(cmaa2_items_set, 0,
+                                VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                                &items_sampled_info[0]),
+              cmaa2_image_write(cmaa2_items_set, 1,
+                                VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                                &items_sampled_info[1]),
+              cmaa2_image_write(cmaa2_items_set, 2,
+                                VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                                &items_sampled_info[2]),
+              cmaa2_image_write(cmaa2_items_set, 3,
+                                VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                                &items_sampled_info[3]),
+              cmaa2_image_write(cmaa2_dest_set, 0,
+                                VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+                                &dest_storage_info),
+          };
+          dfn.vkUpdateDescriptorSets(device, uint32_t(cmaa2_writes.size()),
+                                     cmaa2_writes.data(), 0, nullptr);
+
+          // 1) Edge detection: 16x16 groups, each covering 14x14 quads of
+          // 2x2 pixels (28x28 pixels).
+          const uint32_t cmaa2_edge_groups_x =
+              (frontbuffer_width_scaled + 27) / 28;
+          const uint32_t cmaa2_edge_groups_y =
+              (frontbuffer_height_scaled + 27) / 28;
+          deferred_command_buffer().CmdVkBindPipeline(
+              VK_PIPELINE_BIND_POINT_COMPUTE, cmaa2_edge_pipeline_);
+          deferred_command_buffer().CmdVkBindDescriptorSets(
+              VK_PIPELINE_BIND_POINT_COMPUTE, cmaa2_edge_pipeline_layout_, 0,
+              1, &cmaa2_edge_set, 0, nullptr);
+          ++submission_in_progress_.dispatch_count;
+          deferred_command_buffer().CmdVkDispatch(cmaa2_edge_groups_x,
+                                                  cmaa2_edge_groups_y, 1);
+
+          // Edges: compute write -> compute read.
+          PushImageMemoryBarrier(
+              cmaa2_edges_image_,
+              ui::vulkan::util::InitializeSubresourceRange(),
+              VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+              VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
+              VK_ACCESS_SHADER_READ_BIT, VK_IMAGE_LAYOUT_GENERAL,
+              VK_IMAGE_LAYOUT_GENERAL);
+          SubmitBarriers(true);
+
+          // 2) Candidate processing: 16x16 pixels per group.
+          const uint32_t cmaa2_process_groups_x =
+              (frontbuffer_width_scaled + 15) / 16;
+          const uint32_t cmaa2_process_groups_y =
+              (frontbuffer_height_scaled + 15) / 16;
+          deferred_command_buffer().CmdVkBindPipeline(
+              VK_PIPELINE_BIND_POINT_COMPUTE, cmaa2_process_pipeline_);
+          deferred_command_buffer().CmdVkBindDescriptorSets(
+              VK_PIPELINE_BIND_POINT_COMPUTE, cmaa2_process_pipeline_layout_,
+              0, 1, &cmaa2_process_set, 0, nullptr);
+          ++submission_in_progress_.dispatch_count;
+          deferred_command_buffer().CmdVkDispatch(cmaa2_process_groups_x,
+                                                  cmaa2_process_groups_y, 1);
+
+          // Deferred items: compute write -> compute read.
+          for (size_t i = 0; i < cmaa2_items_image_.size(); ++i) {
+            PushImageMemoryBarrier(
+                cmaa2_items_image_[i],
+                ui::vulkan::util::InitializeSubresourceRange(),
+                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+                VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL);
+          }
+          SubmitBarriers(true);
+
+          // 3) Deferred apply: 16x8 pixels per group, writing guest output.
+          deferred_command_buffer().CmdVkBindPipeline(
+              VK_PIPELINE_BIND_POINT_COMPUTE, cmaa2_apply_pipeline_);
+          const std::array<VkDescriptorSet, 2> cmaa2_apply_sets = {
+              cmaa2_dest_set, cmaa2_items_set};
+          deferred_command_buffer().CmdVkBindDescriptorSets(
+              VK_PIPELINE_BIND_POINT_COMPUTE, cmaa2_apply_pipeline_layout_, 0,
+              uint32_t(cmaa2_apply_sets.size()), cmaa2_apply_sets.data(), 0,
+              nullptr);
+          ++submission_in_progress_.dispatch_count;
+          deferred_command_buffer().CmdVkDispatch(
+              (frontbuffer_width_scaled + 15) / 16,
+              (frontbuffer_height_scaled + 7) / 8, 1);
 
           PopDebugMarker();
         }

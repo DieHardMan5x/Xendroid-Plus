@@ -146,7 +146,7 @@ object SettingDescriptions {
         "native_2x_msaa" to "Use the GPU's real 2x MSAA when available instead of emulating it with 4x samples",
         "non_seamless_cube_map" to "Skip filtering across cube map face edges where possible to match Direct3D 9 behavior",
         "occlusion_query" to "How visibility queries (lens flares, culling, auto-exposure) are answered: faked, async, or exact",
-        "postprocess_antialiasing" to "Apply FXAA post-process anti-aliasing to smooth edges; recommended when CAS or FSR is active",
+        "postprocess_antialiasing" to "Post-process anti-aliasing to smooth edges: FXAA, FXAA Extreme, or Intel CMAA2 (morphological AA, sharp edges); recommended when CAS or FSR is active",
         "postprocess_dither" to "Dither the final image down to 8-bit color for smoother gradients; disable on true 10-bit displays",
         "postprocess_scaling_and_sharpening" to "Upscaling filter for the final image, from plain bilinear to AMD CAS sharpening, FSR upscaling, Qualcomm SGSR (experimental), SGSR1 Edge Direction, Lanczos (sharp edges without halos) or a CRT look (scanlines and darker corners); the cost of these spatial filters on a phone depends on the selected variant",
         "present_letterbox" to "Keep the game's aspect ratio by adding black bars instead of stretching to fill the screen",

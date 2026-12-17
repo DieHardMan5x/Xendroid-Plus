@@ -448,6 +448,8 @@ const char* EmulatorWindow::GetCvarValueForSwapPostEffect(
       return "fxaa";
     case gpu::CommandProcessor::SwapPostEffect::kFxaaExtreme:
       return "fxaa_extreme";
+    case gpu::CommandProcessor::SwapPostEffect::kCmaa2:
+      return "cmaa2";
     default:
       return "";
   }
@@ -462,6 +464,10 @@ EmulatorWindow::GetSwapPostEffectForCvarValue(const std::string& cvar_value) {
   if (cvar_value == GetCvarValueForSwapPostEffect(
                         gpu::CommandProcessor::SwapPostEffect::kFxaaExtreme)) {
     return gpu::CommandProcessor::SwapPostEffect::kFxaaExtreme;
+  }
+  if (cvar_value == GetCvarValueForSwapPostEffect(
+                        gpu::CommandProcessor::SwapPostEffect::kCmaa2)) {
+    return gpu::CommandProcessor::SwapPostEffect::kCmaa2;
   }
   return gpu::CommandProcessor::SwapPostEffect::kNone;
 }
@@ -552,6 +558,8 @@ void EmulatorWindow::ApplyDisplayConfigForCvars() {
       swap_post_effect = gpu::CommandProcessor::SwapPostEffect::kFxaa;
     } else if (cvars::postprocess_antialiasing == "fxaa_extreme") {
       swap_post_effect = gpu::CommandProcessor::SwapPostEffect::kFxaaExtreme;
+    } else if (cvars::postprocess_antialiasing == "cmaa2") {
+      swap_post_effect = gpu::CommandProcessor::SwapPostEffect::kCmaa2;
     }
     command_processor->SetDesiredSwapPostEffect(swap_post_effect);
   }
