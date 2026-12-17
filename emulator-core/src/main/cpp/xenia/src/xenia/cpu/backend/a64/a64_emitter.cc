@@ -2174,12 +2174,67 @@ uint32_t A64Emitter::BranchTargetBlockIndex(const hir::Instr* instr) const {
   return fpcr_tracker_.ResolveLabelBlock(label->id);
 }
 
+namespace {
+
+// Whether [i] can switch the host FPCR to the VMX mode (EmitWithVmxFpcr /
+// ChangeFpcrMode(FPCRMode::Vmx)). Only the VMX floating-point arithmetic,
+// conversions, compares, max/min and estimate ops do: a function whose only
+// VEC128 traffic is loads, stores, byte swaps, permutes or integer vector ops
+// never leaves the FPU mode, so treating it as a VMX-capable function would
+// only make loop headers and merges untracked and emit needless `msr FPCR`
+// writes (an expensive system-register write on Oryon) before calls and
+// scalar FPU ops.
+bool InstrRequiresVmxFpcr(const hir::Instr* i) {
+  const auto* op = i->opcode;
+  const bool v128_dest = i->dest && i->dest->type == hir::VEC128_TYPE;
+  if (v128_dest && (op == &hir::OPCODE_NEG_info ||
+                    op == &hir::OPCODE_ABS_info ||
+                    op == &hir::OPCODE_MAX_info ||
+                    op == &hir::OPCODE_MIN_info ||
+                    op == &hir::OPCODE_ROUND_info ||
+                    op == &hir::OPCODE_SQRT_info ||
+                    op == &hir::OPCODE_MUL_ADD_info ||
+                    op == &hir::OPCODE_MUL_SUB_info ||
+                    op == &hir::OPCODE_POW2_info ||
+                    op == &hir::OPCODE_LOG2_info ||
+                    op == &hir::OPCODE_RSQRT_info ||
+                    op == &hir::OPCODE_RECIP_info || op == &hir::OPCODE_ADD_info ||
+                    op == &hir::OPCODE_SUB_info || op == &hir::OPCODE_MUL_info ||
+                    op == &hir::OPCODE_DIV_info)) {
+    return true;
+  }
+  if (op == &hir::OPCODE_VECTOR_CONVERT_I2F_info ||
+      op == &hir::OPCODE_VECTOR_CONVERT_F2I_info ||
+      op == &hir::OPCODE_DOT_PRODUCT_3_info ||
+      op == &hir::OPCODE_DOT_PRODUCT_4_info) {
+    return true;
+  }
+  if (op == &hir::OPCODE_VECTOR_ADD_info ||
+      op == &hir::OPCODE_VECTOR_SUB_info) {
+    return (i->flags & 0xFF) == hir::FLOAT32_TYPE;
+  }
+  if (op == &hir::OPCODE_VECTOR_MAX_info ||
+      op == &hir::OPCODE_VECTOR_MIN_info) {
+    return (i->flags >> 8) == hir::FLOAT32_TYPE;
+  }
+  if (op == &hir::OPCODE_VECTOR_COMPARE_EQ_info ||
+      op == &hir::OPCODE_VECTOR_COMPARE_SGT_info ||
+      op == &hir::OPCODE_VECTOR_COMPARE_SGE_info ||
+      op == &hir::OPCODE_VECTOR_COMPARE_UGT_info ||
+      op == &hir::OPCODE_VECTOR_COMPARE_UGE_info) {
+    return i->flags == hir::FLOAT32_TYPE;
+  }
+  return false;
+}
+
+}  // namespace
+
 void A64Emitter::ScanFpcrEdges(hir::HIRBuilder* builder) {
   // Count each block's incoming edges using flat vectors indexed by block
-  // ordinal and label ID, and note whether the function touches VEC128 at all
-  // (edge fc0ed6e81, df7d6d95d). A branch lands on the block whose label list
-  // holds its label - where Emit binds it - which keeps this right even if a
-  // pass left Label::block stale.
+  // ordinal and label ID, and note whether the function can enter the VMX FPCR
+  // mode (edge fc0ed6e81, df7d6d95d). A branch lands on the block whose label
+  // list holds its label - where Emit binds it - which keeps this right even
+  // if a pass left Label::block stale.
   uint32_t block_count = 0;
   uint32_t max_label_id = 0;
   bool has_labels = false;
@@ -2194,22 +2249,8 @@ void A64Emitter::ScanFpcrEdges(hir::HIRBuilder* builder) {
     }
     if (!function_has_vmx) {
       for (auto* i = b->instr_head; i; i = i->next) {
-        if (i->dest && i->dest->type == hir::VEC128_TYPE) {
+        if (InstrRequiresVmxFpcr(i)) {
           function_has_vmx = true;
-          break;
-        }
-        const uint32_t sig = i->opcode->signature;
-        const hir::Instr::Op* ops[3] = {&i->src1, &i->src2, &i->src3};
-        for (int k = 0; k < 3; ++k) {
-          auto t = static_cast<hir::OpcodeSignatureType>((sig >> (3 * (k + 1))) &
-                                                         0x7);
-          if (t == hir::OPCODE_SIG_TYPE_V && ops[k]->value &&
-              ops[k]->value->type == hir::VEC128_TYPE) {
-            function_has_vmx = true;
-            break;
-          }
-        }
-        if (function_has_vmx) {
           break;
         }
       }
