@@ -69,6 +69,11 @@ class ConfigHandle private constructor(
         is Setting.Text -> putString(s.section, s.name, raw)
     }
 
+    /** Writes a cvar the settings schema does not list (the in-game live options, which live in
+     *  the core and are only changed from the in-game menu) in the canonical shape the native
+     *  side re-infers: "true"/"false", an integer, or verbatim text. */
+    fun putRaw(section: String, name: String, raw: String) = save(section, name, raw)
+
     private fun save(section: String, name: String, value: String) {
         checkOpen()
         config.save_config_entry(tag(section, name), value)
