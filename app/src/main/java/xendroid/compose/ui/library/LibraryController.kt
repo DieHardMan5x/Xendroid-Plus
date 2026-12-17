@@ -59,6 +59,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -66,6 +67,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import xendroid.compose.R
@@ -212,14 +214,39 @@ fun LibraryController(
                             if (!portrait) Text(gamertag ?: nav.gamertag.orEmpty(), style = XdText.labelSm, color = c.fg2, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
-                    Column(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.Center) {
+                    BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
                         if (games.isEmpty()) {
-                            XdEmpty(stringResource(R.string.xd_lib_empty_tab))
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                XdEmpty(stringResource(R.string.xd_lib_empty_tab))
+                            }
                         } else {
-                            Carousel(games, index, artOf, data, portrait, carousel,
-                                onIndex = { onFocusedId(games[it].stableId) },
-                                onPlay = onPlay, onOpen = onOpen)
-                            if (game != null) GameInfo(game, data, lastSession(game), patches(game), portrait, preparing, onPlay, onOpen)
+                            // Landscape has little height between the tabs and the hints, so on a wide
+                            // screen the game's information sits beside the cover instead of under it.
+                            val beside = !portrait && maxWidth >= 600.dp
+                            if (beside) {
+                                val carouselHeight = (maxHeight - 8.dp).coerceIn(140.dp, 254.dp)
+                                Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
+                                    Carousel(games, index, artOf, data, portrait, carousel, carouselHeight,
+                                        onIndex = { onFocusedId(games[it].stableId) },
+                                        onPlay = onPlay, onOpen = onOpen, modifier = Modifier.weight(0.5f))
+                                    if (game != null) GameInfo(game, data, lastSession(game), patches(game), portrait, preparing, onPlay, onOpen,
+                                        modifier = Modifier.weight(0.5f), stacked = true)
+                                }
+                            } else {
+                                // Narrow landscape: shrink the carousel to what the information leaves.
+                                val density = LocalDensity.current
+                                var infoHeightPx by remember { mutableStateOf(0) }
+                                val infoHeight = with(density) { infoHeightPx.toDp() }
+                                val carouselHeight = if (portrait) 350.dp
+                                else (maxHeight - infoHeight - 8.dp).coerceIn(140.dp, 254.dp)
+                                Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center) {
+                                    Carousel(games, index, artOf, data, portrait, carousel, carouselHeight,
+                                        onIndex = { onFocusedId(games[it].stableId) },
+                                        onPlay = onPlay, onOpen = onOpen, modifier = Modifier.fillMaxWidth())
+                                    if (game != null) GameInfo(game, data, lastSession(game), patches(game), portrait, preparing, onPlay, onOpen,
+                                        modifier = Modifier.onSizeChanged { infoHeightPx = it.height })
+                                }
+                            }
                         }
                     }
                 }
@@ -268,14 +295,17 @@ private fun Carousel(
     data: LibraryData,
     portrait: Boolean,
     focusRequester: FocusRequester,
+    height: Dp,
     onIndex: (Int) -> Unit,
     onPlay: (Game) -> Unit,
     onOpen: (Game) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val c = Xd.colors
     val reduced = rememberReducedMotion()
-    val itemW = if (portrait) 240.dp else 178.dp
-    val step = itemW - (if (portrait) 72.dp else 44.dp)
+    // The cover is 3:4; keep the card inside the carousel when landscape has to make it shorter.
+    val itemW = if (portrait) 240.dp else ((height - 16.dp) * 0.75f).coerceIn(96.dp, 178.dp)
+    val step = if (portrait) itemW - 72.dp else itemW * (134f / 178f)
     val animated by animateFloatAsState(
         index.toFloat(),
         animationSpec = if (reduced) snap() else tween(XdMotion.CAROUSEL_MS),
@@ -285,7 +315,7 @@ private fun Carousel(
     var focused by remember { mutableStateOf(false) }
     val stepPx = with(LocalDensity.current) { step.toPx() }
     Box(
-        Modifier.fillMaxWidth().height(if (portrait) 350.dp else 254.dp)
+        modifier.height(height)
             .focusRequester(focusRequester)
             .onFocusChanged { focused = it.isFocused }
             .onPreviewKeyEvent { e ->
@@ -351,6 +381,8 @@ private fun GameInfo(
     preparing: Boolean,
     onPlay: (Game) -> Unit,
     onOpen: (Game) -> Unit,
+    modifier: Modifier = Modifier,
+    stacked: Boolean = portrait,
 ) {
     val c = Xd.colors
     val played = data.played(game)
@@ -367,8 +399,9 @@ private fun GameInfo(
             }
         }
     }
-    if (portrait) {
-        Column(Modifier.fillMaxWidth().padding(start = 22.dp, end = 22.dp, top = 14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    if (stacked) {
+        Column(modifier.fillMaxWidth().padding(start = if (portrait) 22.dp else 12.dp, end = 24.dp, top = if (portrait) 14.dp else 0.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)) {
             content()
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 XdButton(stringResource(R.string.lib_play), { onPlay(game) }, kind = XdButtonKind.PRIMARY, icon = XdIcons.play, enabled = !preparing, modifier = Modifier.weight(1f))
@@ -376,7 +409,7 @@ private fun GameInfo(
             }
         }
     } else {
-        Row(Modifier.fillMaxWidth().heightIn(min = 58.dp).padding(start = 24.dp, end = 24.dp, top = 4.dp),
+        Row(modifier.fillMaxWidth().heightIn(min = 58.dp).padding(start = 24.dp, end = 24.dp, top = 4.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(18.dp)) {
             Box(Modifier.weight(1f)) { content() }
             XdButton(stringResource(R.string.lib_play), { onPlay(game) }, kind = XdButtonKind.PRIMARY, icon = XdIcons.play, enabled = !preparing)
