@@ -43,6 +43,11 @@ uint64_t guest_system_time_base_ = Clock::QueryHostSystemTime();
 // Split in numerator (first) and denominator (second).
 // Computed by RecomputeGuestTickScalar.
 std::pair<uint64_t, uint64_t> guest_tick_ratio_ = std::make_pair(1, 1);
+// Fractional remainder (in numerator units, < guest_tick_ratio_.second) of the
+// host-to-guest tick conversion. Carried across updates so that frequent
+// QueryGuestTickCount() calls (guest timer polling, safepoints, HLE clock
+// reads) don't truncate away time and slow the guest clock down.
+uint64_t guest_tick_remainder_ = 0;
 
 // Native guest ticks.
 uint64_t last_guest_tick_count_ = 0;
@@ -77,6 +82,36 @@ void RecomputeGuestTickScalar() {
   std::lock_guard<tick_mutex_type> lock(tick_mutex_);
   guest_tick_ratio_ =
       ComputeGuestTickRatio(guest_tick_frequency_, guest_time_scalar_);
+  guest_tick_remainder_ = 0;
+}
+
+// Advances the guest tick counter to host_tick_count, carrying the fractional
+// remainder so the guest clock stays exactly at guest_tick_frequency_ ticks per
+// host second no matter how often it is polled. tick_mutex_ must be held.
+static void AdvanceGuestClockLocked(uint64_t host_tick_count) {
+  if (host_tick_count <= last_host_tick_count_) {
+    if (host_tick_count < last_host_tick_count_) {
+      last_host_tick_count_ = host_tick_count;
+    }
+    return;
+  }
+  const uint64_t host_tick_delta = host_tick_count - last_host_tick_count_;
+  last_host_tick_count_ = host_tick_count;
+#if defined(__SIZEOF_INT128__)
+  const unsigned __int128 prod =
+      static_cast<unsigned __int128>(host_tick_delta) *
+          guest_tick_ratio_.first +
+      guest_tick_remainder_;
+  const uint64_t guest_tick_delta =
+      static_cast<uint64_t>(prod / guest_tick_ratio_.second);
+  guest_tick_remainder_ =
+      static_cast<uint64_t>(prod % guest_tick_ratio_.second);
+  last_guest_tick_count_ += guest_tick_delta;
+#else
+  last_guest_tick_count_ += ClockMulDiv64(host_tick_delta,
+                                          guest_tick_ratio_.first,
+                                          guest_tick_ratio_.second);
+#endif
 }
 
 // Update the guest timer for all threads.
@@ -100,13 +135,7 @@ uint64_t UpdateGuestClock() {
       return last_guest_tick_count_;
     }
     // Translate host tick count to guest tick count.
-    uint64_t host_tick_delta = host_tick_count > last_host_tick_count_
-                                   ? host_tick_count - last_host_tick_count_
-                                   : 0;
-    last_host_tick_count_ = host_tick_count;
-    uint64_t guest_tick_delta = ClockMulDiv64(
-        host_tick_delta, guest_tick_ratio_.first, guest_tick_ratio_.second);
-    last_guest_tick_count_ += guest_tick_delta;
+    AdvanceGuestClockLocked(host_tick_count);
     return last_guest_tick_count_;
   } else {
     // Wait until another thread has finished updating the clock.
@@ -220,17 +249,12 @@ void Clock::HoldGuestTime(bool hold) {
       return;
     }
     if (!cvars::clock_no_scaling) {
-      const uint64_t host_tick_delta =
-          host_tick_count > last_host_tick_count_
-              ? host_tick_count - last_host_tick_count_
-              : 0;
-      last_guest_tick_count_ += ClockMulDiv64(
-          host_tick_delta, guest_tick_ratio_.first, guest_tick_ratio_.second);
+      AdvanceGuestClockLocked(host_tick_count);
     } else {
       held_host_tick_count_ = host_tick_count;
       held_host_system_time_ = host_system_time;
+      last_host_tick_count_ = host_tick_count;
     }
-    last_host_tick_count_ = host_tick_count;
   } else {
     if (!guest_time_hold_counter_.Release()) {
       return;
@@ -272,12 +296,7 @@ Clock::SavedState Clock::SaveState() {
     out.system_time_base = eff_sys > sys_offset ? (eff_sys - sys_offset) : 0;
   } else {
     if (!guest_time_hold_counter_.is_held()) {
-      const uint64_t host_tick_delta =
-          host_tick > last_host_tick_count_ ? host_tick - last_host_tick_count_
-                                            : 0;
-      last_guest_tick_count_ += ClockMulDiv64(
-          host_tick_delta, guest_tick_ratio_.first, guest_tick_ratio_.second);
-      last_host_tick_count_ = host_tick;
+      AdvanceGuestClockLocked(host_tick);
     }
     out.guest_tick_count = last_guest_tick_count_;
   }
@@ -294,6 +313,7 @@ void Clock::RestoreState(const SavedState& state) {
   guest_time_scalar_ = scalar;
   guest_tick_frequency_ = freq;
   guest_tick_ratio_ = ratio;
+  guest_tick_remainder_ = 0;
   guest_system_time_base_ = state.system_time_base;
   last_guest_tick_count_ = state.guest_tick_count;
   last_host_tick_count_ = host_tick;

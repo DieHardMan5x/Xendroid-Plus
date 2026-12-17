@@ -181,6 +181,14 @@ X_STATUS GraphicsSystem::Setup(cpu::Processor* processor,
             pacer.Start(Clock::QueryGuestTickCount());
             bool vblank_borrowed = false;
             constexpr double duration_scalar = 1.0;
+            uint64_t vblank_stat_prev_tick = 0;
+            uint64_t vblank_stat_sum_interval_ns = 0;
+            uint64_t vblank_stat_max_interval_ns = 0;
+            uint64_t vblank_stat_sum_late_ns = 0;
+            uint32_t vblank_stat_count = 0;
+            uint64_t vblank_stat_window_start_ns = 0;
+            uint64_t vblank_stat_win_start_tick = 0;
+            uint64_t vblank_stat_win_start_guest = 0;
 #endif
 
             while (frame_limiter_worker_running_) {
@@ -230,8 +238,17 @@ X_STATUS GraphicsSystem::Setup(cpu::Processor* processor,
                 // Keep Plus's absolute grid (including remainder and stall
                 // recovery). A live ZeroFG pull may borrow the next grid point;
                 // the next step.fire repays it instead of raising a second ISR.
-                const uint64_t tick_freq = Clock::guest_tick_frequency();
-                const uint64_t current_time = Clock::QueryGuestTickCount();
+                const bool host_clock = cvars::guest_vblank_host_clock;
+                const uint64_t tick_freq =
+                    host_clock ? 1000000000ull
+                               : Clock::guest_tick_frequency();
+                const uint64_t current_time =
+                    host_clock ? uint64_t(std::chrono::duration_cast<
+                                              std::chrono::nanoseconds>(
+                                              std::chrono::steady_clock::now()
+                                                  .time_since_epoch())
+                                              .count())
+                               : Clock::QueryGuestTickCount();
                 const VblankPacer::Step step =
                     pacer.Advance(current_time, tick_freq, vblank_hz);
                 const bool pull_live = command_processor_ &&
@@ -248,6 +265,73 @@ X_STATUS GraphicsSystem::Setup(cpu::Processor* processor,
                     MarkVblank();
                     TakeVblankPull();
                     raised_regular = true;
+                  }
+                }
+                if (cvars::log_vblank_hz_stats && raised_regular) {
+                  const uint64_t now_ns = uint64_t(
+                      std::chrono::duration_cast<std::chrono::nanoseconds>(
+                          std::chrono::steady_clock::now().time_since_epoch())
+                          .count());
+                  const double tick_to_ns =
+                      tick_freq ? (1e9 / static_cast<double>(tick_freq)) : 0.0;
+                  const uint64_t late_ns =
+                      current_time > step.deadline
+                          ? uint64_t(double(current_time - step.deadline) *
+                                     tick_to_ns)
+                          : 0;
+                  if (vblank_stat_prev_tick &&
+                      current_time > vblank_stat_prev_tick) {
+                    const uint64_t interval_ns = uint64_t(
+                        double(current_time - vblank_stat_prev_tick) *
+                        tick_to_ns);
+                    vblank_stat_sum_interval_ns += interval_ns;
+                    vblank_stat_max_interval_ns =
+                        std::max(vblank_stat_max_interval_ns, interval_ns);
+                  }
+                  vblank_stat_sum_late_ns += late_ns;
+                  vblank_stat_prev_tick = current_time;
+                  ++vblank_stat_count;
+                  const uint64_t end_guest_tick =
+                      Clock::QueryGuestTickCount();
+                  if (!vblank_stat_window_start_ns) {
+                    vblank_stat_window_start_ns = now_ns;
+                    vblank_stat_win_start_tick = current_time;
+                    vblank_stat_win_start_guest = end_guest_tick;
+                  } else if (now_ns - vblank_stat_window_start_ns >=
+                             1000000000ull) {
+                    const double secs =
+                        double(now_ns - vblank_stat_window_start_ns) * 1e-9;
+                    const auto ratio = Clock::guest_tick_ratio();
+                    XELOGI(
+                        "VblankHz: {} vblanks in {:.3f}s ({:.2f} Hz) | "
+                        "interval avg {:.3f}ms max {:.3f}ms | wake late avg "
+                        "{:.3f}ms | hz={} host_clock={} | timebase rate "
+                        "{:.0f} Hz | guest rate {:.0f} Hz (ratio {}/{}, "
+                        "guest_freq {}, scalar {:.3f}, hold {}) | rebases={} "
+                        "dropped={}",
+                        vblank_stat_count, secs, vblank_stat_count / secs,
+                        double(vblank_stat_sum_interval_ns) /
+                            vblank_stat_count * 1e-6,
+                        double(vblank_stat_max_interval_ns) * 1e-6,
+                        double(vblank_stat_sum_late_ns) / vblank_stat_count *
+                            1e-6,
+                        vblank_hz, host_clock,
+                        double(current_time - vblank_stat_win_start_tick) /
+                            secs,
+                        double(end_guest_tick - vblank_stat_win_start_guest) /
+                            secs,
+                        ratio.first, ratio.second,
+                        Clock::guest_tick_frequency(),
+                        Clock::guest_time_scalar(),
+                        Clock::GuestTimeHoldCount(), pacer.rebases(),
+                        pacer.dropped());
+                    vblank_stat_sum_interval_ns = 0;
+                    vblank_stat_max_interval_ns = 0;
+                    vblank_stat_sum_late_ns = 0;
+                    vblank_stat_count = 0;
+                    vblank_stat_window_start_ns = now_ns;
+                    vblank_stat_win_start_tick = current_time;
+                    vblank_stat_win_start_guest = end_guest_tick;
                   }
                 }
                 if (!pull_live) {
@@ -276,7 +360,13 @@ X_STATUS GraphicsSystem::Setup(cpu::Processor* processor,
                       pacer.rebases(), pacer.dropped());
                 }
                 {
-                  const uint64_t now = Clock::QueryGuestTickCount();
+                  const uint64_t now =
+                      host_clock ? uint64_t(std::chrono::duration_cast<
+                                                std::chrono::nanoseconds>(
+                                                std::chrono::steady_clock::now()
+                                                    .time_since_epoch())
+                                                .count())
+                                 : Clock::QueryGuestTickCount();
                   uint64_t next = step.next_deadline;
                   if (pull_waiting) {
                     next = std::min(

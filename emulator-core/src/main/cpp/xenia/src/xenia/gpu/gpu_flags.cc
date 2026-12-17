@@ -51,6 +51,24 @@ DEFINE_bool(guest_display_refresh_cap, true,
             "possible.",
             "GPU");
 
+DEFINE_uint32(
+    guest_vblank_hz_override, 0,
+    "Overrides the guest vblank rate in Hz (20-240) for pacing tests. 0 uses "
+    "the console rate (50 Hz PAL / 60 Hz NTSC).",
+    "GPU");
+
+DEFINE_bool(
+    guest_vblank_host_clock, false,
+    "Drive the guest vblank pacer from the host steady clock instead of the "
+    "emulated 50 MHz guest tick clock, so the emulated display refresh is a "
+    "true wall-clock frequency even if the guest clock drifts.",
+    "GPU");
+
+DEFINE_bool(
+    log_vblank_hz_stats, false,
+    "Log the actual guest vblank cadence and wake lateness once per second.",
+    "GPU");
+
 DEFINE_bool(
     wait_reg_mem_backoff, true,
     "Re-check an unmet PM4_WAIT_REG_MEM condition after short sleeps growing "
@@ -162,7 +180,13 @@ DEFINE_double(
     "Values around 0.90 are a good starting point for subtle tuning.",
     "GPU");
 
-uint32_t GetGuestVblankRateHz() { return cvars::use_50Hz_mode ? 50 : 60; }
+uint32_t GetGuestVblankRateHz() {
+  const uint32_t override_hz = cvars::guest_vblank_hz_override;
+  if (override_hz >= 20 && override_hz <= 240) {
+    return override_hz;
+  }
+  return cvars::use_50Hz_mode ? 50 : 60;
+}
 
 DEFINE_bool(
     gpu_debug_markers, false,

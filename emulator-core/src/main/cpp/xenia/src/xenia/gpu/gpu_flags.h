@@ -17,6 +17,9 @@ DECLARE_bool(trace_gpu_stream);
 DECLARE_path(dump_shaders);
 
 DECLARE_bool(guest_display_refresh_cap);
+DECLARE_uint32(guest_vblank_hz_override);
+DECLARE_bool(guest_vblank_host_clock);
+DECLARE_bool(log_vblank_hz_stats);
 
 DECLARE_bool(wait_reg_mem_backoff);
 DECLARE_int32(wait_reg_mem_backoff_max_us);
