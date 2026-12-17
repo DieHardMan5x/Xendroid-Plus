@@ -32,6 +32,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import xendroid.compose.R
 import xendroid.compose.settings.GameOverridesIndex
@@ -266,6 +267,8 @@ private fun Summary(
 ) {
     val c = Xd.colors
     val context = LocalContext.current
+    val toast = LocalXdToast.current
+    val scope = rememberCoroutineScope()
     val changed = SettingsSchema.allSettings.filter { it !is Setting.Action || it.name == "vulkan_lib_path" }.filter { editing.changed(it) }
     var lastDriver by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(Unit) {
@@ -292,11 +295,24 @@ private fun Summary(
                 if (gameValues.isEmpty()) Text(stringResource(R.string.xd_set_summary_no_games), style = XdText.note, color = c.fg3)
                 gameValues.entries.forEachIndexed { i, (title, own) ->
                     val names = own.keys.mapNotNull { SettingsSchema.byKey[it] }.map { settingTitle(it) }
-                    XdListRow(links.gameName(title) ?: title, divider = i < gameValues.size - 1,
-                        lead = { GameThumb(links.gameArt(title), links.gameName(title) ?: title) },
+                    val gameName = links.gameName(title) ?: title
+                    XdListRow(gameName, divider = i < gameValues.size - 1,
+                        lead = { GameThumb(links.gameArt(title), gameName) },
                         subtitle = names.take(4).joinToString(" · ") + if (names.size > 4) " · +${names.size - 4}" else "") {
+                        XdButton(stringResource(R.string.xd_set_summary_reset), {
+                            scope.launch {
+                                runCatching { vm.clearGameOverrides(title) }.onSuccess { before ->
+                                    if (before != null) {
+                                        toast.show(context.getString(R.string.xd_set_summary_reset_done, gameName),
+                                            context.getString(R.string.xd_undo)) {
+                                            scope.launch { runCatching { vm.restoreGameOverrides(title, before) } }
+                                        }
+                                    }
+                                }.onFailure { toast.show(context.getString(R.string.xd_set_summary_reset_failed, gameName)) }
+                            }
+                        }, size = XdButtonSize.SM, kind = XdButtonKind.GHOST, icon = XdIcons.reset)
                         if (links.onGameSettings != null && links.gameName(title) != null) {
-                            XdButton(stringResource(R.string.xd_data_open), { links.onGameSettings.invoke(title) }, size = XdButtonSize.SM, kind = XdButtonKind.GHOST)
+                            XdButton(stringResource(R.string.xd_data_open), { links.onGameSettings.invoke(title) }, size = XdButtonSize.SM, kind = XdButtonKind.GHOST, icon = XdIcons.gear)
                         }
                     }
                 }
@@ -342,7 +358,7 @@ private fun OverridingSheet(s: Setting, gameValues: Map<String, Map<String, Stri
                     subtitle = stringResource(R.string.xd_set_overriding_uses, valueLabel(s, own.getValue(s.key)))) {
                     if (links.onGameSettings != null && links.gameName(title) != null) {
                         XdButton(stringResource(R.string.xd_set_overriding_open), { onDismiss(); links.onGameSettings.invoke(title) },
-                            size = XdButtonSize.SM, kind = XdButtonKind.GHOST)
+                            size = XdButtonSize.SM, kind = XdButtonKind.GHOST, icon = XdIcons.gear)
                     }
                 }
             }
