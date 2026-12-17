@@ -148,16 +148,16 @@
     <string name="host_changes_global">Agora são os ajustes de todos os jogos</string>
     <string name="host_changes_not_saved">Não deu para guardar a mudança para este jogo; ela vale nesta sessão</string>
     <plurals name="menu_saved_line">
-        <item quantity="one">Guardado para %2$s: %1$d mudança</item>
-        <item quantity="other">Guardado para %2$s: %1$d mudanças</item>
+        <item quantity="one">Salvo para %2$s: %1$d mudança</item>
+        <item quantity="other">Salvo para %2$s: %1$d mudanças</item>
     </plurals>
     <plurals name="menu_undo_note">
         <item quantity="one">%1$d mudança nesta sessão</item>
         <item quantity="other">%1$d mudanças nesta sessão</item>
     </plurals>
     <plurals name="menu_saved_chip">
-        <item quantity="one">%1$d guardada</item>
-        <item quantity="other">%1$d guardadas</item>
+        <item quantity="one">%1$d mudança salva</item>
+        <item quantity="other">%1$d mudanças salvas</item>
     </plurals>
     <string name="menu_group_gpu">Desempenho da GPU</string>
     <string name="menu_t_smooth_shaders">Shaders sem travadas</string>
