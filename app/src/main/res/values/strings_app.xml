@@ -28,6 +28,9 @@
     <string name="xd_set_summary_default">Default</string>
     <string name="xd_set_summary_games">Games with their own settings</string>
     <string name="xd_set_summary_no_games">No game changes a setting of its own.</string>
+    <string name="xd_set_summary_reset">Reset</string>
+    <string name="xd_set_summary_reset_done">%1$s now uses the global settings</string>
+    <string name="xd_set_summary_reset_failed">Could not reset the settings of %1$s</string>
     <string name="xd_set_interface">Interface</string>
     <string name="xd_set_interface_lead">For the whole app, not for the games.</string>
     <string name="xd_set_language">Language</string>

@@ -28,6 +28,9 @@
     <string name="xd_set_summary_default">Padrão</string>
     <string name="xd_set_summary_games">Jogos com ajustes próprios</string>
     <string name="xd_set_summary_no_games">Nenhum jogo muda um ajuste próprio.</string>
+    <string name="xd_set_summary_reset">Redefinir</string>
+    <string name="xd_set_summary_reset_done">%1$s agora usa os ajustes globais</string>
+    <string name="xd_set_summary_reset_failed">Não foi possível redefinir os ajustes de %1$s</string>
     <string name="xd_set_interface">Interface</string>
     <string name="xd_set_interface_lead">Valem para o app inteiro, não para os jogos.</string>
     <string name="xd_set_language">Idioma</string>

@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import xendroid.compose.core.EmulatorRuntime
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -39,6 +40,28 @@ class SettingsViewModel(
             // Read through the native config: load it first, as load() does.
             runCatching { EmulatorRuntime.ensureLoaded(); index.read() }.onSuccess { _gameValues.value = it }
                 .onFailure { Log.w("SettingsViewModel", "Reading the games' own settings failed", it) }
+        }
+    }
+
+    /** Removes a game's whole own-settings file (all custom settings, schema or in-game only) and
+     *  refreshes the summary. Returns the previous file text for Undo, or null when there was none. */
+    suspend fun clearGameOverrides(titleId: String): String? {
+        val index = gameIndex ?: return null
+        return withContext(Dispatchers.IO) {
+            EmulatorRuntime.ensureLoaded()
+            val before = index.clear(titleId) ?: return@withContext null
+            _gameValues.value = runCatching { index.read() }.getOrDefault(_gameValues.value)
+            before
+        }
+    }
+
+    /** Undoes [clearGameOverrides]: writes the previous file text back and refreshes the summary. */
+    suspend fun restoreGameOverrides(titleId: String, previous: String?) {
+        val index = gameIndex ?: return
+        withContext(Dispatchers.IO) {
+            EmulatorRuntime.ensureLoaded()
+            index.restore(titleId, previous)
+            runCatching { index.read() }.onSuccess { _gameValues.value = it }
         }
     }
 
