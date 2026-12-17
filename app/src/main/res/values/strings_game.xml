@@ -146,7 +146,7 @@
     <string name="menu_open_tip">To open the menu: Back (edge swipe or button), swipe in from the left edge, or the controller\'s Guide button.</string>
     <string name="host_changes_undone">This session\'s changes undone</string>
     <string name="host_changes_global">Now the settings of every game</string>
-    <string name="host_changes_not_saved">Could not keep the change for this game; it lasts this session</string>
+    <string name="host_changes_not_saved">Couldn\'t save this setting for this game. It still applies until you exit the game.</string>
     <plurals name="menu_saved_line">
         <item quantity="one">Kept for %2$s: %1$d change</item>
         <item quantity="other">Kept for %2$s: %1$d changes</item>

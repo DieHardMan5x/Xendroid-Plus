@@ -146,7 +146,7 @@
     <string name="menu_open_tip">Para abrir o menu: Voltar (gesto da borda ou botão), deslizar a partir da borda esquerda ou o botão Guia do controle.</string>
     <string name="host_changes_undone">Mudanças desta sessão desfeitas</string>
     <string name="host_changes_global">Agora são os ajustes de todos os jogos</string>
-    <string name="host_changes_not_saved">Não deu para guardar a mudança para este jogo; ela vale nesta sessão</string>
+    <string name="host_changes_not_saved">Não foi possível salvar esta configuração para este jogo. Ela continua valendo até você sair do jogo.</string>
     <plurals name="menu_saved_line">
         <item quantity="one">Guardado para %2$s: %1$d mudança</item>
         <item quantity="other">Guardado para %2$s: %1$d mudanças</item>

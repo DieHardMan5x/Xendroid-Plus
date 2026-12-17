@@ -138,7 +138,7 @@ class InGameChangesStore(private val config: ConfigStore, private val prefs: InG
         if (cvars.isNotEmpty()) config.editGameConfig(titleId) { handle ->
             cvars.forEach { (key, raw) ->
                 val (section, name) = key.split('|', limit = 2)
-                if (raw == null) handle.remove(section, name) else handle.putSetting(SettingsSchema.byKey.getValue(key), raw)
+                if (raw == null) handle.remove(section, name) else handle.putCvar(key, section, name, raw)
             }
         }
     }
@@ -147,7 +147,15 @@ class InGameChangesStore(private val config: ConfigStore, private val prefs: InG
         val (app, cvars) = values.entries.partition { it.key.startsWith(InGameChanges.APP) }
         if (app.isNotEmpty()) prefs.writeGlobal(app.associate { it.key to it.value })
         if (cvars.isNotEmpty()) config.editLiveConfig { handle ->
-            cvars.forEach { (key, raw) -> handle.putSetting(SettingsSchema.byKey.getValue(key), raw) }
+            cvars.forEach { (key, raw) ->
+                val (section, name) = key.split('|', limit = 2)
+                handle.putCvar(key, section, name, raw)
+            }
         }
     }
+
+    /** In-game menu keys can be core cvars with no SettingsSchema entry (the GPU live options:
+     *  shading rate, 4x MSAA as 2x, cut-out transparency); those are written raw. */
+    private fun ConfigHandle.putCvar(key: String, section: String, name: String, raw: String) =
+        SettingsSchema.byKey[key]?.let { putSetting(it, raw) } ?: putRaw(section, name, raw)
 }
