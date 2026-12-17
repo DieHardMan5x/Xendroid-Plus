@@ -97,6 +97,7 @@ import xendroid.compose.ui.design.XdText
 import xendroid.compose.ui.design.XdTextInput
 import xendroid.compose.ui.design.focusMoveSound
 import xendroid.compose.ui.design.focusRing
+import xendroid.compose.ui.design.tapOnly
 import xendroid.compose.ui.design.xdRound
 
 // ------------------------------------------------------------------ data
@@ -665,19 +666,24 @@ fun XdControllerSettingRow(s: Setting, editing: SettingsEditing, modifier: Modif
             is Setting.Action -> if (s.name == "dump_session_logs") ExportLogsButton()
                 else Text(valueLabel(s, raw), style = XdText.label, color = c.fg)
             else -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                ArrowBox(XdIcons.chevL)
+                ArrowBox(XdIcons.chevL, onClick = if (dependency == null) ({ step(-1, false) }) else null)
                 Text(valueLabel(s, raw), style = XdText.label, color = c.fg, maxLines = 1, overflow = TextOverflow.Ellipsis,
                     textAlign = androidx.compose.ui.text.style.TextAlign.Center, modifier = Modifier.widthIn(min = 84.dp, max = 170.dp))
-                ArrowBox(XdIcons.chevR)
+                ArrowBox(XdIcons.chevR, onClick = if (dependency == null) ({ step(1, false) }) else null)
             }
         }
     }
 }
 
 @Composable
-private fun ArrowBox(icon: androidx.compose.ui.graphics.vector.ImageVector) {
+private fun ArrowBox(icon: androidx.compose.ui.graphics.vector.ImageVector, onClick: (() -> Unit)? = null) {
     val c = Xd.colors
-    Box(Modifier.size(30.dp).clip(xdRound(9.dp)).background(c.s2), contentAlignment = Alignment.Center) {
+    val shape = xdRound(9.dp)
+    Box(
+        Modifier.size(30.dp).clip(shape).background(c.s2)
+            .then(if (onClick != null) Modifier.tapOnly(onClick) else Modifier),
+        contentAlignment = Alignment.Center,
+    ) {
         Icon(icon, null, Modifier.size(16.dp), tint = c.fg2)
     }
 }
@@ -753,10 +759,10 @@ fun XdResolutionRow(editing: SettingsEditing, compact: Boolean, modifier: Modifi
                 Text(stringResource(R.string.xd_set_resolution), style = XdText.label.copy(fontSize = 14.5.sp), color = c.fg)
                 Text(stringResource(R.string.xd_set_resolution_desc), style = XdText.tiny, color = c.fg3)
             }
-            ArrowBox(XdIcons.chevL)
+            ArrowBox(XdIcons.chevL, onClick = { stepped(x, vx, -1, false)?.let(set) })
             Text(if (vx == vy) "${vx}x" else stringResource(R.string.xd_set_mixed), style = XdText.label, color = c.fg,
                 textAlign = androidx.compose.ui.text.style.TextAlign.Center, modifier = Modifier.widthIn(min = 84.dp))
-            ArrowBox(XdIcons.chevR)
+            ArrowBox(XdIcons.chevR, onClick = { stepped(x, vx, 1, false)?.let(set) })
         }
         return
     }
