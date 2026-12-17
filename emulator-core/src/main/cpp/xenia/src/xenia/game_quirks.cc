@@ -599,6 +599,18 @@ static const Quirk kQuirks[] = {
     // for one frame (white bars at the lake, dark overlays in the cave).
     {0x4D5307F1, "shared_memory_preserve_gpu_writes", true,
      "CPU writes keep GPU-written memexport pages in guest memory"},
+    // Fable II's guest cores poll the time base (mftb) from timing loops:
+    // the ARM64 generic counter (CNTVCT_EL0) serves the 50 MHz guest tick
+    // without a clock_gettime syscall on every read.
+    {0x4D5307F1, "clock_source_raw", true,
+     "guest time base from the ARM64 counter, no clock_gettime per read"},
+    // Fable II's scene vertex shaders round sums and products toward zero in
+    // software (the Xenos behavior), spread over ~2M vertices a frame.
+    // Rounding to nearest instead (the host FPU's) took the fence scene from
+    // 49 to 55 fps with the same image - like Gears of War 3 below, a
+    // per-title choice validated visually.
+    {0x4D5307F1, "alu_round_toward_zero", false,
+     "vertex math rounds to nearest instead of software toward-zero"},
     // Spider-Man titles: screen-space / post-FX quads outside [0, 1] clip Z
     // require depth clamping rather than near/far clipping. Near plane clipping
     // drops the alpha some passes of Shattered Dimensions rely on (Xenia Edge
