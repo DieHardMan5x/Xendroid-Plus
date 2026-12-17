@@ -1056,7 +1056,10 @@ private fun MenuRow(
     val pick by animateFloatAsState(if (visualFocus) 1f else 0f, tween(durationMillis = 110), label = "menuRow")
     val lit = c.acc.copy(alpha = if (XdSkin.x360) 0.4f else 0.2f).compositeOver(c.solid(c.s1))
     Column(
-        modifier.fillMaxWidth().heightIn(min = 48.dp)
+        // No fixed minimum height: a row with only a title is as tall as its content (and its
+        // trailing chevron sits on the title's centre line) while rows with a subtitle or a
+        // control grow to fit them.
+        modifier.fillMaxWidth()
             // U02: the controller's highlight is the screen reader's "selected", for the row and its title.
             .semantics(mergeDescendants = true) { this.selected = selected }
             .clip(shape)
