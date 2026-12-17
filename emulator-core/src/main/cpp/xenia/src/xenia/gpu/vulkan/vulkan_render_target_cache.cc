@@ -1518,9 +1518,21 @@ bool VulkanRenderTargetCache::Initialize(uint32_t shared_memory_binding_count) {
     msaa_2x_no_attachments_supported_ = false;
   }
 
-  msaa_single_sample_storage_ =
+  // Not supported with draw resolution scaling: the resolution-scaled
+  // resolves of the second tiling band read back corrupted data when the
+  // multisampled targets are stored single-sampled (blue band across the top
+  // of the frame at 2x in Fable II), both on the direct host resolve and on
+  // the staged resolve path. Keep native MSAA storage when scaling is active.
+  const bool msaa_single_sample_storage_requested =
       cvars::vulkan_msaa_single_sample_storage &&
       path_ == Path::kHostRenderTargets;
+  msaa_single_sample_storage_ =
+      msaa_single_sample_storage_requested && !IsDrawResolutionScaled();
+  if (msaa_single_sample_storage_requested && !msaa_single_sample_storage_) {
+    XELOGI(
+        "VulkanRenderTargetCache: vulkan_msaa_single_sample_storage is not "
+        "supported with draw resolution scaling, keeping native MSAA storage");
+  }
   const bool non_turnip_mobile_tiler = IsNonTurnipMobileTiler(
       uint32_t(device_properties.driverID), device_properties.vendorID);
   msaa_4x_as_2x2_ = cvars::vulkan_msaa_4x_as_2x2 &&
