@@ -569,6 +569,18 @@ static const Quirk kQuirks[] = {
     // quantization in the pixel shader to avoid transparent/missing ground.
     {0x4D5307F1, "depth_float24_convert_in_pixel_shader", true,
      "float24 depth quantization prevents transparent terrain"},
+    // Fable II's guest cores poll the time base (mftb) from timing loops:
+    // the ARM64 generic counter (CNTVCT_EL0) serves the 50 MHz guest tick
+    // without a clock_gettime syscall on every read.
+    {0x4D5307F1, "clock_source_raw", true,
+     "guest time base from the ARM64 counter, no clock_gettime per read"},
+    // Fable II's scene vertex shaders round sums and products toward zero in
+    // software (the Xenos behavior), spread over ~2M vertices a frame.
+    // Rounding to nearest instead (the host FPU's) took the fence scene from
+    // 49 to 55 fps with the same image - like Gears of War 3 below, a
+    // per-title choice validated visually.
+    {0x4D5307F1, "alu_round_toward_zero", false,
+     "vertex math rounds to nearest instead of software toward-zero"},
     // Spider-Man titles: screen-space / post-FX quads outside [0, 1] clip Z
     // require depth clamping rather than near/far clipping.
     {0x4156081C, "vulkan_depth_clamp_without_depth", true,
