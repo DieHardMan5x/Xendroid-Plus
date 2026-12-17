@@ -148,16 +148,16 @@
     <string name="host_changes_global">Now the settings of every game</string>
     <string name="host_changes_not_saved">Couldn\'t save this setting for this game. It still applies until you exit the game.</string>
     <plurals name="menu_saved_line">
-        <item quantity="one">Kept for %2$s: %1$d change</item>
-        <item quantity="other">Kept for %2$s: %1$d changes</item>
+        <item quantity="one">Saved for %2$s: %1$d change</item>
+        <item quantity="other">Saved for %2$s: %1$d changes</item>
     </plurals>
     <plurals name="menu_undo_note">
         <item quantity="one">%1$d change this session</item>
         <item quantity="other">%1$d changes this session</item>
     </plurals>
     <plurals name="menu_saved_chip">
-        <item quantity="one">%1$d kept</item>
-        <item quantity="other">%1$d kept</item>
+        <item quantity="one">%1$d saved change</item>
+        <item quantity="other">%1$d saved changes</item>
     </plurals>
     <string name="menu_group_gpu">GPU performance</string>
     <string name="menu_t_smooth_shaders">Shaders without stutter</string>
