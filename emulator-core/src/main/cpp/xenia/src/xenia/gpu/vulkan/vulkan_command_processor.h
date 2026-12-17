@@ -719,10 +719,21 @@ inline bool ShouldSyncUmaResolve(bool mapped_sync_readback,
                                  bool stall_after_copy, bool prev_write,
                                  bool force_reseed, bool readback_resolve_sync,
                                  bool cpu_read_observed) {
-  const bool cpu_read_sync =
-      !mapped_sync_readback && readback_resolve_sync && cpu_read_observed;
-  return (mapped_sync_readback && stall_after_copy) || !prev_write ||
-         force_reseed || cpu_read_sync;
+  // Host-mapped fallback for the copy modes: reading the resolve directly
+  // requires the stall decided by DecideResolveHostCopy.
+  if (mapped_sync_readback && stall_after_copy) {
+    return true;
+  }
+  // readback_resolve_sync=false: never drain the whole GPU queue inside the
+  // command processor thread for a UMA resolve (first write into a range, or
+  // a forced re-seed). The resolve takes the async UMA readback path below:
+  // it is queued, copied once the GPU submission completes, and guest signals
+  // for ranges the CPU was observed reading are held until it drains.
+  if (!readback_resolve_sync) {
+    return false;
+  }
+  return !prev_write || force_reseed ||
+         (!mapped_sync_readback && cpu_read_observed);
 }
 
 // Aspect-scoped and re-armable CPU-read tracking for UMA resolve readback
