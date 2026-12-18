@@ -1668,6 +1668,10 @@ class VulkanCommandProcessor final : public CommandProcessor {
   // Set while IssueDraw issues a draw again after waiting for its pipeline
   // (it was already numbered and dumped the first time).
   bool issue_draw_pipeline_retry_ = false;
+  // Depth of issue_draw_again() calls, to bound waiting for pipeline variants
+  // that a retry can resolve to after the shaders are translated.
+  static constexpr uint8_t kMaxPipelineWaitRetries = 3;
+  uint8_t issue_draw_pipeline_wait_retries_ = 0;
   bool IssueCopy() override;
   // vulkan_depth_4x_as_1x: the guest's 4x MSAA surface info rewritten for the
   // current draw (IssueDraw restores it) to the 1x surface of the samples, for

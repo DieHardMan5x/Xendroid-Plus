@@ -1104,9 +1104,9 @@ class Shader {
         expected, new_index, std::memory_order_relaxed);
   }
 
-  // Whether a draw has used this vertex shader, in this session or in the one
-  // that stored a pipeline the storage warm-up queued with it (atomic as the
-  // storage may load beside the draws).
+  // Whether a draw has used this shader (vertex or pixel), in this session or
+  // in the one that stored a pipeline the storage warm-up queued with it
+  // (atomic as the storage may load beside the draws).
   bool is_drawn() const { return is_drawn_.load(std::memory_order_relaxed); }
   void set_drawn() { is_drawn_.store(true, std::memory_order_relaxed); }
 
