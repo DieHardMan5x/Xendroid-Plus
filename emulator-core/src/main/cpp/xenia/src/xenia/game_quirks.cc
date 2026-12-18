@@ -611,6 +611,13 @@ static const Quirk kQuirks[] = {
     // per-title choice validated visually.
     {0x4D5307F1, "alu_round_toward_zero", false,
      "vertex math rounds to nearest instead of software toward-zero"},
+    // Fable II executes ~2000 draws a frame and awaits a UMA resolve in the
+    // middle of it. Submitting the command stream every 450 draws lets the
+    // GPU start on each chunk while the rest is still being recorded; with the
+    // default 1300 the GPU idled about 1.2 ms a frame. Fence scene, 1100 MHz:
+    // 56 -> 59 fps (17.9 -> 16.7 ms), at the 60 fps limiter.
+    {0x4D5307F1, "vulkan_mid_frame_submission_draws", int64_t(450),
+     "submit every 450 draws so the GPU overlaps command recording"},
     // Spider-Man titles: screen-space / post-FX quads outside [0, 1] clip Z
     // require depth clamping rather than near/far clipping. Near plane clipping
     // drops the alpha some passes of Shattered Dimensions rely on (Xenia Edge
