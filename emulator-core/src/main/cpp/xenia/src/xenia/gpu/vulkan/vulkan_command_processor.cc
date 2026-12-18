@@ -9100,7 +9100,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
     }
   }
   // For a draw whose pipeline is still being created (below): whether its
-  // render target is redrawn every frame, and whether its vertex shader is new.
+  // render target is redrawn every frame, and whether its shaders are new.
   // Every draw counts, also the retried one, which redraws the same target in
   // the same frame.
   const bool draw_target_recurring =
@@ -9108,6 +9108,10 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
   const bool vertex_shader_drawn = vertex_shader->is_drawn();
   if (!vertex_shader_drawn) {
     vertex_shader->set_drawn();
+  }
+  const bool pixel_shader_drawn = !pixel_shader || pixel_shader->is_drawn();
+  if (pixel_shader && !pixel_shader_drawn) {
+    pixel_shader->set_drawn();
   }
 
   // merge_tiling_bands: the multisampled render targets the first band draws
@@ -9391,10 +9395,13 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
       }
     }
     render_target_cache_->SetDrawSamplesAsPixels(false);
+    const bool was_retry = issue_draw_pipeline_retry_;
     issue_draw_pipeline_retry_ = true;
+    ++issue_draw_pipeline_wait_retries_;
     const bool issued = IssueDraw(prim_type, index_count, index_buffer_info,
                                   major_mode_explicit);
-    issue_draw_pipeline_retry_ = false;
+    --issue_draw_pipeline_wait_retries_;
+    issue_draw_pipeline_retry_ = was_retry;
     return issued;
   };
   VkPipeline current_pipeline = VK_NULL_HANDLE;
@@ -9405,8 +9412,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
   if (!memexport_only_compute && !using_shader_objects) {
     const char* pipeline_wait_reason = nullptr;
     // A pipeline whose creation failed stays unready, and its draws are dropped.
-    if (!issue_draw_pipeline_retry_ &&
-        !pipeline->creation_failed.load(std::memory_order_acquire)) {
+    if (!pipeline->creation_failed.load(std::memory_order_acquire)) {
       const VkPipeline configured_pipeline =
           pipeline->pipeline.load(std::memory_order_acquire);
       if (configured_pipeline == VK_NULL_HANDLE ||
@@ -9414,13 +9420,26 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
               pipeline->placeholder_pipeline.load(std::memory_order_acquire) ||
           !stage_bindings_ready[0] ||
           (pixel_shader && !stage_bindings_ready[1])) {
-        if (!memexport_ranges_.empty()) {
+        if (issue_draw_pipeline_retry_) {
+          // A retry after waiting can need a different pipeline variant than
+          // the one waited for: translation of an untranslated pixel shader
+          // (done while creating the first one) gives its bindings, changing
+          // the specialization constants and the pipeline layout in the
+          // description. Wait for that variant too rather than dropping the
+          // draw, which for a one-shot draw into a texture (such as Fable II's
+          // item card backdrop capture) would leave its output unrendered for
+          // good.
+          if (issue_draw_pipeline_wait_retries_ < kMaxPipelineWaitRetries) {
+            pipeline_wait_reason = "pipeline variant changed while waiting";
+          }
+        } else if (!memexport_ranges_.empty()) {
           pipeline_wait_reason = "memexport";
         } else if (bind_on_replay) {
           if (!cvars::vulkan_async_skip_draws ||
               (cvars::vulkan_async_wait_persistent_draws &&
                (render_target_cache_->IsLastUpdateDrawTargetSmall() ||
-                (!draw_target_recurring && !vertex_shader_drawn)))) {
+                (!draw_target_recurring &&
+                 (!vertex_shader_drawn || !pixel_shader_drawn))))) {
             replay_expedite_pipeline = true;
           }
         } else if (configured_pipeline == VK_NULL_HANDLE &&
@@ -9429,8 +9448,10 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
         } else if (cvars::vulkan_async_wait_persistent_draws) {
           if (render_target_cache_->IsLastUpdateDrawTargetSmall()) {
             pipeline_wait_reason = "small render target";
-          } else if (!draw_target_recurring && !vertex_shader_drawn) {
-            pipeline_wait_reason = "new VS, render target not drawn recently";
+          } else if (!draw_target_recurring &&
+                     (!vertex_shader_drawn || !pixel_shader_drawn)) {
+            pipeline_wait_reason =
+                "new shader, render target not drawn recently";
           }
         }
       }

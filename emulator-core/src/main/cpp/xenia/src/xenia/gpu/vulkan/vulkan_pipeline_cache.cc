@@ -113,9 +113,9 @@ DEFINE_bool(
     "With asynchronous shader compilation: wait for the pipeline of a draw "
     "whose output likely stays instead of dropping it - a draw into a small "
     "render target (generated data like impostors or lookup tables), or with "
-    "a new vertex shader into a render target not drawn in the last frames "
-    "(likely a one-off render to a texture). Only that pipeline is waited "
-    "for. Draws with memory export always wait.",
+    "a new vertex or pixel shader into a render target not drawn in the last "
+    "frames (likely a one-off render to a texture). Only that pipeline is "
+    "waited for. Draws with memory export always wait.",
     "Vulkan");
 
 DEFINE_bool(
@@ -4954,8 +4954,11 @@ void VulkanPipelineCache::InitializeShaderStorage(
       auto& pipeline_pair =
           *pipelines_.emplace(pipeline_description, Pipeline(pipeline_layout))
                .first;
-      // A draw used the vertex shader in the run that stored the pipeline.
+      // Draws used the shaders in the run that stored the pipeline.
       vertex_shader->set_drawn();
+      if (pixel_shader) {
+        pixel_shader->set_drawn();
+      }
 
       // Queue for creation.
       if (!creation_threads_.empty()) {
