@@ -19,6 +19,7 @@ import xendroid.compose.ui.design.XdButtonSize
 import xendroid.compose.ui.x360.X360Custom
 import xendroid.compose.ui.x360.X360Sound
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -32,6 +33,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import java.text.NumberFormat
 import xendroid.compose.R
+import xendroid.compose.core.HeatWarningPrefs
 import xendroid.compose.settings.AppLanguage
 import xendroid.compose.settings.AppLanguageStore
 import xendroid.compose.settings.SettingCatalog
@@ -40,12 +42,15 @@ import xendroid.compose.settings.SettingLevelStore
 import xendroid.compose.ui.design.InputModePref
 import xendroid.compose.ui.design.InputModeStore
 import xendroid.compose.ui.design.LocalXdNavigator
+import xendroid.compose.ui.design.Xd
 import xendroid.compose.ui.design.XdLayout
 import xendroid.compose.ui.design.XdSegmented
 import xendroid.compose.ui.design.XdSelect
+import xendroid.compose.ui.design.XdSheet
 import xendroid.compose.ui.design.XdSheetOption
 import xendroid.compose.ui.design.XdStepper
 import xendroid.compose.ui.design.XdSwitch
+import xendroid.compose.ui.design.XdText
 import xendroid.compose.ui.x360.X360ExperienceStore
 import xendroid.compose.ui.x360.rememberX360Experience
 import xendroid.compose.ui.theme.UiScale
@@ -389,6 +394,41 @@ fun SessionAdviceOption() {
                 xendroid.compose.sessions.SessionAdvice.Mode.ERRORS to stringResource(R.string.adv_mode_errors),
                 xendroid.compose.sessions.SessionAdvice.Mode.NEVER to stringResource(R.string.adv_mode_never),
             ), mode, { mode = it; xendroid.compose.ui.advice.SessionAdvicePrefs.setMode(context, it) })
+        }
+    }
+}
+
+/**
+ * The notice when the phone approaches its heat limit: on by default. Turning it off asks first,
+ * because it is meant only for devices whose thermal readings are wrong.
+ */
+@Composable
+fun HeatWarningOption() {
+    val context = LocalContext.current
+    var on by remember { mutableStateOf(HeatWarningPrefs.enabled(context)) }
+    var confirmOff by remember { mutableStateOf(false) }
+    val title = stringResource(R.string.xd_app_heat_warning)
+    XdSheetOption(title, subtitle = stringResource(if (on) R.string.xd_app_heat_warning_on_sub else R.string.xd_app_heat_warning_off_sub)) {
+        XdSwitch(on, { enabled ->
+            if (enabled) {
+                on = true
+                HeatWarningPrefs.setEnabled(context, true)
+            } else {
+                confirmOff = true
+            }
+        }, contentDescription = title)
+    }
+    if (confirmOff) {
+        XdSheet(onDismiss = { confirmOff = false }, title = stringResource(R.string.xd_app_heat_warning_off_title),
+            actions = {
+                XdButton(stringResource(R.string.common_cancel), { confirmOff = false }, kind = XdButtonKind.GHOST)
+                XdButton(stringResource(R.string.xd_app_heat_warning_off_action), {
+                    confirmOff = false
+                    on = false
+                    HeatWarningPrefs.setEnabled(context, false)
+                }, kind = XdButtonKind.DANGER)
+            }) {
+            Text(stringResource(R.string.xd_app_heat_warning_off_text), style = XdText.bodySm, color = Xd.colors.fg2)
         }
     }
 }

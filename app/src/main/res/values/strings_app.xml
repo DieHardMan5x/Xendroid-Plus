@@ -17,6 +17,12 @@
     <string name="xd_app_menus_b">B confirms</string>
     <string name="xd_app_ui_size">Interface size</string>
     <string name="xd_app_text_size">Text size</string>
+    <string name="xd_app_heat_warning">Heat warning</string>
+    <string name="xd_app_heat_warning_on_sub">Shows a notice when the phone is close to its heat limit and will slow down soon.</string>
+    <string name="xd_app_heat_warning_off_sub">Off: no notice when the phone gets hot. Only for phones that report their heat wrongly.</string>
+    <string name="xd_app_heat_warning_off_title">Turn off the heat warning?</string>
+    <string name="xd_app_heat_warning_off_text">The warning uses the phone\'s own thermal readings. Turn it off only on devices that report their heat wrongly, for example when the warning appears while the phone is cool or never appears before it slows down. On a normal phone keep it on: it warns before the phone slows the game down. The heat status in the performance panel is not affected.</string>
+    <string name="xd_app_heat_warning_off_action">Turn off</string>
     <string name="xd_set_subtitle">For every game; each game can change them on its own sheet</string>
     <string name="xd_set_group_general">General</string>
     <string name="xd_set_group_emulation">Emulation</string>
