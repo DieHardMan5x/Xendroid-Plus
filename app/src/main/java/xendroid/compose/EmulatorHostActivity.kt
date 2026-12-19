@@ -1472,7 +1472,8 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
             (headroom?.takeIf { it.isFinite() }?.let { " (headroom %.2f)".format(java.util.Locale.ROOT, it) } ?: ""))
         val now = android.os.SystemClock.elapsedRealtime()
         if (level != xendroid.compose.core.ThermalWatch.Level.OK && foregroundState.value &&
-            (thermalNoticeAt == Long.MIN_VALUE || now - thermalNoticeAt >= xendroid.compose.core.ThermalWatch.NOTICE_EVERY_MS)) {
+            (thermalNoticeAt == Long.MIN_VALUE || now - thermalNoticeAt >= xendroid.compose.core.ThermalWatch.NOTICE_EVERY_MS) &&
+            xendroid.compose.core.HeatWarningPrefs.enabled(this)) {
             thermalNoticeAt = now
             Toast.makeText(this, getString(if (level == xendroid.compose.core.ThermalWatch.Level.THROTTLING)
                 R.string.host_thermal_throttling else R.string.host_thermal_near), Toast.LENGTH_LONG).show()

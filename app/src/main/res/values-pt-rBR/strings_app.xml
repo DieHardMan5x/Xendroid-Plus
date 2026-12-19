@@ -17,6 +17,12 @@
     <string name="xd_app_menus_b">B confirma</string>
     <string name="xd_app_ui_size">Tamanho da interface</string>
     <string name="xd_app_text_size">Tamanho do texto</string>
+    <string name="xd_app_heat_warning">Aviso de calor</string>
+    <string name="xd_app_heat_warning_on_sub">Mostra um aviso quando o telefone está perto do limite de calor e vai ficar mais lento em breve.</string>
+    <string name="xd_app_heat_warning_off_sub">Desligado: sem aviso quando o telefone esquenta. Só para telefones que informam o calor errado.</string>
+    <string name="xd_app_heat_warning_off_title">Desligar o aviso de calor?</string>
+    <string name="xd_app_heat_warning_off_text">O aviso usa as leituras térmicas do próprio telefone. Desligue só em aparelhos que informam o calor errado, por exemplo quando o aviso aparece com o telefone frio ou nunca aparece antes de ele ficar mais lento. Num telefone normal, deixe ligado: ele avisa antes de o telefone deixar o jogo mais lento. O status de calor no painel de desempenho não muda.</string>
+    <string name="xd_app_heat_warning_off_action">Desligar</string>
     <string name="xd_set_subtitle">Valem para todos os jogos; cada jogo pode mudar na própria ficha</string>
     <string name="xd_set_group_general">Geral</string>
     <string name="xd_set_group_emulation">Emulação</string>
