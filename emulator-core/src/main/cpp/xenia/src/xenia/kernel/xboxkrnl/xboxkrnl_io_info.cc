@@ -278,7 +278,10 @@ dword_result_t NtSetInformationFile_entry(
         return X_STATUS_INVALID_PARAMETER;
       }
 
-      if (info->root_dir_handle) {
+      // As in IoCreateFile, 0 and 0xFFFFFFFD (ObDosDevices) are not directory
+      // handles: the name is a full path (Mass Effect renames its save temp
+      // files with 0xFFFFFFFD here).
+      if (info->root_dir_handle != 0 && info->root_dir_handle != 0xFFFFFFFD) {
         auto root_file = kernel_state()->object_table()->LookupObject<XFile>(
             info->root_dir_handle);
         if (!root_file) {
