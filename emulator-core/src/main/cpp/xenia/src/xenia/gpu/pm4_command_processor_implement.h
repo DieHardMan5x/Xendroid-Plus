@@ -1233,8 +1233,23 @@ bool COMMAND_PROCESSOR::ExecutePacketType3_XE_SWAP(uint32_t packet,
   // Advance the present-frame counter shown in the log prefix.
   logging::IncrementFrameNumber();
 
-  // Apply host frame rate limiting (separate from guest vblank timing)
-  COMMAND_PROCESSOR::ThrottlePresentation();
+  // Decoupled presentation throttling (A7 / DC-DOA4): if a swap throttle is
+  // already pending from earlier in this burst, flush RPTR writeback + signals
+  // and pace before proceeding; otherwise defer ThrottlePresentation() until
+  // ExecutePrimaryBuffer finishes draining queued packets and updates writeback.
+  if (pending_presentation_throttle_) {
+    pending_presentation_throttle_ = false;
+    COMMAND_PROCESSOR::PerformCompletedHeldSignals();
+    if (uint32_t writeback_ptr = read_ptr_writeback_ptr_) {
+      std::atomic_thread_fence(std::memory_order_release);
+      xe::store_and_swap<uint32_t>(
+          memory_->TranslatePhysical(writeback_ptr),
+          static_cast<uint32_t>(reader_.read_offset() / sizeof(uint32_t)));
+      NotifyGuestGpuProgress();
+    }
+    COMMAND_PROCESSOR::ThrottlePresentation();
+  }
+  pending_presentation_throttle_ = true;
 
   return true;
 }
@@ -1547,6 +1562,11 @@ bool COMMAND_PROCESSOR::ExecutePacketType3_REG_TO_MEM(
   if (reg_addr == XE_GPU_REG_PA_SC_VIZ_QUERY_STATUS_0 ||
       reg_addr == XE_GPU_REG_PA_SC_VIZ_QUERY_STATUS_1) {
     reg_val = COMMAND_PROCESSOR::ReadVIZQueryStatus(reg_addr);
+  } else if ((RbbmPerfCounterState::IsPerfCounterReg(reg_addr) ||
+              reg_addr == kRegD1GrphUpdate ||
+              reg_addr == kRegDcLutAutofill) &&
+             graphics_system_) {
+    reg_val = graphics_system_->ReadGpuRegisterIndex(reg_addr);
   } else if (reg_addr < RegisterFile::kRegisterCount) {
     reg_val = register_file_->values[reg_addr];
   } else {

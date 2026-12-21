@@ -32,6 +32,7 @@ DECLARE_int32(spin_park_mode);
 DECLARE_uint32(guest_yield_sleep_us);
 DECLARE_int32(apu_queue_target);
 DECLARE_bool(kernel_delay0_backoff);
+DECLARE_bool(ignore_thread_affinities);
 #if defined(__ANDROID__)
 DECLARE_bool(vulkan_late_swap_present);
 #endif
@@ -871,6 +872,7 @@ uint64_t CommandProcessor::FrameWaitBegin() {
 }
 
 void CommandProcessor::FrameHintEndFrame() {
+  EvaluatePrimeArbiterEndFrame(FrameStatsNow());
 #if defined(__ANDROID__)
   if (kernel_state_ && kernel_state_->guest_scheduler()) {
     if (__atomic_load_n(&cvars::adpf_cpu_performance_hint,
@@ -971,6 +973,7 @@ void CommandProcessor::FrameStatsEndWaitRegMem(uint64_t begin_ns) {
   frame_time_stats_.wait_reg_mem_unmet++;
   frame_time_stats_.wait_reg_mem_ns += wait_ns;
   frame_hint_wait_ns_ += wait_ns;
+  arbiter_wait_ns_ += wait_ns;
 }
 
 void CommandProcessor::FrameStatsEndSwap(uint64_t begin_ns) {
@@ -1020,6 +1023,60 @@ void CommandProcessor::ResetFrameStatsAfterResume() {
   frame_hint_wait_ns_ = 0;
   frame_hint_last_swap_ns_ = 0;
   cpu_hint_last_swap_ns_.store(0, std::memory_order_relaxed);
+  arbiter_last_swap_ns_ = 0;
+  arbiter_wait_ns_ = 0;
+  arbiter_throttle_ns_ = 0;
+  arbiter_fps_ema_ = 0.0;
+  pending_presentation_throttle_ = false;
+  prime_core_arbiter_.Reset();
+}
+
+void CommandProcessor::EvaluatePrimeArbiterEndFrame(uint64_t now_ns) {
+  if (arbiter_last_swap_ns_ != 0 && now_ns > arbiter_last_swap_ns_) {
+    const uint64_t interval_ns = now_ns - arbiter_last_swap_ns_;
+    PublishLatestHostFrameTimeNs(interval_ns);
+
+    const double instant_fps = 1e9 / static_cast<double>(interval_ns);
+    arbiter_fps_ema_ = (arbiter_fps_ema_ <= 0.0)
+                           ? instant_fps
+                           : (0.9 * arbiter_fps_ema_ + 0.1 * instant_fps);
+
+    const uint64_t idle_ns = arbiter_wait_ns_ + arbiter_throttle_ns_;
+    const uint64_t gpu_busy_ns =
+        (interval_ns > idle_ns) ? (interval_ns - idle_ns) : 0;
+    const uint64_t guest_busy_ns = arbiter_wait_ns_;
+
+    const uint32_t throttle_hz = ComputeEffectiveThrottleHz(
+        cvars::framerate_limit, cvars::smart_30fps_lock);
+    const double target_fps =
+        throttle_hz > 0 ? static_cast<double>(throttle_hz) : 60.0;
+
+    const auto& topo = GetHostCpuTopology();
+    if (topo.valid() && topo.prime_mask != 0 &&
+        !cvars::ignore_thread_affinities) {
+      PrimeArbiterInput input;
+      input.target_fps = target_fps;
+      input.achieved_fps = arbiter_fps_ema_;
+      input.gpu_busy_ns = gpu_busy_ns;
+      input.guest_busy_ns = guest_busy_ns;
+      const PrimeArbiterDecision decision =
+          prime_core_arbiter_.EvaluateFrame(topo, input);
+      if (decision.changed ||
+          GetPublishedPrimeOwner() != decision.owner) {
+        PublishPrimeAffinityMasks(decision.gpu_affinity_mask,
+                                  decision.guest_main_affinity_mask,
+                                  decision.owner);
+        if (worker_thread_ && worker_thread_->thread() &&
+            decision.gpu_affinity_mask != 0) {
+          worker_thread_->thread()->set_affinity_mask(
+              decision.gpu_affinity_mask);
+        }
+      }
+    }
+  }
+  arbiter_wait_ns_ = 0;
+  arbiter_throttle_ns_ = 0;
+  arbiter_last_swap_ns_ = now_ns;
 }
 
 void CommandProcessor::OnResume() { ResetFrameStatsAfterResume(); }
@@ -1935,17 +1992,14 @@ void CommandProcessor::VblankProbeSwap() {
 
 void CommandProcessor::ThrottlePresentation() {
   // Host frame rate limiting based on framerate_limit cvar.
-  uint32_t framerate_limit = cvars::framerate_limit;
-  if (cvars::smart_30fps_lock && framerate_limit > 0 && framerate_limit < 60) {
-    // Keep guest swap loop at full 60 Hz speed; host presentation is capped to 30 Hz in IssueSwap.
-    framerate_limit = 60;
-  }
-
+  const uint32_t framerate_limit = ComputeEffectiveThrottleHz(
+      cvars::framerate_limit, cvars::smart_30fps_lock);
   if (framerate_limit == 0) {
     // No host frame limiting
     return;
   }
 
+  const uint64_t throttle_begin_ns = FrameStatsNow();
   const double target_duration_ms =
       1000.0 / static_cast<double>(framerate_limit);
   const uint64_t tick_freq = Clock::guest_tick_frequency();
@@ -1986,41 +2040,54 @@ void CommandProcessor::ThrottlePresentation() {
   // the main surface.
   const bool zerofg_active = xe::IsZeroFGMainSurfaceActive();
 
+  // Interruptible wait loop in <= 2 ms slices (A7 / DC-DOA4) after swap RPTR
+  // writeback has already been published, so Pause(), Shutdown(), and held GPU
+  // signals are never stalled by a single 16-33 ms sleep.
   while (true) {
+    SubmitHeldSignals();
+    PerformCompletedHeldSignals();
     const uint64_t current_time = Clock::QueryGuestTickCount();
-    const uint64_t time_delta = current_time - last_swap_time_;
+    const uint64_t elapsed_ticks =
+        (current_time >= last_swap_time_)
+            ? (current_time - last_swap_time_)
+            : target_duration_ticks;
+    const bool yield_requested =
+        ShouldYieldForMarkPause() ||
+        has_pending_fns_.load(std::memory_order_acquire);
+    const ThrottleSliceDecision slice = PlanThrottleWaitSlice(
+        elapsed_ticks, target_duration_ticks, tick_freq, worker_running_,
+        paused_.load(std::memory_order_acquire), yield_requested);
 
-    if (time_delta >= target_duration_ticks) {
+    if (slice.action == ThrottleSliceAction::kDone) {
       last_swap_time_ = ui::vulkan::ComputeNextThrottleAnchorTicks(
           last_swap_time_, current_time, target_duration_ticks, zerofg_active,
           late_swap_enabled);
+      arbiter_throttle_ns_ += FrameStatsNow() - throttle_begin_ns;
       return;
     }
-
-    const double elapsed_ms = static_cast<double>(time_delta) /
-                              (static_cast<double>(tick_freq) / 1000.0);
-
-    const double remaining_ms = target_duration_ms - elapsed_ms;
-#if XE_PLATFORM_WIN32
-    // Sleep 90% of remaining, spin the rest for accuracy
-    const uint64_t sleep_ns =
-        static_cast<uint64_t>(remaining_ms * 1000000.0 * 0.90);
-    if (sleep_ns > 0) {
-      xe::threading::NanoSleep(sleep_ns);
+    if (slice.action == ThrottleSliceAction::kInterrupt) {
+      last_swap_time_ = current_time;
+      arbiter_throttle_ns_ += FrameStatsNow() - throttle_begin_ns;
+      return;
     }
-#elif XE_PLATFORM_MAC
-    // Darwin's nanosleep oversleeps by 100-500us; NanoSleepPrecise spins the
-    // tail so 60Hz targets don't miss their frame budget.
-    const uint64_t sleep_ns = static_cast<uint64_t>(remaining_ms * 1000000.0);
-    if (sleep_ns > 0) {
-      xe::threading::NanoSleepPrecise(sleep_ns);
-    }
+    if (slice.action == ThrottleSliceAction::kSleepSlice) {
+#if XE_PLATFORM_MAC
+      xe::threading::NanoSleepPrecise(slice.sleep_ns);
 #else
-    const uint64_t sleep_ns = static_cast<uint64_t>(remaining_ms * 1000000.0);
-    if (sleep_ns > 0) {
-      xe::threading::NanoSleep(sleep_ns);
-    }
+      xe::threading::NanoSleep(slice.sleep_ns);
 #endif
+    } else {
+      const uint64_t sub_ns = std::min<uint64_t>(slice.sleep_ns, 250000ull);
+      if (sub_ns >= 50000ull) {
+#if XE_PLATFORM_MAC
+        xe::threading::NanoSleepPrecise(sub_ns);
+#else
+        xe::threading::NanoSleep(sub_ns);
+#endif
+      } else {
+        xe::threading::MaybeYield();
+      }
+    }
   }
 }
 
@@ -2037,6 +2104,22 @@ void CommandProcessor::WorkerThreadMain() {
     return;
   }
   worker_ready_event_->Set();
+
+  {
+    const auto& topo = GetHostCpuTopology();
+    if (topo.valid() && !cvars::ignore_thread_affinities &&
+        worker_thread_ && worker_thread_->thread()) {
+      uint64_t gpu_mask = 0;
+      uint64_t guest_mask = 0;
+      PrimeCoreArbiter::ComputeMasks(topo, PrimeOwner::kGpuCommandProcessor,
+                                     &gpu_mask, &guest_mask);
+      PublishPrimeAffinityMasks(gpu_mask, guest_mask,
+                                PrimeOwner::kGpuCommandProcessor);
+      if (gpu_mask != 0) {
+        worker_thread_->thread()->set_affinity_mask(gpu_mask);
+      }
+    }
+  }
 
 #if defined(__ANDROID__)
   int32_t& last_logged_nice = GpuCommandsLastLoggedNiceState();
@@ -2086,7 +2169,7 @@ void CommandProcessor::WorkerThreadMain() {
       // We've run out of commands to execute.
       // We spin here waiting for new ones, as the overhead of waiting on our
       // event is too high.
-      const uint64_t fs_stall_begin = FrameWaitBegin();
+      const uint64_t fs_stall_begin = FrameStatsNow();
       PrepareForWait();
       uint32_t loop_count = 0;
       do {
@@ -2111,10 +2194,13 @@ void CommandProcessor::WorkerThreadMain() {
                 read_ptr_index_ == write_ptr_index));
       ReturnFromWait();
       ResetStrictZpdIdleTimer();
-      if (fs_stall_begin) {
+      {
         const uint64_t stall_ns = FrameStatsNow() - fs_stall_begin;
-        frame_time_stats_.stall_ns += stall_ns;
-        frame_hint_wait_ns_ += stall_ns;
+        arbiter_wait_ns_ += stall_ns;
+        if (cvars::log_gpu_frame_time_breakdown || cvars::gpu_performance_hint) {
+          frame_time_stats_.stall_ns += stall_ns;
+          frame_hint_wait_ns_ += stall_ns;
+        }
       }
       if (!worker_running_ ||
           has_pending_fns_.load(std::memory_order_acquire)) {
@@ -2141,6 +2227,11 @@ void CommandProcessor::WorkerThreadMain() {
       xe::store_and_swap<uint32_t>(
           memory_->TranslatePhysical(read_ptr_writeback_ptr_), read_ptr_index_);
       NotifyGuestGpuProgress();
+    }
+
+    if (pending_presentation_throttle_) {
+      pending_presentation_throttle_ = false;
+      ThrottlePresentation();
     }
 
     // FIXME: We're supposed to process the WAIT_UNTIL register at this point,
@@ -2723,6 +2814,20 @@ void CommandProcessor::HandleSpecialRegisterWrite(uint32_t index,
           OnGammaRamp256EntryTableValueWritten();
         }
       } break;
+
+      case kRegRbbmPerfCounter0Select:
+      case kRegRbbmPerfCounter1Select:
+      case kRegRbbmPerfCounter0Low:
+      case kRegRbbmPerfCounter0Hi:
+      case kRegRbbmPerfCounter1Low:
+      case kRegRbbmPerfCounter1Hi:
+      case kRegD1GrphPrimarySurfaceAddress:
+      case kRegD1GrphUpdate:
+      case kRegDcLutAutofill: {
+        if (graphics_system_) {
+          graphics_system_->OnGpuRegisterWritten(index, value);
+        }
+      } break;
     }
   }
 }
@@ -2743,7 +2848,11 @@ void CommandProcessor::WriteRegister(uint32_t index, uint32_t value) {
     unsigned expr = (index - XE_GPU_REG_SCRATCH_REG0 < 8) |
                     (index == XE_GPU_REG_COHER_STATUS_HOST) |
                     ((index - XE_GPU_REG_DC_LUT_RW_INDEX) <=
-                     (XE_GPU_REG_DC_LUT_30_COLOR - XE_GPU_REG_DC_LUT_RW_INDEX));
+                     (XE_GPU_REG_DC_LUT_30_COLOR - XE_GPU_REG_DC_LUT_RW_INDEX)) |
+                    RbbmPerfCounterState::IsPerfCounterReg(index) |
+                    (index == kRegDcLutAutofill) |
+                    (index == kRegD1GrphUpdate) |
+                    (index == kRegD1GrphPrimarySurfaceAddress);
     // chrispy: reordered for msvc branch probability (assumes if is taken and
     // else is not)
     if (XE_LIKELY(expr == 0)) {

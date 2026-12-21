@@ -189,6 +189,7 @@ X_STATUS GraphicsSystem::Setup(cpu::Processor* processor,
             bool vblank_borrowed = false;
             constexpr double duration_scalar = 1.0;
 #endif
+            bool was_paced = true;
 
             while (frame_limiter_worker_running_) {
               // If there is no title running then there is no need for guest
@@ -199,15 +200,28 @@ X_STATUS GraphicsSystem::Setup(cpu::Processor* processor,
               }
 
               // Read guest_display_refresh_cap cvar each frame to allow
-              // runtime changes
-              // true: Fire vblanks at fixed rate (50Hz PAL, 60Hz NTSC)
-              // false: Fire vblanks limited by framerate_limit or 1ms
-              // Note: framerate_limit is handled separately at IssueSwap for
-              // host presentation throttling
-              bool refresh_cap_enabled = cvars::guest_display_refresh_cap;
+              // runtime changes.
+              // - guest_display_refresh_cap == true: fixed 50/60 Hz guest vblank.
+              // - guest_display_refresh_cap == false && framerate_limit > 0:
+              //   pace guest vblank at effective framerate_limit (maintaining
+              //   60 Hz when smart_30fps_lock && limit < 60) instead of 1000 Hz.
+              // - guest_display_refresh_cap == false && framerate_limit == 0:
+              //   unlimited 1 ms fallback.
+              const bool refresh_cap_enabled = cvars::guest_display_refresh_cap;
+              const uint32_t vblank_hz = ComputeEffectiveVblankHz(
+                  GetGuestVblankRateHz(), refresh_cap_enabled,
+                  cvars::framerate_limit, cvars::smart_30fps_lock);
 
-              if (refresh_cap_enabled) {
-                const uint32_t vblank_hz = GetGuestVblankRateHz();
+              if (vblank_hz > 0) {
+                if (!was_paced) {
+                  was_paced = true;
+#if XE_PLATFORM_WIN32 || XE_PLATFORM_MAC
+                  last_frame_time = Clock::QueryGuestTickCount();
+#elif XE_PLATFORM_LINUX
+                  pacer.Start(Clock::QueryGuestTickCount());
+                  vblank_borrowed = false;
+#endif
+                }
                 const uint64_t sleep_ns = static_cast<uint64_t>(
                     (1000000000.0 / static_cast<double>(vblank_hz)) *
                     duration_scalar);
@@ -309,9 +323,9 @@ X_STATUS GraphicsSystem::Setup(cpu::Processor* processor,
                 }
 #endif
               } else {
-                // Unlimited mode (guest_display_refresh_cap=false) - fire
-                // vblanks as fast as possible Host presentation is separately
-                // throttled by framerate_limit
+                was_paced = false;
+                // Unlimited mode (guest_display_refresh_cap=false and
+                // framerate_limit=0) - fire vblanks as fast as possible.
                 MarkVblank();
                 threading::Sleep(std::chrono::milliseconds(1));
               }
@@ -419,13 +433,44 @@ void GraphicsSystem::WriteRegisterThunk(void* ppc_context, GraphicsSystem* gs,
 }
 
 uint32_t GraphicsSystem::ReadRegister(uint32_t addr) {
-  uint32_t r = (addr & 0xFFFF) / 4;
+  return ReadGpuRegisterIndex((addr & 0xFFFF) / 4);
+}
 
+uint32_t GraphicsSystem::ReadGpuRegisterIndex(uint32_t r) {
   switch (r) {
     case XE_GPU_REG_RB_EDRAM_TIMING:
       return 0x08100748;
     case XE_GPU_REG_RB_BC_CONTROL:
       return 0x0000200E;
+    case kRegRbbmPerfCounter0Low:
+    case kRegRbbmPerfCounter0Hi:
+    case kRegRbbmPerfCounter1Low:
+    case kRegRbbmPerfCounter1Hi: {
+      std::lock_guard<std::mutex> lock(perf_counter_mutex_);
+      const uint64_t now = Clock::QueryGuestTickCount();
+      const uint64_t freq = Clock::guest_tick_frequency();
+      rbbm_perf_counters_.EnsureInitialized(now);
+      switch (r) {
+        case kRegRbbmPerfCounter0Low:
+          return rbbm_perf_counters_.ReadLow(0, now, freq);
+        case kRegRbbmPerfCounter0Hi:
+          return rbbm_perf_counters_.ReadHi(0, now, freq);
+        case kRegRbbmPerfCounter1Low:
+          return rbbm_perf_counters_.ReadLow(1, now, freq);
+        case kRegRbbmPerfCounter1Hi:
+          return rbbm_perf_counters_.ReadHi(1, now, freq);
+        default:
+          break;
+      }
+      break;
+    }
+    case kRegRbbmPerfCounter0Select:
+    case kRegRbbmPerfCounter1Select:
+    case kRegD1GrphFlipControl:
+    case kRegDcLutAutofill:
+      break;
+    case kRegD1GrphUpdate:
+      return ClearD1GrphUpdatePending(register_file()->values[r]);
     case XE_GPU_REG_D1MODE_V_COUNTER: {
       // Free-running scanline counter, like Xenos drives off the pixel clock.
       // Cycles 0..(total_lines-1) every frame, including the vertical-blank
@@ -474,6 +519,62 @@ uint32_t GraphicsSystem::ReadRegister(uint32_t addr) {
   return register_file()->values[r];
 }
 
+void GraphicsSystem::OnGpuRegisterWritten(uint32_t r, uint32_t value) {
+  switch (r) {
+    case kRegRbbmPerfCounter0Select:
+    case kRegRbbmPerfCounter1Select:
+    case kRegRbbmPerfCounter0Low:
+    case kRegRbbmPerfCounter0Hi:
+    case kRegRbbmPerfCounter1Low:
+    case kRegRbbmPerfCounter1Hi: {
+      std::lock_guard<std::mutex> lock(perf_counter_mutex_);
+      const uint64_t now = Clock::QueryGuestTickCount();
+      switch (r) {
+        case kRegRbbmPerfCounter0Select:
+          rbbm_perf_counters_.WriteSelect(0, value, now);
+          break;
+        case kRegRbbmPerfCounter1Select:
+          rbbm_perf_counters_.WriteSelect(1, value, now);
+          break;
+        case kRegRbbmPerfCounter0Low:
+          rbbm_perf_counters_.WriteLow(0, value, now);
+          break;
+        case kRegRbbmPerfCounter0Hi:
+          rbbm_perf_counters_.WriteHi(0, value, now);
+          break;
+        case kRegRbbmPerfCounter1Low:
+          rbbm_perf_counters_.WriteLow(1, value, now);
+          break;
+        case kRegRbbmPerfCounter1Hi:
+          rbbm_perf_counters_.WriteHi(1, value, now);
+          break;
+        default:
+          break;
+      }
+      break;
+    }
+    case kRegD1GrphPrimarySurfaceAddress:
+      if (register_file() &&
+          kRegD1GrphUpdate < RegisterFile::kRegisterCount) {
+        register_file()->values[kRegD1GrphUpdate] = ClearD1GrphUpdatePending(
+            register_file()->values[kRegD1GrphUpdate]);
+      }
+      break;
+    case kRegD1GrphUpdate:
+      if (register_file() && r < RegisterFile::kRegisterCount) {
+        register_file()->values[r] = ClearD1GrphUpdatePending(value);
+      }
+      break;
+    case kRegDcLutAutofill:
+      if (register_file() && r < RegisterFile::kRegisterCount) {
+        register_file()->values[r] = ApplyDcLutAutofillWrite(value);
+      }
+      break;
+    default:
+      break;
+  }
+}
+
 void GraphicsSystem::WriteRegister(uint32_t addr, uint32_t value) {
   uint32_t r = (addr & 0xFFFF) / 4;
 
@@ -481,7 +582,24 @@ void GraphicsSystem::WriteRegister(uint32_t addr, uint32_t value) {
     case 0x01C5:  // CP_RB_WPTR
       command_processor_->UpdateWritePointer(value);
       break;
-    case 0x1844:  // AVIVO_D1GRPH_PRIMARY_SURFACE_ADDRESS
+    case kRegD1GrphPrimarySurfaceAddress:
+      OnGpuRegisterWritten(r, value);
+      break;
+    case kRegD1GrphUpdate:
+      value = ClearD1GrphUpdatePending(value);
+      break;
+    case kRegD1GrphFlipControl:
+      break;
+    case kRegDcLutAutofill:
+      value = ApplyDcLutAutofillWrite(value);
+      break;
+    case kRegRbbmPerfCounter0Select:
+    case kRegRbbmPerfCounter1Select:
+    case kRegRbbmPerfCounter0Low:
+    case kRegRbbmPerfCounter0Hi:
+    case kRegRbbmPerfCounter1Low:
+    case kRegRbbmPerfCounter1Hi:
+      OnGpuRegisterWritten(r, value);
       break;
     default:
       XELOGW("Unknown GPU register {:04X} write: {:08X}", r, value);

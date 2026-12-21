@@ -21,6 +21,7 @@
 #include <thread>
 
 #include "xenia/cpu/processor.h"
+#include "xenia/gpu/presentation_throttle.h"
 #include "xenia/gpu/register_file.h"
 #include "xenia/kernel/xthread.h"
 #include "xenia/memory.h"
@@ -136,6 +137,9 @@ class GraphicsSystem {
   bool Save(ByteStream* stream);
   bool Restore(ByteStream* stream);
 
+  uint32_t ReadGpuRegisterIndex(uint32_t r);
+  void OnGpuRegisterWritten(uint32_t r, uint32_t value);
+
   static std::pair<uint16_t, uint16_t> GetInternalDisplayResolution();
 
   std::pair<uint32_t, uint32_t> GetScaledAspectRatio() const {
@@ -203,6 +207,8 @@ class GraphicsSystem {
 
  private:
   std::unique_ptr<ui::Presenter> presenter_;
+  mutable std::mutex perf_counter_mutex_;
+  RbbmPerfCounterState rbbm_perf_counters_;
 
   std::atomic_flag host_gpu_loss_reported_;
   std::atomic<bool> host_gpu_lost_{false};

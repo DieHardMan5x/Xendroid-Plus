@@ -27,15 +27,18 @@
 #include <vector>
 
 #include "../../../../xe_live_bench_logic.h"
+#include "xenia/base/cpu_topology.h"
 #include "xenia/base/cvar.h"
 #include "xenia/base/guest_gpu_progress.h"
 #include "xenia/base/math.h"
+#include "xenia/base/prime_core_arbiter.h"
 #include "xenia/base/ring_buffer.h"
 #include "xenia/gpu/command_processor_telemetry.h"
 #include "xenia/gpu/page_watch_refcount.h"
 #include "xenia/gpu/pm4_ib_cache.h"
 #include "xenia/gpu/pm4_noop_filter.h"
 #include "xenia/gpu/pm4_nop_skipper.h"
+#include "xenia/gpu/presentation_throttle.h"
 #include "xenia/gpu/recent_resolve_sig_set.h"
 #include "xenia/gpu/register_file.h"
 #include "xenia/gpu/tiling_band_draw_set.h"
@@ -543,6 +546,14 @@ class CommandProcessor {
   int (*frame_hint_report_)(void*, int64_t) = nullptr;
   int (*frame_hint_update_target_)(void*, int64_t) = nullptr;
 
+  // C6 Part 2: Prime Core Arbiter + decoupled presentation throttle state.
+  PrimeCoreArbiter prime_core_arbiter_;
+  uint64_t arbiter_last_swap_ns_ = 0;
+  uint64_t arbiter_wait_ns_ = 0;
+  uint64_t arbiter_throttle_ns_ = 0;
+  double arbiter_fps_ema_ = 0.0;
+  bool pending_presentation_throttle_ = false;
+
   // Predicated tiling diagnostics: `adb shell setprop debug.xendroid.
   // pm4_bin_trace N` logs how the next N guest frames use bin select / bin
   // mask predication, screen extent events and indirect buffers (set a
@@ -643,6 +654,9 @@ class CommandProcessor {
   // Called on the GPU Commands thread immediately after waking from
   // pause_resume_event_ in Pause(), before any post-resume packets execute.
   virtual void OnResume();
+  // Evaluates C6 Prime Core Arbiter once per swapped frame and updates affinity
+  // masks if ownership changed.
+  void EvaluatePrimeArbiterEndFrame(uint64_t now_ns);
   // rarely needed, most register writes have no special logic here
   XE_NOINLINE
   void HandleSpecialRegisterWrite(uint32_t index, uint32_t value);
