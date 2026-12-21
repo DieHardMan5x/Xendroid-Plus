@@ -586,6 +586,19 @@ static const Quirk kQuirks[] = {
      "Spider-Man: Edge of Time screen-space draws outside depth range"},
     {0x415608B1, "force_depth_clamp", true,
      "Spider-Man: Edge of Time depth clamp"},
+    // Mass Effect: the fast occlusion query estimate makes the Earth seen
+    // through the Normandy window (and other objects) vanish for single
+    // frames, so wait for the real sample counts instead. UE3's decals also
+    // z-fight and flicker without the shader depth bias (canary title #154).
+    // Draws whose pipeline is still compiling are dropped by default, which
+    // makes character parts (head, helmet, torso) pop in late when a new
+    // shader is first used - wait for the pipeline instead.
+    {0x4D5307E8, "occlusion_query", "strict",
+     "Earth and objects no longer vanish for a frame"},
+    {0x4D5307E8, "depth_bias_shader_offset", true,
+     "prevents UE3 decal flicker and z-fighting"},
+    {0x4D5307E8, "vulkan_async_skip_draws", false,
+     "wait for new pipelines instead of dropping their draws (missing parts)"},
     // Peter Jackson's King Kong: inline APC delivery inside synchronous file
     // reads deadlocks the audio/streaming worker.
     {0x555307D3, "file_read_no_apc_inline", true,
