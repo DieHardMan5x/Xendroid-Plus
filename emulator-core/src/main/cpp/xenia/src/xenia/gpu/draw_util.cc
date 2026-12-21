@@ -213,9 +213,9 @@ bool GetHostDepthPolygonOffsetIfNeeded(
 constexpr int8_t kD3D10StandardSamplePositions2x[2][2] = {{4, 4}, {-4, -4}};
 constexpr int8_t kD3D10StandardSamplePositions4x[4][2] = {
     {-2, -6}, {6, -2}, {-6, 2}, {2, 6}};
-constexpr int8_t kXenosSamplePositions2x[2][2] = {{0, -4}, {0, 4}};
+constexpr int8_t kXenosSamplePositions2x[2][2] = {{-4, 4}, {4, -4}};
 constexpr int8_t kXenosSamplePositions4x[4][2] = {
-    {-4, -4}, {4, -4}, {-4, 4}, {4, 4}};
+    {-2, -2}, {2, 2}, {-6, 6}, {6, -6}};
 
 void GetPreferredFacePolygonOffset(const RegisterFile& regs,
                                    bool primitive_polygonal, float& scale_out,

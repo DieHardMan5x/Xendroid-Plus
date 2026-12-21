@@ -25,17 +25,22 @@ namespace sample_locations {
 //    is unavailable and the current depth attachment is not D24_UNORM_S8_UINT.
 
 // Xenos hardware sample positions in 1/16th-pixel signed offsets relative to
-// pixel center (0.5, 0.5), +X right, +Y down (guest sample order: 2x is top
-// then bottom; 4x is TL, TR, BL, BR).
+// pixel center (0.5, 0.5), +X right, +Y down (guest sample order). These are
+// the R6xx/R7xx (Xenos) defaults: 2x is the bottom-left to top-right diagonal
+// (-4, 4) / (4, -4); 4x is the rotated grid (-2, -2), (2, 2), (-6, 6),
+// (6, -6). Unreal Engine 3 tiling modes add (-0.25, 0.25) for 2x or
+// (-0.125, -0.125) for 4x to the viewport offset to align sample 0 with
+// non-MSAA depth; those offsets are sample 0 of these patterns, so any other
+// positions break the depth retest and leave parts of characters unshaded.
 inline constexpr int8_t kXenosSamplePositions2xSubpixel[2][2] = {
-    {0, -4},
-    {0, 4},
+    {-4, 4},
+    {4, -4},
 };
 inline constexpr int8_t kXenosSamplePositions4xSubpixel[4][2] = {
-    {-4, -4},
-    {4, -4},
-    {-4, 4},
-    {4, 4},
+    {-2, -2},
+    {2, 2},
+    {-6, 6},
+    {6, -6},
 };
 
 struct SampleLocation2D {
@@ -137,15 +142,15 @@ inline constexpr float SubpixelOffsetToVulkanSampleCoord(int8_t subpixel_16th,
 // GetD3D10SampleIndexForGuest2xMSAA convention so direct/in-pass resolves and
 // EDRAM ownership transfers keep top/bottom sample mapping identical):
 // - Native 2x MSAA (rasterization_samples == 2):
-//     host sample 0 = guest sample 1 (bottom: {0, +4} -> {0.50, 0.75})
-//     host sample 1 = guest sample 0 (top:    {0, -4} -> {0.50, 0.25})
+//     host sample 0 = guest sample 1 (top-right {+4, -4} -> {0.75, 0.25})
+//     host sample 1 = guest sample 0 (bottom-left {-4, +4} -> {0.25, 0.75})
 // - Emulated 2x-as-4x MSAA (rasterization_samples == 4, emulated_2x_as_4x):
-//     host sample 0 = guest sample 0 (top:    {0, -4} -> {0.50, 0.25})
-//     host sample 3 = guest sample 1 (bottom: {0, +4} -> {0.50, 0.75})
+//     host sample 0 = guest sample 0 (bottom-left {-4, +4} -> {0.25, 0.75})
+//     host sample 3 = guest sample 1 (top-right {+4, -4} -> {0.75, 0.25})
 //     masked-off samples 1 and 2 set to valid clamped coordinates inside pixel.
 // - Native 4x MSAA (rasterization_samples == 4, !emulated_2x_as_4x):
-//     host 0..3 = TL {-4,-4}, TR {+4,-4}, BL {-4,+4}, BR {+4,+4}
-//     -> (0.25,0.25), (0.75,0.25), (0.25,0.75), (0.75,0.75).
+//     host 0..3 = guest 0..3 {-2,-2}, {+2,+2}, {-6,+6}, {+6,-6}
+//     -> (0.375,0.375), (0.625,0.625), (0.125,0.875), (0.875,0.125).
 // Returns sample count written (2 or 4), or 0 for unsupported counts (e.g. 1x).
 inline constexpr uint32_t BuildXenosHostSampleLocations(
     uint32_t rasterization_samples, bool emulated_2x_as_4x, float range_min,
@@ -155,19 +160,23 @@ inline constexpr uint32_t BuildXenosHostSampleLocations(
             SubpixelOffsetToVulkanSampleCoord(pos[1], range_min, range_max)};
   };
   if (rasterization_samples == 2u && !emulated_2x_as_4x) {
-    // GetD3D10SampleIndexForGuest2xMSAA(0, true) == 1 (top), (1, true) == 0 (bottom).
+    // GetD3D10SampleIndexForGuest2xMSAA(0, true) == 1 (guest 0), (1, true) ==
+    // 0 (guest 1).
     out_locations[0] = map_pos(kXenosSamplePositions2xSubpixel[1]);
     out_locations[1] = map_pos(kXenosSamplePositions2xSubpixel[0]);
     return 2u;
   }
   if (rasterization_samples == 4u && emulated_2x_as_4x) {
-    // GetD3D10SampleIndexForGuest2xMSAA(0, false) == 0 (top), (1, false) == 3 (bottom).
-    const SampleLocation2D top = map_pos(kXenosSamplePositions2xSubpixel[0]);
-    const SampleLocation2D bottom = map_pos(kXenosSamplePositions2xSubpixel[1]);
-    out_locations[0] = top;
-    out_locations[1] = top;
-    out_locations[2] = bottom;
-    out_locations[3] = bottom;
+    // GetD3D10SampleIndexForGuest2xMSAA(0, false) == 0 (guest 0), (1, false) ==
+    // 3 (guest 1); the masked-off samples 1 and 2 repeat them.
+    const SampleLocation2D guest_0 =
+        map_pos(kXenosSamplePositions2xSubpixel[0]);
+    const SampleLocation2D guest_1 =
+        map_pos(kXenosSamplePositions2xSubpixel[1]);
+    out_locations[0] = guest_0;
+    out_locations[1] = guest_0;
+    out_locations[2] = guest_1;
+    out_locations[3] = guest_1;
     return 4u;
   }
   if (rasterization_samples == 4u) {
