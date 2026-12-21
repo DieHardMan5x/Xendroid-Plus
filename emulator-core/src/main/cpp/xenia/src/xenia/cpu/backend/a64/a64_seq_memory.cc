@@ -11,16 +11,19 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <mutex>
 #include <string>
 #include <type_traits>
 
 #include "xenia/cpu/backend/a64/a64_sequences.h"
 
+#include "xenia/base/android_thermal.h"
 #include "xenia/base/clock.h"
 #include "xenia/base/cvar.h"
 #include "xenia/base/guest_gpu_progress.h"
 #include "xenia/base/logging.h"
 #include "xenia/base/memory.h"
+#include "xenia/base/prime_core_arbiter.h"
 #include "xenia/base/threading.h"
 #include "xenia/base/xxhash.h"
 #include "xenia/cpu/backend/a64/a64_backend.h"
@@ -29,6 +32,7 @@
 #include "xenia/cpu/backend/a64/a64_seq_util.h"
 #include "xenia/cpu/backend/a64/a64_stack_layout.h"
 #include "xenia/cpu/backend/a64/a64_tracers.h"
+#include "xenia/cpu/backend/a64/spin_park_autotuner.h"
 #include "xenia/cpu/hir/instr.h"
 #include "xenia/cpu/ppc/ppc_context.h"
 #include "xenia/cpu/processor.h"
@@ -353,17 +357,45 @@ void SpinParkMaybeLog(int64_t now_ns) {
       parks ? 100.0 * double(park_wakes) / double(parks) : 0.0,
       yields / seconds);
 }
+
+std::mutex g_spin_park_autotuner_mutex;
+SpinParkAutoTuner g_spin_park_autotuner;
+std::atomic<int> g_spin_park_cached_thermal_status{xe::kThermalStatusUnavailable};
+std::atomic<int64_t> g_spin_park_last_thermal_poll_ns{0};
+
+int RefreshSpinParkThermalStatus(int64_t now_ns) {
+  int64_t last =
+      g_spin_park_last_thermal_poll_ns.load(std::memory_order_relaxed);
+  if (last == 0 || (now_ns - last) >= 1'000'000'000LL) {
+    if (g_spin_park_last_thermal_poll_ns.compare_exchange_strong(
+            last, now_ns, std::memory_order_relaxed)) {
+      const int status = xe::ReadAndroidThermalStatus();
+      g_spin_park_cached_thermal_status.store(status,
+                                              std::memory_order_relaxed);
+      return status;
+    }
+  }
+  return g_spin_park_cached_thermal_status.load(std::memory_order_relaxed);
+}
 }  // namespace
+
+void ResetSpinParkAutoTuner() {
+  std::lock_guard<std::mutex> lock(g_spin_park_autotuner_mutex);
+  g_spin_park_autotuner.Reset();
+  g_spin_park_cached_thermal_status.store(xe::kThermalStatusUnavailable,
+                                          std::memory_order_relaxed);
+  g_spin_park_last_thermal_poll_ns.store(0, std::memory_order_relaxed);
+}
 
 // Helper for OPCODE_SPIN_BACKOFF in spin_park_guest_functions (the step of a
 // guest wait for the GPU), called once per poll of the wait. Mode 1 parks a
-// wait that has already lasted kParkAfterNs: another ready fiber gets the
-// CPU, otherwise the thread sleeps until the command processor publishes
-// progress, at most kParkTimeoutNs, and returns so the guest re-checks its
-// condition and keeps applying its own timeouts.
+// wait that has already lasted park_after_ns (50 us normal, 25 us when ADPF
+// thermal status >= MODERATE); mode 0 runs the adaptive per-function
+// SpinParkAutoTuner (promotes waits > 150 us & < 500 ep/s after 3 consecutive
+// 1 s windows, auto-excludes short < 30 us waits, and rolls back > 5%
+// frametime regressions); mode 2 measures without parking.
 static void SpinWaitParkThunk(void* raw_context) {
   static constexpr int64_t kGapNs = 1000000;  // >1 ms since a poll -> new wait
-  static constexpr int64_t kParkAfterNs = 50000;
   static constexpr int64_t kParkTimeoutNs = 500000;
   // The wait state of this guest thread (zeroed with its backend context).
   auto* backend_context = reinterpret_cast<A64BackendContext*>(
@@ -374,18 +406,27 @@ static void SpinWaitParkThunk(void* raw_context) {
   auto* context = static_cast<ppc::PPCContext*>(raw_context);
   auto* yield_handler = xe::cpu::backend::spin_backoff_yield_handler;
   const int32_t mode = cvars::spin_park_mode;
-  if (mode <= 0 || !yield_handler) {
+  if (mode < 0 || !yield_handler) {
     if (yield_handler && context->preempt_requested) {
       yield_handler(raw_context);
     }
     return;
   }
+  const uint32_t guest_fn = static_cast<uint32_t>(context->scratch);
   int64_t now_ns = SpinParkNowNs();
   if (now_ns - last_ns > kGapNs) {
     if (last_ns) {
+      const uint64_t ep_dur_ns = uint64_t(last_ns - episode_start_ns);
       spin_park_stats.episodes.fetch_add(1, std::memory_order_relaxed);
-      spin_park_stats.episode_ns.fetch_add(uint64_t(last_ns - episode_start_ns),
+      spin_park_stats.episode_ns.fetch_add(ep_dur_ns,
                                            std::memory_order_relaxed);
+      if (guest_fn != 0) {
+        const int thermal = RefreshSpinParkThermalStatus(now_ns);
+        const uint64_t frametime_ns = xe::GetLatestHostFrameTimeNs();
+        std::lock_guard<std::mutex> lock(g_spin_park_autotuner_mutex);
+        g_spin_park_autotuner.RecordEpisode(guest_fn, ep_dur_ns);
+        g_spin_park_autotuner.TickWindow(now_ns, frametime_ns, thermal);
+      }
     }
     episode_start_ns = now_ns;
     last_generation =
@@ -398,8 +439,25 @@ static void SpinWaitParkThunk(void* raw_context) {
     last_ns = SpinParkNowNs();
     return;
   }
-  if (mode != 1 || now_ns - episode_start_ns < kParkAfterNs) {
+  if (mode == 2) {
     return;
+  }
+  const int thermal_status =
+      g_spin_park_cached_thermal_status.load(std::memory_order_relaxed);
+  const int64_t park_after_ns =
+      g_spin_park_autotuner.EffectiveParkAfterNs(thermal_status);
+  if (now_ns - episode_start_ns < park_after_ns) {
+    return;
+  }
+  if (mode == 0) {
+    bool should_park = false;
+    if (guest_fn != 0) {
+      std::lock_guard<std::mutex> lock(g_spin_park_autotuner_mutex);
+      should_park = g_spin_park_autotuner.ShouldPark(guest_fn);
+    }
+    if (!should_park) {
+      return;
+    }
   }
   // Progress published since the previous poll: let the guest re-check first,
   // so a wake that happened between its check and this call is not slept over.
@@ -457,9 +515,15 @@ struct SPIN_BACKOFF
       // give-way flag so the common case is two instructions.
       if (cvars::guest_scheduler) {
         if (IsSpinParkGuestFunction(e, e.current_guest_function())) {
-          // A known wait for the GPU: the helper checks spin_park_mode at run
-          // time (and the give-way flag itself), so it can be switched without
-          // retranslating anything.
+          // A known wait for the GPU: the helper checks spin_park_mode and the
+          // adaptive per-function SpinParkAutoTuner at run time (without
+          // retranslating anything). Stash the guest function address in
+          // PPCContext::scratch across CallNativeSafe.
+          e.mov(e.w16, e.current_guest_function());
+          e.str(e.w16,
+                Xbyak_aarch64::ptr(
+                    e.GetContextReg(),
+                    static_cast<uint32_t>(offsetof(ppc::PPCContext, scratch))));
           e.CallNativeSafe(reinterpret_cast<void*>(&SpinWaitParkThunk));
           return;
         }

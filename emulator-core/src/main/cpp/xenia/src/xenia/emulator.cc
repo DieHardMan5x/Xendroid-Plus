@@ -121,6 +121,7 @@
 #elif XE_ARCH_ARM64
 #include "xenia/cpu/backend/a64/a64_backend.h"
 #include "xenia/cpu/backend/a64/a64_tracers.h"
+#include "xenia/cpu/backend/a64/spin_park_autotuner.h"
 #endif  // XE_ARCH
 
 DEFINE_double(time_scalar, 1.0,
@@ -433,6 +434,9 @@ void Emulator::Shutdown() {
   processor_.reset();
   export_resolver_.reset();
   memory_.reset();
+#if XE_ARCH_ARM64
+  cpu::backend::a64::ResetSpinParkAutoTuner();
+#endif
 
   ExceptionHandler::Uninstall(Emulator::ExceptionCallbackThunk, this);
 
@@ -705,6 +709,9 @@ X_STATUS Emulator::TerminateTitle() {
   }
 
   StopJitProfileSession(true);
+#if XE_ARCH_ARM64
+  cpu::backend::a64::ResetSpinParkAutoTuner();
+#endif
   kernel_state_->TerminateTitle();
   title_id_ = std::nullopt;
   title_name_ = "";

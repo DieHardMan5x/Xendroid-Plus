@@ -8,6 +8,7 @@
  */
 
 #include "xenia/base/cpu_topology.h"
+#include "xenia/base/prime_core_arbiter.h"
 
 #include <algorithm>
 #include <charconv>
@@ -573,6 +574,25 @@ const HostCpuTopology& GetHostCpuTopology() noexcept {
                                      kMaxTopologyCpus);
   }();
   return kTopology;
+}
+
+uint64_t SelectPrimeAwareGuestMainMask(
+    const HostCpuTopology& topology) noexcept {
+  const uint64_t published = GetPublishedGuestMainAffinityMask();
+  if (published != 0) {
+    return SanitizeAffinityMask(published, topology.allowed_mask);
+  }
+  return SelectClusterAffinityMask(topology,
+                                     HostThreadAffinityRole::kGuestMain);
+}
+
+uint64_t SelectPrimeAwareGpuMask(const HostCpuTopology& topology) noexcept {
+  const uint64_t published = GetPublishedGpuAffinityMask();
+  if (published != 0) {
+    return SanitizeAffinityMask(published, topology.allowed_mask);
+  }
+  return SelectClusterAffinityMask(topology,
+                                     HostThreadAffinityRole::kGuestMain);
 }
 
 }  // namespace xe

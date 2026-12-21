@@ -11,6 +11,7 @@
 
 #include <stddef.h>
 #include <cstring>
+#include <vector>
 
 #include "third_party/fmt/include/fmt/format.h"
 
@@ -27,6 +28,7 @@
 #include "xenia/cpu/ppc/ppc_decode_data.h"
 #include "xenia/cpu/ppc/ppc_frontend.h"
 #include "xenia/cpu/ppc/ppc_opcode_info.h"
+#include "xenia/cpu/ppc/vscr_sat_elision.h"
 #include "xenia/cpu/processor.h"
 #include "xenia/cpu/xex_module.h"
 DEFINE_bool(
@@ -279,7 +281,10 @@ bool PPCHIRBuilder::Emit(GuestFunction* function, uint32_t flags,
     Return();
   }
 
-  return Finalize();
+  if (!Finalize()) {
+    return false;
+  }
+  return true;
 }
 
 bool PPCHIRBuilder::TryInlineLeafCall(uint32_t target_address,
@@ -787,6 +792,85 @@ void PPCHIRBuilder::StoreSAT(Value* value) {
   auto& trace_reg = trace_info_.dests[trace_info_.dest_count++];
   trace_reg.reg = 44;
   trace_reg.value = value;
+}
+
+void PPCHIRBuilder::ElideRedundantStoreSatIntraBlock() {
+  struct SatSite {
+    Instr* sat_op = nullptr;
+    Instr* did_sat = nullptr;
+    Instr* store_sat = nullptr;
+  };
+  constexpr uint32_t kSatOffset =
+      static_cast<uint32_t>(offsetof(PPCContext, vscr_sat));
+  constexpr uint32_t kVscrVecOffset =
+      static_cast<uint32_t>(offsetof(PPCContext, vscr_vec));
+
+  for (hir::Block* block = first_block(); block; block = block->next) {
+    std::vector<VscrSatEvent> events;
+    std::vector<SatSite> sites;
+
+    for (Instr* i = block->instr_head; i; i = i->next) {
+      const hir::Opcode op = i->GetOpcodeNum();
+      if (op == hir::OPCODE_STORE_CONTEXT && i->src1.offset == kSatOffset) {
+        Instr* def = i->src2.value ? i->src2.value->def : nullptr;
+        if (def && def->GetOpcodeNum() == hir::OPCODE_DID_SATURATE &&
+            def->src1.value && def->src1.value->def) {
+          Instr* sat_op = def->src1.value->def;
+          const hir::Opcode sat_opcode = sat_op->GetOpcodeNum();
+          const bool both_const = sat_op->src1.value && sat_op->src2.value &&
+                                  sat_op->src1.value->IsConstant() &&
+                                  sat_op->src2.value->IsConstant();
+          const bool breaks_fusion =
+              both_const || sat_opcode == hir::OPCODE_VECTOR_CONVERT_F2I;
+          const uint32_t token = static_cast<uint32_t>(sites.size());
+          sites.push_back(SatSite{sat_op, def, i});
+          events.push_back(
+              VscrSatEvent{VscrSatEventKind::kSatStore, token, breaks_fusion});
+          continue;
+        }
+        events.push_back(VscrSatEvent{VscrSatEventKind::kReadOrReset, 0, false});
+      } else if ((op == hir::OPCODE_LOAD_CONTEXT &&
+                  (i->src1.offset == kSatOffset ||
+                   i->src1.offset == kVscrVecOffset)) ||
+                 (op == hir::OPCODE_STORE_CONTEXT &&
+                  i->src1.offset == kVscrVecOffset)) {
+        events.push_back(VscrSatEvent{VscrSatEventKind::kReadOrReset, 0, false});
+      } else if (op == hir::OPCODE_CALL || op == hir::OPCODE_CALL_INDIRECT ||
+                 op == hir::OPCODE_CALL_EXTERN || op == hir::OPCODE_RETURN ||
+                 op == hir::OPCODE_CONTEXT_BARRIER || op == hir::OPCODE_TRAP ||
+                 i->BranchLabel() != nullptr) {
+        events.push_back(VscrSatEvent{VscrSatEventKind::kBarrier, 0, false});
+      }
+    }
+
+    if (sites.size() < 2) {
+      continue;
+    }
+
+    const VscrSatElisionPlan plan = PlanIntraBlockStoreSatElision(events);
+    if (plan.elided_count == 0) {
+      continue;
+    }
+
+    for (const VscrSatElisionEntry& entry : plan.entries) {
+      SatSite& site = sites[entry.token];
+      if (entry.clear_qc_before_op) {
+        site.sat_op->backend_flags |= kVscrSatFlagClearQc;
+      }
+      if (entry.keep_qc_sticky) {
+        site.sat_op->backend_flags |= kVscrSatFlagKeepQcSticky;
+      }
+      if (entry.elide_did_saturate_and_store) {
+        // Only unlink if the DID_SATURATE value is solely consumed by store_sat.
+        if (site.did_sat->dest && site.did_sat->dest->use_head &&
+            !site.did_sat->dest->use_head->next &&
+            site.did_sat->dest->use_head->instr == site.store_sat) {
+          site.store_sat->UnlinkAndNOP();
+          site.did_sat->UnlinkAndNOP();
+        }
+      }
+    }
+  }
 }
 
 Value* PPCHIRBuilder::LoadGPR(uint32_t reg) {

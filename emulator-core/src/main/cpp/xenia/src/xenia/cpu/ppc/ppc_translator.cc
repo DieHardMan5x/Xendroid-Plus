@@ -57,6 +57,24 @@ using xe::cpu::backend::Backend;
 using xe::cpu::compiler::Compiler;
 namespace passes = xe::cpu::compiler::passes;
 
+namespace {
+
+// Runs intra-block StoreSAT elision after ConstantPropagationPass so any
+// constant-folded vector saturating ops are already folded before chains are
+// planned.
+class VscrSatElisionPass final : public xe::cpu::compiler::CompilerPass {
+ public:
+  bool Run(xe::cpu::hir::HIRBuilder* builder) override {
+    auto* ppc_builder = dynamic_cast<PPCHIRBuilder*>(builder);
+    if (ppc_builder && ppc_builder->vscr_sat_observable()) {
+      ppc_builder->ElideRedundantStoreSatIntraBlock();
+    }
+    return true;
+  }
+};
+
+}  // namespace
+
 PPCTranslator::PPCTranslator(PPCFrontend* frontend) : frontend_(frontend) {
   Backend* backend = frontend->processor()->backend();
 
@@ -119,6 +137,13 @@ PPCTranslator::PPCTranslator(PPCFrontend* frontend) : frontend_(frontend) {
     sap->AddPass(std::make_unique<passes::ValidationPass>());
   }
   compiler_->AddPass(std::move(sap));
+
+  // Elide redundant intra-block StoreSAT pairs only after
+  // ConstantPropagationPass has folded constant vectors.
+  compiler_->AddPass(std::make_unique<VscrSatElisionPass>());
+  if (validate) {
+    compiler_->AddPass(std::make_unique<passes::ValidationPass>());
+  }
 
   // Collapse constant-trip-count CTR spin-backoff loops (mtctr N + hint-nop
   // sled + bdnz) into a bounded host wait. Must run after constant

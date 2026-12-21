@@ -31,6 +31,7 @@
 #include "xenia/cpu/cpu_flags.h"
 #include "xenia/cpu/hir/instr.h"
 #include "xenia/cpu/ppc/ppc_context.h"
+#include "xenia/cpu/processor.h"
 
 DEFINE_bool(
     a64_fast_vmx_estimates, false,
@@ -3677,12 +3678,14 @@ EMITTER_OPCODE_TABLE(OPCODE_CAST, CAST_I32_F32, CAST_I64_F64, CAST_F32_I32,
 struct DID_SATURATE
     : Sequence<DID_SATURATE, I<OPCODE_DID_SATURATE, I8Op, V128Op>> {
   static void Emit(A64Emitter& e, const EmitArgType& i) {
-    // TODO(has207): Implement saturation tracking. ARM64 NEON saturating
-    // ops (sqadd/uqadd/etc.) set FPSR.QC — clear it before the saturating
-    // op, then read it here with mrs. Requires coordinating with all
-    // ARITHMETIC_SATURATE vector paths. Always returns 0 for now (same as
-    // x64 backend).
-    e.mov(i.dest, 0);
+    if ((e.processor() && !e.processor()->vscr_sat_observable()) ||
+        i.src1.is_constant) {
+      e.mov(i.dest, 0);
+      return;
+    }
+    // Read FPSR.QC (bit 27) strictly when vscr_sat_observable() is true.
+    e.mrs(e.x0, 3, 3, 4, 4, 1);
+    e.ubfx(i.dest, e.w0, 27, 1);
   }
 };
 EMITTER_OPCODE_TABLE(OPCODE_DID_SATURATE, DID_SATURATE);

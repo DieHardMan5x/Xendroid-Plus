@@ -1216,8 +1216,12 @@ void XThread::SetActiveCpu(uint8_t cpu_index) {
   // on heterogeneous ARM64 SoCs). Host service threads (XHostThread) keep a
   // thread_ under the cooperative scheduler and are not pinned here.
   if (!cvars::ignore_thread_affinities && thread_ && is_guest_thread()) {
-    const uint64_t cluster_mask = xe::SelectClusterAffinityMask(
-        xe::GetHostCpuTopology(), xe::HostThreadAffinityRole::kGuestMain);
+    const auto& topo = xe::GetHostCpuTopology();
+    const uint64_t cluster_mask =
+        (main_thread() || cpu_index == 0)
+            ? xe::SelectPrimeAwareGuestMainMask(topo)
+            : xe::SelectClusterAffinityMask(
+                  topo, xe::HostThreadAffinityRole::kGuestMain);
     if (cluster_mask != 0) {
       thread_->set_affinity_mask(cluster_mask);
     }
@@ -1397,6 +1401,17 @@ uint32_t XThread::SelfSuspend() {
 
 X_STATUS XThread::Delay(uint32_t processor_mode, uint32_t alertable,
                         uint64_t interval) {
+  if (!fiber_ && thread_ && is_guest_thread() &&
+      !cvars::ignore_thread_affinities &&
+      (main_thread() || active_cpu() == 0)) {
+    thread_local uint64_t tls_last_prime_mask = 0;
+    const uint64_t desired_mask =
+        xe::SelectPrimeAwareGuestMainMask(xe::GetHostCpuTopology());
+    if (desired_mask != 0 && desired_mask != tls_last_prime_mask) {
+      tls_last_prime_mask = desired_mask;
+      thread_->set_affinity_mask(desired_mask);
+    }
+  }
   int64_t timeout_ticks = interval;
   uint32_t timeout_ms;
   if (timeout_ticks > 0) {
