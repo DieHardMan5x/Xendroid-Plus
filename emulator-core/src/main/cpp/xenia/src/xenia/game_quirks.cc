@@ -695,6 +695,21 @@ static const Quirk kQuirks[] = {
     {0x425607E7, "shared_memory_zero_copy_qualcomm", true,
      "the host-mapped shared memory path breaks it on Qualcomm proprietary",
      IsQualcommProprietaryDriver},
+    // Max Payne 3 (RAGE): the frontend scene and in-game 3D are resolved from
+    // k_16_16_16_16 EDRAM targets to unsigned-integer number formats and then
+    // sampled with the fetch constant's integer num_format bit set. Packing
+    // the resolves as unsigned fractions and sampling them as normalized turns
+    // the whole 3D scene black, leaving only the Scaleform UI (main menu with
+    // a black background and no 3D in gameplay; xenia-canary game-compatibility
+    // #42, xenia-project#454). Upstream xenia-canary PR #1072 made the integer
+    // fetch scaling default and fixed the black screen; here the three
+    // features are opt-in per title.
+    {0x5454086B, "texture_integer_num_format", true,
+     "integer num_format fetch scaling for the 3D scene resolve targets"},
+    {0x5454086B, "accurate_resolve_number_formats", true,
+     "integer resolve destination number formats for the 3D scene"},
+    {0x5454086B, "resolve_copy_dest_number_packing", true,
+     "pack resolves according to the destination number format"},
 };
 
 // Same path/priority as a per-game config file.
