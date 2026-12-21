@@ -32,6 +32,7 @@
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/user_module.h"
 #include "xenia/kernel/xam/xam_private.h"
+#include "xenia/kernel/xboxkrnl/fpu_save_pool.h"
 #include "xenia/kernel/xboxkrnl/xboxkrnl_error.h"
 #include "xenia/kernel/xboxkrnl/xboxkrnl_rtl.h"
 #include "xenia/kernel/xboxkrnl/xboxkrnl_threading.h"
@@ -151,6 +152,7 @@ XThread::~XThread() {
     // TODO(benvanik): platform kill
     XELOGE("Thread disposed without exiting");
   }
+  xboxkrnl::ReleaseFloatingPointSaveSlotsForThread(thread_id_);
 }
 
 thread_local XThread* current_xthread_tls_ = nullptr;
@@ -666,6 +668,7 @@ X_STATUS XThread::Exit(int exit_code) {
 
   // Notify processor of our exit.
   emulator()->processor()->OnThreadExit(thread_id_);
+  xboxkrnl::ReleaseFloatingPointSaveSlotsForThread(thread_id_);
 
   if (fiber_) {
     // On a fiber, Thread::Exit() would kill the shared dispatch thread. Wake
@@ -737,6 +740,7 @@ X_STATUS XThread::Terminate(int exit_code) {
 
   // Notify processor of our exit.
   emulator()->processor()->OnThreadExit(thread_id_);
+  xboxkrnl::ReleaseFloatingPointSaveSlotsForThread(thread_id_);
 
   running_ = false;
   if (XThread::IsInThread(this)) {

@@ -28,6 +28,7 @@
 #include "xenia/kernel/util/shim_utils.h"
 #include "xenia/kernel/xam/user_signin_util.h"
 #include "xenia/kernel/xam/xam_module.h"
+#include "xenia/kernel/xboxkrnl/fpu_save_pool.h"
 #include "xenia/kernel/xboxkrnl/xboxkrnl_memory.h"
 #include "xenia/kernel/xboxkrnl/xboxkrnl_module.h"
 #include "xenia/kernel/xboxkrnl/xboxkrnl_ob.h"
@@ -147,6 +148,7 @@ KernelState::~KernelState() {
 
   // Delete all objects.
   object_table_.Reset();
+  xboxkrnl::ResetFloatingPointSaveSlots();
 
   xam_state_.reset();
 
@@ -1239,6 +1241,7 @@ void KernelState::InitXmpVolumePatch() {
 
 void KernelState::TerminateTitle() {
   XELOGI("KernelState::TerminateTitle");
+  xboxkrnl::ResetFloatingPointSaveSlots();
   if (xam_state_) {
     xam_state_->StopPeriodicMaintenance();
     xam_state_->OnTitleTerminated();
