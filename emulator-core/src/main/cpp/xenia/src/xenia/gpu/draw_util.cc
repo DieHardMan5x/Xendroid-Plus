@@ -17,6 +17,7 @@
 #include "xenia/base/memory.h"
 #include "xenia/gpu/gpu_flags.h"
 #include "xenia/gpu/gpu_accuracy_helpers.h"
+#include "xenia/gpu/gpu_rb_vfetch_helpers.h"
 #include "xenia/gpu/registers.h"
 #include "xenia/gpu/texture_address.h"
 #include "xenia/gpu/texture_cache.h"
@@ -1832,12 +1833,19 @@ ResolveCopyShaderIndex ResolveInfo::GetCopyShader(
       !is_depth && color_edram_info.decode_pwl_gamma &&
       xenos::ColorRenderTargetFormat(color_edram_info.format) ==
           xenos::ColorRenderTargetFormat::k_8_8_8_8_GAMMA;
+  const FormatInfo& dest_format_info =
+      *FormatInfo::Get(xenos::TextureFormat(copy_dest_info.copy_dest_format));
+  // A raw copy takes the EDRAM bits as they are, like a depth copy, into a
+  // destination of the same size (e4254f50f).
+  const bool is_raw_copy = rb_vfetch::ShouldUseRawResolveCopy(
+      uint32_t(rb_copy_control.copy_command), dest_format_info.bits_per_pixel,
+      source_is_64bpp);
   if (rb_copy_control.copy_command == xenos::CopyCommand::kConvertTo1111) {
     assert_true(draw_resolution_scale_x == 1 && draw_resolution_scale_y == 1);
     assert_true(xenos::IsSingleCopySampleSelected(
         copy_dest_coordinate_info.copy_sample_select));
     shader = ResolveCopyShaderIndex::kDXT3AAs1111;
-  } else if (is_depth ||
+  } else if (is_depth || is_raw_copy ||
              (!gamma_decoded_source && !copy_dest_info.copy_dest_exp_bias &&
               xenos::IsSingleCopySampleSelected(
                   copy_dest_coordinate_info.copy_sample_select) &&
@@ -1856,8 +1864,6 @@ ResolveCopyShaderIndex ResolveInfo::GetCopyShader(
                                : ResolveCopyShaderIndex::kFast32bpp1x2xMSAA;
     }
   } else {
-    const FormatInfo& dest_format_info =
-        *FormatInfo::Get(xenos::TextureFormat(copy_dest_info.copy_dest_format));
     switch (dest_format_info.bits_per_pixel) {
       case 8:
         shader = ResolveCopyShaderIndex::kFull8bpp;

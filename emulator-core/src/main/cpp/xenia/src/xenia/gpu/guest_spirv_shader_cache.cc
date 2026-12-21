@@ -16,6 +16,7 @@
 #include "xenia/base/logging.h"
 #include "xenia/base/math.h"
 #include "xenia/base/string_buffer.h"
+#include "xenia/gpu/depth_float24_range.h"
 #include "xenia/gpu/gpu_spirv_wave7_helpers.h"
 #include "xenia/gpu/register_file.h"
 #include "xenia/gpu/render_target_cache.h"
@@ -193,11 +194,18 @@ uint64_t GuestSpirvShaderCache::GetPixelShaderModification(
     const bool depth_test_enable = normalized_depth_control.z_enable != 0;
     const bool depth_write_enable =
         depth_test_enable && normalized_depth_control.z_write_enable != 0;
-    if (host_.depth_float24_convert_in_pixel_shader() &&
+    const bool convert_global =
+        host_.depth_float24_convert_in_pixel_shader() &&
         wave7_spirv::ShouldConvertDepthToFloat24ForDepthState(
             depth_test_enable, depth_write_enable,
             uint32_t(normalized_depth_control.zfunc),
-            host_.depth_float24_round()) &&
+            host_.depth_float24_round());
+    const bool convert_range =
+        depth_float24::ShouldRangeDrawConvertDepthToFloat24(
+            render_target_cache_.IsDrawDepthFloat24Converted(),
+            depth_test_enable, host_.depth_float24_round(),
+            uint32_t(normalized_depth_control.zfunc));
+    if ((convert_global || convert_range) &&
         regs.Get<reg::RB_DEPTH_INFO>().depth_format ==
             xenos::DepthRenderTargetFormat::kD24FS8) {
       modification.pixel.depth_stencil_mode =

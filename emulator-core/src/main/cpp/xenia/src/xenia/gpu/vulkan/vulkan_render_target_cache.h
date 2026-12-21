@@ -927,6 +927,10 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
   bool depth_float24_convert_in_pixel_shader() const {
     return depth_float24_convert_in_pixel_shader_;
   }
+  // Converting needs sampleRateShading, the float24 modes run per sample.
+  bool depth_float24_conversion_supported() const {
+    return depth_float24_conversion_supported_;
+  }
   bool gamma_render_target_as_unorm16() const {
     return gamma_render_target_as_unorm16_;
   }
@@ -991,6 +995,9 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
 
   bool IsHostDepthEncodingDifferent(
       xenos::DepthRenderTargetFormat format) const override;
+  bool IsDepthFloat24ConversionSupported() const override {
+    return depth_float24_conversion_supported();
+  }
 
   void RequestPixelShaderInterlockBarrier() override;
 
@@ -1636,8 +1643,7 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
       xenos::MsaaSamples host_depth_source_msaa_samples
           : xenos::kMsaaSamplesBits;
       uint32_t source_resource_format : xenos::kRenderTargetFormatBits;
-      // Decode (not bit-reinterpret) a 7e3 <-> 8_8_8_8 reuse. See
-      // IsTransferValueConverted7e3And8888.
+      // Legacy value conversion bit (unused; kept 0).
       uint32_t value_convert : 1;
       // Scale classes of the two sides. The shader bakes each side's tile
       // size and conversion between the scale spaces.
@@ -2059,6 +2065,7 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
   D24S8FormatLatch depth_unorm24_d24s8_format_latch_;
   bool depth_float24_round_ = false;
   bool depth_float24_convert_in_pixel_shader_ = false;
+  bool depth_float24_conversion_supported_ = false;
 
   bool msaa_2x_attachments_supported_ = false;
   bool msaa_2x_no_attachments_supported_ = false;

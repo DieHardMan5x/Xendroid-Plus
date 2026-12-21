@@ -1120,6 +1120,20 @@ void PollDebugPropertyOverrides(CommandProcessor& command_processor) {
 #endif
 }
 
+struct ScopedBoolFlagGuard {
+  bool& flag;
+  bool previous;
+  explicit ScopedBoolFlagGuard(bool& f) : flag(f), previous(f) { flag = true; }
+  ~ScopedBoolFlagGuard() { flag = previous; }
+};
+
+inline uint64_t SteadyNowNs() {
+  return static_cast<uint64_t>(
+      std::chrono::duration_cast<std::chrono::nanoseconds>(
+          std::chrono::steady_clock::now().time_since_epoch())
+          .count());
+}
+
 }  // namespace
 
 // Generated with `xb buildshaders`.
@@ -2076,19 +2090,39 @@ bool VulkanCommandProcessor::SetupContext() {
   }
   // Guest draw constants.
   // VK_KHR_push_descriptor gate (strictly blacklisted on Qualcomm proprietary,
-  // Arm Mali proprietary blobs, and Mesa Turnip; disabled when descriptor
-  // buffers are active).
+  // Arm Mali proprietary blobs, Mesa Turnip, and pre-v10/pre-CSF PanVK;
+  // disabled when descriptor buffers are active or
+  // debug.xendroid.panvk_safe_quirks=1).
   const bool is_proprietary_mali =
       !device_properties.isPanvk &&
       IsProprietaryMaliDriver(device_properties.vendorID,
                               uint32_t(device_properties.driverID));
+  const bool is_job_manager = device_properties.maxDrawIndirectCount <= 1;
+  const bool panvk_pre_v10_or_pre_csf =
+      device_properties.isPanvk &&
+      IsPanvkPreV10OrPreCsf(device_properties.deviceName,
+                            device_properties.driverInfo, is_job_manager);
+  const bool panvk_safe_quirks =
+      device_properties.isPanvk && ReadPanvkSafeQuirksProperty();
+  const MaliDriverQuirks mali_quirks = ComputeMaliQuirks(
+      is_proprietary_mali, device_properties.isPanvk,
+      device_properties.maliDriverMajor, device_properties.maliDriverMinor,
+      is_job_manager, panvk_pre_v10_or_pre_csf, panvk_safe_quirks);
+  is_mali_or_panvk_ = is_proprietary_mali || device_properties.isPanvk;
+  if (device_properties.isPanvk && !mali_quirks.allow_push_descriptor) {
+    XELOGI(
+        "Vulkan: disabling VK_KHR_push_descriptor on PanVK (pre_v10={}, "
+        "safe_quirks={})",
+        panvk_pre_v10_or_pre_csf, panvk_safe_quirks);
+  }
   const uint32_t effective_push_descriptor_driver_id =
       (!is_proprietary_mali && device_properties.isPanvk)
           ? kVkDriverIdMesaPanvk
           : uint32_t(device_properties.driverID);
   const draw_cuts::PushDescriptorPolicyResult push_descriptor_policy =
       draw_cuts::EvaluatePushDescriptorPolicy(
-          cvars::vulkan_use_push_descriptors && !use_descriptor_buffer_,
+          cvars::vulkan_use_push_descriptors && !use_descriptor_buffer_ &&
+              mali_quirks.allow_push_descriptor,
           vulkan_device->extensions().ext_KHR_push_descriptor,
           dfn.vkCmdPushDescriptorSetKHR != nullptr, device_properties.vendorID,
           effective_push_descriptor_driver_id,
@@ -3357,6 +3391,9 @@ bool VulkanCommandProcessor::SetupContext() {
   current_submission_has_deferred_pipelines_ = false;
   async_worker_replay_ns_.store(0, std::memory_order_relaxed);
   submit_ring_.Reset();
+  early_submit_pending_ = false;
+  last_mid_frame_submit_ns_ = 0;
+  early_submit_pacer_.Reset();
   PollAsyncSubmitWorkerProperties();
 
   return true;
@@ -4518,6 +4555,7 @@ void VulkanCommandProcessor::WriteFrameDumpVertexScans() {
 }
 
 void VulkanCommandProcessor::PollFrameDump() {
+  early_submit_pacer_.OnFrameEnd(frame_draw_index_);
   xe::internal::last_frame_draw_count().store(frame_draw_index_,
                                              std::memory_order_relaxed);
   frame_draw_index_ = 0;
@@ -5370,7 +5408,8 @@ void VulkanCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr,
           "delta avg={:.2f} | gpu exec avg={:.1f}ms max={:.1f}ms "
           "gap avg={:.1f}ms | resolve_ms={:.2f} avg={:.3f} max={:.2f} "
           "dropped={} | draws={:.0f} rp_begins={:.0f} splits={:.1f} "
-          "replay={:.1f}ms | resolve_clears={:.1f} in_guest_pass={:.1f} | "
+          "early_submits={:.1f} replay={:.1f}ms | resolve_clears={:.1f} "
+          "in_guest_pass={:.1f} | "
           "uma readbacks={:.1f} first={:.1f} unread={:.1f} kb={:.0f}",
           s.frames, s.awaits / f, s.await_ns / f / 1e6, s.submissions / f,
           s.resolves / f, s.memexport_awaits / f, s.readback_awaits / f,
@@ -5395,7 +5434,8 @@ void VulkanCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr,
               : 0.0,
           s.resolve_gpu_max_ns / 1e6, s.resolve_ts_dropped, s.draws / f,
           s.render_pass_begins / f, s.primary_buffer_splits / f,
-          s.replay_ns / f / 1e6, s.resolve_clears / f,
+          s.starved_early_submits / f, s.replay_ns / f / 1e6,
+          s.resolve_clears / f,
           s.resolve_clears_in_guest_pass / f, s.rb_uma_direct / f,
           s.rb_uma_first_use / f, s.rb_uma_unread / f,
           s.rb_uma_bytes / f / 1024.0);
@@ -7038,6 +7078,7 @@ void VulkanCommandProcessor::ClosePrePassSpliceSegment() {
 bool VulkanCommandProcessor::SubmitBarriers(bool force_end_render_pass) {
   void* const barrier_caller = __builtin_return_address(0);
   assert_true(submission_open_);
+  ScopedBoolFlagGuard submit_barriers_guard(inside_submit_barriers_);
   if (memexport_compute_batch_.size && !memexport_batch_flushing_) {
     FlushMemExportBatch();
   }
@@ -7290,6 +7331,7 @@ void VulkanCommandProcessor::SubmitBarriersAndEnterRenderTargetCacheRenderPass(
     const VulkanRenderTargetCache::Framebuffer* framebuffer,
     bool minimal_rasterizer_discard_pass) {
   SCOPE_profile_cpu_f("gpu");
+  ScopedBoolFlagGuard begin_rp_guard(inside_begin_render_pass_);
   SubmitBarriers(false);
 
   const ui::vulkan::VulkanDevice* vulkan_device = GetVulkanDevice();
@@ -7454,6 +7496,7 @@ void VulkanCommandProcessor::SubmitBarriersAndEnterRenderTargetCacheRenderPass(
     const VulkanRenderTargetCache::Framebuffer* framebuffer,
     VkImageView transfer_dest_view, bool transfer_dest_is_depth) {
   SCOPE_profile_cpu_f("gpu");
+  ScopedBoolFlagGuard begin_rp_guard(inside_begin_render_pass_);
   SubmitBarriers(false);
 
   const ui::vulkan::VulkanDevice* vulkan_device = GetVulkanDevice();
@@ -7628,6 +7671,11 @@ void VulkanCommandProcessor::EndRenderPass() {
     texture_cache_->OnRenderPassEnded();
   }
   ClosePassTimestamp();
+  if (!inside_end_submission_ && !inside_submit_barriers_ &&
+      !inside_begin_render_pass_ && !inside_issue_copy_ &&
+      !inside_issue_draw_) {
+    FlushPendingEarlySubmitIfSafe();
+  }
 }
 
 VkDescriptorSet VulkanCommandProcessor::AllocateSingleTransientDescriptor(
@@ -8553,6 +8601,17 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
   const bool bind_on_replay =
       cvars::vulkan_async_pipeline_bind_on_replay &&
       !cvars::vulkan_placeholder_pipelines;
+  // TBDR Pass-Boundary Gate: flush any armed early submit only before draw
+  // setup (samplers, render targets, pipelines) and only when outside a render
+  // pass. If a render pass is still open, keep early_submit_pending_ armed so
+  // the natural EndRenderPass() or the next draw outside a pass flushes safely.
+  if (early_submit_pending_ && !in_render_pass_) {
+    FlushPendingEarlySubmitIfSafe();
+    if (!submission_open_ && !BeginSubmission(true)) {
+      return false;
+    }
+  }
+  ScopedBoolFlagGuard issue_draw_guard(inside_issue_draw_);
   for (uint32_t i = 0; i < 2; ++i) {
     if (!BeginSubmission(true)) {
       return false;
@@ -8731,6 +8790,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
     }
 
     // Shader modifications.
+    bool translate_here_iter = false;
     vertex_shader_modification =
         pipeline_cache_->GetCurrentVertexShaderModification(
             *vertex_shader, primitive_processing_result.host_vertex_shader_type,
@@ -8797,10 +8857,10 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
     // vulkan_async_pipeline_bind_on_replay is active so the real pipeline
     // layout and sampler bindings are known before deferring VkPipeline bind
     // to replay.
-    bool translate_here =
+    translate_here_iter =
         !async_available || bind_on_replay ||
         (no_placeholder && !cvars::async_shader_skip_draws);
-    if (translate_here) {
+    if (translate_here_iter) {
       if (!pipeline_cache_->EnsureShadersTranslated(vertex_shader_translation,
                                                     pixel_shader_translation)) {
         return false;
@@ -8986,6 +9046,35 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
                                       normalized_depth_control,
                                       normalized_color_mask, *vertex_shader)) {
       return false;
+    }
+  }
+  // RenderTargetCache::Update decides per-range whether depth must be converted
+  // to float24 in the pixel shader. The sampler bindings do not depend on the
+  // pixel shader modification.
+  if (pixel_shader) {
+    const SpirvShaderTranslator::Modification updated_ps_modification =
+        pipeline_cache_->GetCurrentPixelShaderModification(
+            *pixel_shader, interpolator_mask, ps_param_gen_pos,
+            normalized_depth_control, normalized_color_mask,
+            apply_host_depth_polygon_offset);
+    if (updated_ps_modification.value != pixel_shader_modification.value) {
+      pixel_shader_modification = updated_ps_modification;
+      pixel_shader_translation = static_cast<VulkanShader::VulkanTranslation*>(
+          pixel_shader->GetOrCreateTranslation(
+              pixel_shader_modification.value));
+      const bool async_available_post =
+          pipeline_cache_->CanCreatePipelineAsync(true);
+      const bool no_placeholder_post =
+          cvars::vulkan_placeholder_pipelines && async_available_post &&
+          !use_interpreter && !vertex_shader_translation->is_translated();
+      const bool translate_post =
+          !async_available_post || bind_on_replay ||
+          (no_placeholder_post && !cvars::async_shader_skip_draws);
+      if (translate_post &&
+          !pipeline_cache_->EnsureShadersTranslated(vertex_shader_translation,
+                                                    pixel_shader_translation)) {
+        return false;
+      }
     }
   }
   // For a draw whose pipeline is still being created (below): whether its
@@ -9736,6 +9825,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
       cvars::vulkan_allow_reverse_z, normalized_depth_control,
       host_render_targets_used &&
           (render_target_cache_->depth_float24_convert_in_pixel_shader() ||
+           render_target_cache_->IsDrawDepthFloat24Converted() ||
            cvars::vulkan_fable2_float24_depth),
       host_render_targets_used, pixel_shader && pixel_shader->writes_depth(),
       fractional_viewport_origin_supported_);
@@ -10891,15 +10981,86 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
           GetCurrentSubmission(), cvars::vulkan_mid_frame_submission_draws,
           cvars::vulkan_drained_submission_draws);
   EndSubmissionIfTooLarge();
-  if (submission_draws && draws_since_submission_ >= submission_draws &&
-      submission_open_ && !scratch_buffer_used_ &&
-      CanEndSubmissionImmediately()) {
-    EndSubmission(false);
+  const uint64_t now_ns = SteadyNowNs();
+  if (submission_draws && draws_since_submission_ >= submission_draws) {
+    if (!IsMaliPanvkMidFrameSubmitRateCapped(is_mali_or_panvk_, now_ns,
+                                             last_mid_frame_submit_ns_) &&
+        submission_open_ && !scratch_buffer_used_ &&
+        CanEndSubmissionImmediately()) {
+      if (!in_render_pass_) {
+        if (EndSubmission(false)) {
+          last_mid_frame_submit_ns_ = SteadyNowNs();
+        }
+      } else {
+        // TBDR Pass-Boundary Gate: defer split until natural pass end.
+        early_submit_pending_ = true;
+      }
+    }
   } else {
+    EndSubmissionIfGpuStarved();
+  }
+  if (submission_open_ && !early_submit_pending_) {
     MaybeSplitSubmissionForRenderPasses();
   }
 
   return true;
+}
+
+uint64_t VulkanCommandProcessor::GetInFlightSubmissionCount() const {
+  const uint64_t current = GetCurrentSubmission();
+  const uint64_t completed = GetCompletedSubmission();
+  const uint64_t timeline_queued =
+      current > completed + 1u ? (current - completed - 1u) : 0u;
+  if (async_submit_worker_active_) {
+    return std::max<uint64_t>(timeline_queued, submit_ring_.PendingCount());
+  }
+  return timeline_queued;
+}
+
+bool VulkanCommandProcessor::FlushPendingEarlySubmitIfSafe() {
+  const uint64_t now_ns = SteadyNowNs();
+  if (!ShouldFlushArmedEarlySubmit(
+          early_submit_pending_, submission_open_, in_render_pass_,
+          scratch_buffer_used_, CanEndSubmissionImmediately(),
+          GetInFlightSubmissionCount(), is_mali_or_panvk_, now_ns,
+          last_mid_frame_submit_ns_, inside_issue_copy_)) {
+    return false;
+  }
+  early_submit_pending_ = false;
+  if (!EndSubmission(false)) {
+    return false;
+  }
+  last_mid_frame_submit_ns_ = SteadyNowNs();
+  ++vk_frame_sync_stats_.starved_early_submits;
+  return true;
+}
+
+void VulkanCommandProcessor::EndSubmissionIfGpuStarved() {
+  const uint64_t now_ns = SteadyNowNs();
+  TbdrEarlySubmitInput input;
+  input.submission_open = submission_open_;
+  input.in_render_pass = in_render_pass_;
+  input.scratch_buffer_used = scratch_buffer_used_;
+  input.can_end_immediately = CanEndSubmissionImmediately();
+  input.draws_since_submission = draws_since_submission_;
+  input.threshold_draws = early_submit_pacer_.CurrentThresholdDraws();
+  input.in_flight_submissions = GetInFlightSubmissionCount();
+  input.is_mali_or_panvk = is_mali_or_panvk_;
+  input.now_ns = now_ns;
+  input.last_mid_frame_submit_ns = last_mid_frame_submit_ns_;
+  input.check_stride = true;
+  input.in_resolve_coalesce = inside_issue_copy_;
+
+  const EarlySubmitDecision decision = EvaluateEarlySubmit(input);
+  if (decision == EarlySubmitDecision::kArmPending) {
+    early_submit_pending_ = true;
+  } else if (decision == EarlySubmitDecision::kSubmitNow) {
+    early_submit_pending_ = false;
+    if (EndSubmission(false)) {
+      last_mid_frame_submit_ns_ = SteadyNowNs();
+      ++vk_frame_sync_stats_.starved_early_submits;
+    }
+  }
 }
 
 double VulkanCommandProcessor::SubmissionWorkUnits(const SubmissionWork& work,
@@ -11407,6 +11568,7 @@ bool VulkanCommandProcessor::IssueCopy() {
 #if XE_GPU_FINE_GRAINED_DRAW_SCOPES
   SCOPE_profile_cpu_f("gpu");
 #endif  // XE_GPU_FINE_GRAINED_DRAW_SCOPES
+  ScopedBoolFlagGuard resolve_coalesce_guard(inside_issue_copy_);
   PassEndReasonScope pass_end_reason_scope(*this, PassEndReason::kResolve);
 
   if (!BeginSubmission(true)) {
@@ -12927,6 +13089,10 @@ void VulkanCommandProcessor::CheckSubmissionCompletionAndDeviceLoss(
     const uint64_t t0 = FrameStatsNow();
     completion_timeline_.AwaitSubmissionAndUpdateCompleted(await_submission);
     const uint64_t t1 = FrameStatsNow();
+    if (await_submission > completed_before && t1 > t0) {
+      early_submit_pacer_.RecordWaitUs(double(t1 - t0) * 1e-3,
+                                        std::max(draws_since_submission_, 1u));
+    }
     if (memexport_await_reason_ && memexport_log_left_) {
       --memexport_log_left_;
       XELOGI(
@@ -13124,7 +13290,17 @@ void VulkanCommandProcessor::CheckSubmissionCompletionAndDeviceLoss(
       vk_submit_times_.pop_front();
     }
   } else {
+    const uint64_t completed_before = GetCompletedSubmission();
+    const uint64_t t0 =
+        await_submission > completed_before ? SteadyNowNs() : 0u;
     completion_timeline_.AwaitSubmissionAndUpdateCompleted(await_submission);
+    if (t0) {
+      const uint64_t t1 = SteadyNowNs();
+      if (t1 > t0) {
+        early_submit_pacer_.RecordWaitUs(double(t1 - t0) * 1e-3,
+                                          std::max(draws_since_submission_, 1u));
+      }
+    }
     if (frame_timestamp_mapping_) {
       ConsumeSubmissionGpuTimes();
     }
@@ -14120,6 +14296,9 @@ void VulkanCommandProcessor::ExecuteAndSubmitChunkOnWorker(
 }
 
 bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
+  ScopedBoolFlagGuard end_sub_guard(inside_end_submission_);
+  early_submit_pending_ = false;
+  const uint64_t submit_begin_ns = SteadyNowNs();
   PassEndReasonScope pass_end_reason_scope(*this, PassEndReason::kSubmission);
   ui::vulkan::VulkanDevice* const vulkan_device = GetVulkanDevice();
   const ui::vulkan::VulkanDevice::Functions& dfn = vulkan_device->functions();
@@ -14584,6 +14763,15 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
       render_target_cache_ &&
       render_target_cache_->HasPendingDepthUnorm24AliasingPromotion()) {
     ApplyPendingDepthUnorm24AliasingPromotion();
+  }
+
+  const uint64_t submit_end_ns = SteadyNowNs();
+  if (submit_end_ns > submit_begin_ns) {
+    early_submit_pacer_.RecordSubmitCostUs(
+        double(submit_end_ns - submit_begin_ns) * 1e-3);
+  }
+  if (!is_swap) {
+    last_mid_frame_submit_ns_ = submit_end_ns;
   }
 
   return true;

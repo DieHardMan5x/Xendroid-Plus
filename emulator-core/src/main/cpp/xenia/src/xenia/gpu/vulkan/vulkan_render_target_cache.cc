@@ -1146,17 +1146,28 @@ bool VulkanRenderTargetCache::Initialize(uint32_t shared_memory_binding_count) {
         "barriers; guest_roaa={} turnip_sysmem={})",
         kGuestPipelinesEnableRoaa, turnip_sysmem);
   }
-  const MaliDriverQuirks mali_quirks = ComputeMaliQuirks(
+  const bool is_proprietary_mali =
       !device_properties.isPanvk &&
-          IsProprietaryMaliDriver(device_properties.vendorID,
-                                  uint32_t(device_properties.driverID)),
-      device_properties.isPanvk, device_properties.maliDriverMajor,
-      device_properties.maliDriverMinor,
-      device_properties.maxDrawIndirectCount <= 1);
+      IsProprietaryMaliDriver(device_properties.vendorID,
+                              uint32_t(device_properties.driverID));
+  const bool is_job_manager = device_properties.maxDrawIndirectCount <= 1;
+  const bool panvk_pre_v10_or_pre_csf =
+      device_properties.isPanvk &&
+      IsPanvkPreV10OrPreCsf(device_properties.deviceName,
+                            device_properties.driverInfo, is_job_manager);
+  const bool panvk_safe_quirks =
+      device_properties.isPanvk && ReadPanvkSafeQuirksProperty();
+  const MaliDriverQuirks mali_quirks = ComputeMaliQuirks(
+      is_proprietary_mali, device_properties.isPanvk,
+      device_properties.maliDriverMajor, device_properties.maliDriverMinor,
+      is_job_manager, panvk_pre_v10_or_pre_csf, panvk_safe_quirks);
   mali_normalize_mixed_load_ops_ = mali_quirks.normalize_mixed_load_ops;
   if (mali_normalize_mixed_load_ops_) {
-    XELOGI("VulkanRenderTargetCache: normalizing mixed DONT_CARE/LOAD "
-           "attachments for Mali < r38p1");
+    XELOGI(
+        "VulkanRenderTargetCache: normalizing mixed DONT_CARE/LOAD "
+        "attachments (mali_prop={}, panvk={}, pre_v10={}, safe_quirks={})",
+        is_proprietary_mali, device_properties.isPanvk,
+        panvk_pre_v10_or_pre_csf, panvk_safe_quirks);
   }
 
   // Load persistent global pipeline cache (shaders/local/render_targets.vk.bin).
@@ -1934,9 +1945,10 @@ bool VulkanRenderTargetCache::Initialize(uint32_t shared_memory_binding_count) {
     // In-PS conversion requires per-sample shading under MSAA for intersections
     // to antialias; without sampleRateShading, fall back to transfer-time
     // conversion so the host/PS encoding stays consistent across all draws.
+    depth_float24_conversion_supported_ = device_properties.sampleRateShading;
     depth_float24_convert_in_pixel_shader_ =
         cvars::depth_float24_convert_in_pixel_shader &&
-        device_properties.sampleRateShading;
+        depth_float24_conversion_supported_;
 
     // Host depth storing pipeline layout.
     VkDescriptorSetLayout host_depth_store_descriptor_set_layouts[] = {
@@ -2149,6 +2161,7 @@ bool VulkanRenderTargetCache::Initialize(uint32_t shared_memory_binding_count) {
     // parity with the host render target path).
     depth_float24_round_ = true;
     depth_float24_convert_in_pixel_shader_ = true;
+    depth_float24_conversion_supported_ = true;
 
     // The pipeline layout and the pipelines for clearing the EDRAM buffer in
     // resolves.
@@ -12227,8 +12240,7 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
           new_transfer_shader_key.source_host_2x = source_rt_key.host_2x;
           new_transfer_shader_key.source_resource_format =
               source_rt_key.resource_format;
-          new_transfer_shader_key.value_convert =
-              IsTransferValueConverted7e3And8888(source_rt_key, dest_rt_key);
+          new_transfer_shader_key.value_convert = 0;
           new_transfer_shader_key.source_scale_native =
               source_rt_key.scale_native;
           assert_true(!host_depth_source_vulkan_rt ||

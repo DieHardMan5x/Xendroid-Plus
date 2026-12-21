@@ -23,6 +23,7 @@
 
 #include "xenia/gpu/page_watch_refcount.h"
 #include "xenia/gpu/recent_resolve_sig_set.h"
+#include "xenia/gpu/vulkan/tbdr_early_submit.h"
 
 #if defined(__ARM_NEON) || defined(__aarch64__)
 #include <arm_neon.h>
@@ -1887,6 +1888,12 @@ class VulkanCommandProcessor final : public CommandProcessor {
   // clearing and stopping capturing. Returns whether the submission was done
   // successfully, if it has failed, leaves it open.
   bool EndSubmission(bool is_swap);
+  // TBDR-aware pass-boundary early submit (49f7b298d + ARMSX2 1d39ca93c + A5).
+  // Never splits an open render pass; arms early_submit_pending_ and flushes
+  // at the next natural pass boundary.
+  void EndSubmissionIfGpuStarved();
+  bool FlushPendingEarlySubmitIfSafe();
+  uint64_t GetInFlightSubmissionCount() const;
   // Checks if ending a submission right now would not cause potentially more
   // delay than it would reduce - such as when there are unfinished graphics
   // pipeline creation requests.
@@ -2143,6 +2150,9 @@ class VulkanCommandProcessor final : public CommandProcessor {
     // In-pass render target transfers inside an open native occlusion query
     // segment, which was closed around them.
     uint64_t zpd_transfer_suspends = 0;
+    // Early mid-frame submits triggered at TBDR pass boundaries by
+    // EndSubmissionIfGpuStarved().
+    uint64_t starved_early_submits = 0;
     uint64_t last_report_ns = 0;
   };
   VkFrameSyncStats vk_frame_sync_stats_;
@@ -2329,6 +2339,16 @@ class VulkanCommandProcessor final : public CommandProcessor {
   // Post-drain kickstart window & per-frame cooldown state for
   // vulkan_drained_submission_draws (BUG-10).
   draw_cuts::DrainedSubmissionPrimeState drained_submission_prime_;
+  // TBDR Pass-Boundary Early Submit + A5 Mali/PanVK rate cap state.
+  AdaptiveEarlySubmitPacer early_submit_pacer_;
+  bool early_submit_pending_ = false;
+  bool is_mali_or_panvk_ = false;
+  uint64_t last_mid_frame_submit_ns_ = 0;
+  bool inside_end_submission_ = false;
+  bool inside_submit_barriers_ = false;
+  bool inside_begin_render_pass_ = false;
+  bool inside_issue_copy_ = false;
+  bool inside_issue_draw_ = false;
   // Host TID of the GPU Commands thread registered as pinned in
   // GuestScheduler's ADPF boost session on Android (BUG-16).
   int32_t gpu_commands_adpf_tid_ = 0;

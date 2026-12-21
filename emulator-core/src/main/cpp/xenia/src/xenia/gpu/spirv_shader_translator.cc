@@ -26,6 +26,7 @@
 #include "xenia/base/string_buffer.h"
 #include "xenia/base/threading.h"
 #include "xenia/gpu/gpu_flags.h"
+#include "xenia/gpu/gpu_rb_vfetch_helpers.h"
 #include "xenia/gpu/gpu_spirv_wave7_helpers.h"
 #include "xenia/gpu/spirv_compatibility.h"
 #include "xenia/gpu/spirv_nonfinite_analysis.h"
@@ -4247,6 +4248,21 @@ void SpirvShaderTranslator::StartFragmentShaderBeforeMain() {
     }
   }
 
+  ps_entry_vfetch_address_components_.fill(0);
+  ps_uses_host_pixel_tfetch_coord_ = false;
+  if (IsGuestPixelCenterCorrectionPossible()) {
+    const auto& ucode = current_shader().ucode_data();
+    rb_vfetch::AnalyzePixelShaderVertexFetchInterpolators(
+        ucode.data(), ucode.size(), ps_entry_vfetch_address_components_);
+    if (param_gen_needed) {
+      ps_uses_host_pixel_tfetch_coord_ =
+          rb_vfetch::HasHostPixelTextureFetchCoord(
+              ucode.data(), ucode.size(), GetPsParamGenInterpolator(),
+              GetCurrentDrawResolutionScaleX(),
+              GetCurrentDrawResolutionScaleY());
+    }
+  }
+
   // Fragment coordinates.
   // FSI: Always needed for EDRAM offset calculation and depth derivatives.
   // param_gen: Needed for PsParamGen calculation.
@@ -4259,6 +4275,8 @@ void SpirvShaderTranslator::StartFragmentShaderBeforeMain() {
   bool need_frag_coord =
       edram_fragment_shader_interlock_ || param_gen_needed || IsSampleRate() ||
       DSV_IsApplyingPolygonOffset() ||
+      IsGuestPixelCenterVertexFetchNeeded() ||
+      IsHostPixelTextureFetchCoordNeeded() ||
       (current_shader().memexport_eM_written() &&
        (GetCurrentDrawResolutionScaleX() > 1 ||
         GetCurrentDrawResolutionScaleY() > 1)) ||
@@ -4632,6 +4650,48 @@ void SpirvShaderTranslator::StartFragmentShaderInMain() {
     }
   }
 
+  // Interpolants whose values reach a vertex fetch address are shifted to the
+  // guest pixel center via screen-space derivatives so scaled draws select the
+  // same vertices across all host pixels of a guest pixel (a5a0d29ea).
+  spv::Id guest_pixel_center_offsets[2] = {};
+  const bool guest_pixel_center_vertex_fetch =
+      IsGuestPixelCenterVertexFetchNeeded();
+  if (guest_pixel_center_vertex_fetch) {
+    assert_true(input_fragment_coordinates_ != spv::NoResult);
+    builder_->addCapability(spv::CapabilityDerivativeControl);
+    const uint32_t pixel_scales[2] = {GetCurrentDrawResolutionScaleX(),
+                                      GetCurrentDrawResolutionScaleY()};
+    for (uint32_t axis = 0; axis < 2; ++axis) {
+      if (pixel_scales[axis] <= 1) {
+        guest_pixel_center_offsets[axis] = const_float_0_;
+        continue;
+      }
+      id_vector_temp_.clear();
+      id_vector_temp_.push_back(builder_->makeIntConstant(int(axis)));
+      spv::Id frag_coord = builder_->createLoad(
+          builder_->createAccessChain(spv::StorageClassInput,
+                                      input_fragment_coordinates_,
+                                      id_vector_temp_),
+          spv::NoPrecision);
+      const float scale_f = float(pixel_scales[axis]);
+      spv::Id guest_center = builder_->createNoContractionBinOp(
+          spv::OpFMul, type_float_,
+          builder_->createNoContractionBinOp(
+              spv::OpFAdd, type_float_,
+              builder_->createUnaryBuiltinCall(
+                  type_float_, ext_inst_glsl_std_450_, GLSLstd450Floor,
+                  builder_->createNoContractionBinOp(
+                      spv::OpFMul, type_float_, frag_coord,
+                      builder_->makeFloatConstant(
+                          rb_vfetch::ComputeScaledAxisInv(pixel_scales[axis])))),
+              builder_->makeFloatConstant(
+                  rb_vfetch::kGuestPixelCenterHalfOffset)),
+          builder_->makeFloatConstant(scale_f));
+      guest_pixel_center_offsets[axis] = builder_->createNoContractionBinOp(
+          spv::OpFSub, type_float_, guest_center, frag_coord);
+    }
+  }
+
   for (uint32_t i = 0; i < register_count(); ++i) {
     if (i == param_gen_interpolator) {
       continue;
@@ -4696,6 +4756,42 @@ void SpirvShaderTranslator::StartFragmentShaderInMain() {
         // Standard hardware interpolation path.
         interpolated_value = builder_->createLoad(
             input_output_interpolators_[i], spv::NoPrecision);
+      }
+      const uint32_t guest_center_components =
+          guest_pixel_center_vertex_fetch
+              ? (ps_entry_vfetch_address_components_[i] & 0b1111u)
+              : 0u;
+      if (guest_center_components) {
+        spv::Id guest_center_delta = builder_->createNoContractionBinOp(
+            spv::OpFAdd, type_float4_,
+            builder_->createNoContractionBinOp(
+                spv::OpVectorTimesScalar, type_float4_,
+                builder_->createUnaryOp(spv::OpDPdx, type_float4_,
+                                        interpolated_value),
+                guest_pixel_center_offsets[0]),
+            builder_->createNoContractionBinOp(
+                spv::OpVectorTimesScalar, type_float4_,
+                builder_->createUnaryOp(spv::OpDPdy, type_float4_,
+                                        interpolated_value),
+                guest_pixel_center_offsets[1]));
+        spv::Id shifted_value = builder_->createNoContractionBinOp(
+            spv::OpFAdd, type_float4_, interpolated_value, guest_center_delta);
+        if (guest_center_components == 0b1111u) {
+          interpolated_value = shifted_value;
+        } else {
+          std::unique_ptr<spv::Instruction> shuffle_op =
+              std::make_unique<spv::Instruction>(builder_->getUniqueId(),
+                                                 type_float4_,
+                                                 spv::OpVectorShuffle);
+          shuffle_op->addIdOperand(interpolated_value);
+          shuffle_op->addIdOperand(shifted_value);
+          for (uint32_t j = 0; j < 4; ++j) {
+            shuffle_op->addImmediateOperand(
+                ((guest_center_components >> j) & 1u) ? (4u + j) : j);
+          }
+          interpolated_value = shuffle_op->getResultId();
+          builder_->getBuildPoint()->addInstruction(std::move(shuffle_op));
+        }
       }
     } else {
       interpolated_value = const_float4_0_;

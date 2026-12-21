@@ -1185,6 +1185,14 @@ class SpirvShaderTranslator : public ShaderTranslator {
       spv::Id constant_alpha_clamped, spv::Id equation, spv::Id source_factor,
       spv::Id dest_factor);
 
+  // Normalized vertex components (uint, or int if signed) of the given widths
+  // to float, truncated toward zero (49a63c978), supporting both
+  // kZeroClampMinusOne (clamping to -1) and kNoZero signed repeating fraction
+  // modes.
+  spv::Id NormalizedToFloat(spv::Id value, bool is_signed,
+                            xenos::SignedRepeatingFractionMode signed_rf_mode,
+                            const int* widths, uint32_t component_count);
+
   Features features_;
   bool native_2x_msaa_with_attachments_;
   bool native_2x_msaa_no_attachments_;
@@ -1212,6 +1220,17 @@ class SpirvShaderTranslator : public ShaderTranslator {
                ? 1
                : draw_resolution_scale_y_;
   }
+  // Whether the main pixel shader runs at host pixels that may be away from the
+  // guest pixel center (a5a0d29ea + cf9e44bbb).
+  bool IsGuestPixelCenterCorrectionPossible() const;
+  // Whether interpolants that may reach a vertex fetch address are taken at the
+  // guest pixel center, rather than at the host pixel (a5a0d29ea).
+  bool IsGuestPixelCenterVertexFetchNeeded() const;
+  // Whether any 2D texture fetch in the PS uses host-pixel PsParamGen coords
+  // at scaled resolution (cf9e44bbb).
+  bool IsHostPixelTextureFetchCoordNeeded() const;
+  std::array<uint8_t, 64> ps_entry_vfetch_address_components_{};
+  bool ps_uses_host_pixel_tfetch_coord_ = false;
 
   // For safety with different drivers (even though fragment shader interlock in
   // SPIR-V only has one control flow requirement - that both begin and end must

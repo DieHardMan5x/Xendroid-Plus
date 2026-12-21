@@ -543,6 +543,9 @@ class VulkanPipelineCache : public GuestSpirvShaderCache::Host {
     // fragment shader (!depth_write && (!depth_test || op in {Never, Always,
     // Less, Greater})). Zero in older pipeline caches (conservative: bind it).
     uint32_t depth_only_skip_float24 : 1;  // 31
+    // Converts the depth to float24 in the depth-only fragment shader when
+    // there is no guest PS (either globally or per-range).
+    uint32_t depth_float24_convert : 1;  // 32
     // spirv_texture_iscale_specialization: 32-bit per-slot bitmask of fetch
     // constants with non-zero integer resolution scale / point-snap bits.
     uint32_t texture_integer_scale_used;
@@ -570,7 +573,7 @@ class VulkanPipelineCache : public GuestSpirvShaderCache::Host {
       }
     };
 
-    static constexpr uint32_t kVersion = 0x20261118;
+    static constexpr uint32_t kVersion = 0x20261216;
   });
 
   // Pipeline storage constants.

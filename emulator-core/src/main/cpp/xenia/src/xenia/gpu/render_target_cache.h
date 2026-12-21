@@ -215,6 +215,13 @@ class RenderTargetCache {
            << uint32_t(draw_samples_as_pixels_ &&
                        !draw_samples_as_pixels_keep_vertical_);
   }
+  // Whether the last updated draw must convert its depth to float24 in the
+  // pixel shader. Its float24 depth buffer then holds only the guest's
+  // precision where the draw tests it and the comparison depends on the
+  // conversion.
+  bool IsDrawDepthFloat24Converted() const {
+    return last_update_depth_float24_converted_;
+  }
   // For the current draw only: it renders into the EDRAM of a 4x MSAA surface
   // as the 1x surface twice as wide and tall that the same tiles hold (the 2x2
   // samples of a pixel are laid out like 2x2 pixels), with the surface info
@@ -714,6 +721,9 @@ class RenderTargetCache {
   // false).
   virtual bool IsHostDepthEncodingDifferent(
       xenos::DepthRenderTargetFormat format) const = 0;
+  // Whether draws can convert their depth to float24 in the pixel shader, as
+  // IsDrawDepthFloat24Converted requests.
+  virtual bool IsDepthFloat24ConversionSupported() const { return false; }
 
   void ResetAccumulatedRenderTargets() {
     are_accumulated_render_targets_valid_ = false;
@@ -838,14 +848,6 @@ class RenderTargetCache {
   // EDRAM memory are committed with a memory barrier.
   void PixelShaderInterlockFullEdramBarrierPlaced();
 
-  // Whether a 7e3 to 8_8_8_8 in-place reuse should decode (HDR float to LDR
-  // unorm) rather than bit-reinterpret. Reinterpreting is hardware-accurate, so
-  // decoding applies only where those bytes are actually seen, a matched
-  // same-base/pitch/MSAA reuse into a render target of the last update whose
-  // blending reads the destination. Everything else stays bit-exact.
-  bool IsTransferValueConverted7e3And8888(RenderTargetKey source,
-                                          RenderTargetKey dest) const;
-
   // Whether this backend can execute partial depth/stencil ownership transfers
   // (e.g. skipping depth while preserving stencil, or skipping stencil-bit
   // passes when stencil is overwritten). Backends leaving this false never
@@ -928,6 +930,10 @@ class RenderTargetCache {
     // empty too.
     RenderTargetKey host_depth_render_target_unorm24;
     RenderTargetKey host_depth_render_target_float24;
+    // Whether host_depth_render_target_float24 holds only the guest's
+    // precision here, loaded without host depth or written by draws converting
+    // to float24.
+    bool float24_guest_precision = false;
     OwnershipRange(uint32_t end_tiles, RenderTargetKey render_target,
                    RenderTargetKey host_depth_render_target_unorm24,
                    RenderTargetKey host_depth_render_target_float24)
@@ -973,7 +979,8 @@ class RenderTargetCache {
              host_depth_render_target_unorm24 ==
                  other_range.host_depth_render_target_unorm24 &&
              host_depth_render_target_float24 ==
-                 other_range.host_depth_render_target_float24;
+                 other_range.host_depth_render_target_float24 &&
+             float24_guest_precision == other_range.float24_guest_precision;
     }
   };
 
@@ -1000,6 +1007,16 @@ class RenderTargetCache {
   bool IsHostDepthCurrent(RenderTargetKey depth_target,
                           uint32_t start_tiles_base_relative,
                           uint32_t length_tiles) const;
+  // Whether every range in the extent has float24_guest_precision.
+  bool IsFloat24GuestPrecision(RenderTargetKey depth_target,
+                               uint32_t start_tiles_base_relative,
+                               uint32_t length_tiles) const;
+  // Sets float24_guest_precision in the extent, with a cutout only in the
+  // parts of ranges it covers entirely.
+  void SetFloat24GuestPrecision(RenderTargetKey depth_target,
+                                uint32_t start_tiles_base_relative,
+                                uint32_t length_tiles, bool value,
+                                const Transfer::Rectangle* cutout = nullptr);
   // Updates ownership_ranges_, adds the transfers needed for the ownership
   // change to transfers_append_out if it's not null. If keep_depth_bits is true
   // the existing depth bits target is preserved.
@@ -1045,13 +1062,10 @@ class RenderTargetCache {
   // Only valid for non-pixel-shader-interlock paths.
   RenderTarget*
       last_update_used_render_targets_[1 + xenos::kMaxColorRenderTargets];
-  // Keys of the color render targets of the last successful update whose
-  // blending reads the destination, empty for the other slots. Cleared for
-  // transfers gathered outside a draw, like before a resolve clear.
-  RenderTargetKey
-      last_update_blend_reading_color_rts_[xenos::kMaxColorRenderTargets];
   // See TrackLastUpdateDrawTarget.
   RenderTargetKey last_update_draw_target_;
+  // See IsDrawDepthFloat24Converted.
+  bool last_update_depth_float24_converted_ = false;
   // The latest frame each render target was drawn in, and the one before it,
   // 0 for never.
   std::unordered_map<RenderTargetKey, std::pair<uint64_t, uint64_t>,

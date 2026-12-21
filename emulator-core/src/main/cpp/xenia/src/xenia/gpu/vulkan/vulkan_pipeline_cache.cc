@@ -30,6 +30,7 @@
 #include "xenia/base/profiling.h"
 #include "xenia/base/xxhash.h"
 #include "xenia/memory.h"
+#include "xenia/gpu/depth_float24_range.h"
 #include "xenia/gpu/draw_util.h"
 #include "xenia/gpu/gpu_accuracy_helpers.h"
 #include "xenia/gpu/gpu_flags.h"
@@ -2241,14 +2242,8 @@ bool VulkanPipelineCache::ConfigureShaderObjects(
     if (fs_obj == VK_NULL_HANDLE) {
       return false;
     }
-  } else if (depth_float24_convert_in_pixel_shader() &&
-             wave7_spirv::ShouldConvertDepthToFloat24ForDepthState(
-                 description.depth_write_enable ||
-                     description.depth_compare_op !=
-                         xenos::CompareFunction::kAlways,
-                 description.depth_write_enable != 0,
-                 uint32_t(description.depth_compare_op),
-                 render_target_cache_.depth_float24_round()) &&
+  } else if (description.depth_float24_convert &&
+             !description.depth_only_skip_float24 &&
              (description.render_pass_key.depth_and_color_used & 0b1) &&
              description.render_pass_key.depth_format ==
                  xenos::DepthRenderTargetFormat::kD24FS8) {
@@ -2818,17 +2813,32 @@ bool VulkanPipelineCache::GetCurrentStateDescription(
       } else {
         description_out.depth_compare_op = xenos::CompareFunction::kAlways;
       }
-      if (!pixel_shader && depth_float24_convert_in_pixel_shader() &&
+      const bool global_depth_float24 =
+          depth_float24_convert_in_pixel_shader();
+      const bool range_depth_float24 =
+          render_target_cache_.IsDrawDepthFloat24Converted();
+      description_out.depth_float24_convert = uint32_t(
+          !pixel_shader &&
+          (global_depth_float24 || range_depth_float24) &&
           render_pass_key.depth_format ==
-              xenos::DepthRenderTargetFormat::kD24FS8 &&
-          !wave7_spirv::ShouldConvertDepthToFloat24ForDepthState(
-              description_out.depth_write_enable ||
-                  description_out.depth_compare_op !=
-                      xenos::CompareFunction::kAlways,
-              description_out.depth_write_enable != 0,
-              uint32_t(description_out.depth_compare_op),
-              render_target_cache_.depth_float24_round())) {
-        description_out.depth_only_skip_float24 = 1;
+              xenos::DepthRenderTargetFormat::kD24FS8);
+      if (description_out.depth_float24_convert) {
+        const bool depth_test =
+            description_out.depth_write_enable ||
+            description_out.depth_compare_op != xenos::CompareFunction::kAlways;
+        const bool convert_needed =
+            global_depth_float24
+                ? wave7_spirv::ShouldConvertDepthToFloat24ForDepthState(
+                      depth_test, description_out.depth_write_enable != 0,
+                      uint32_t(description_out.depth_compare_op),
+                      render_target_cache_.depth_float24_round())
+                : depth_float24::ShouldRangeDrawConvertDepthToFloat24(
+                      range_depth_float24, depth_test,
+                      render_target_cache_.depth_float24_round(),
+                      uint32_t(description_out.depth_compare_op));
+        if (!convert_needed) {
+          description_out.depth_only_skip_float24 = 1;
+        }
       }
       if (normalized_depth_control.stencil_enable) {
         description_out.stencil_test_enable = 1;
@@ -3573,7 +3583,7 @@ bool VulkanPipelineCache::EnsurePipelineCreated(
   } else {
     if (edram_fragment_shader_interlock) {
       shader_stage_fragment.module = depth_only_fragment_shader_;
-    } else if (depth_float24_convert_in_pixel_shader() &&
+    } else if (description.depth_float24_convert &&
                wave7_spirv::ShouldUseFloat24DepthOnlySubstitute(
                    dynamic_state_capabilities_.extended_dynamic_state,
                    description.depth_only_skip_float24 != 0,
@@ -3851,16 +3861,10 @@ bool VulkanPipelineCache::EnsurePipelineCreated(
         shader_stage_fragment.module == float24_truncate_fragment_shader_ ||
         shader_stage_fragment.module == float24_round_fragment_shader_;
     const bool depth_state_needs_f24 =
-        dynamic_state_capabilities_.extended_dynamic_state
-            ? (creation_arguments.pixel_shader != nullptr ||
-               !description.depth_only_skip_float24)
-            : wave7_spirv::ShouldConvertDepthToFloat24ForDepthState(
-                  description.depth_write_enable ||
-                      description.depth_compare_op !=
-                          xenos::CompareFunction::kAlways,
-                  description.depth_write_enable != 0,
-                  uint32_t(description.depth_compare_op),
-                  render_target_cache_.depth_float24_round());
+        creation_arguments.pixel_shader != nullptr
+            ? true
+            : (description.depth_float24_convert &&
+               !description.depth_only_skip_float24);
     if (wave7_spirv::ShouldEnableSampleRateShading(
             edram_fragment_shader_interlock,
             host_msaa_samples != xenos::MsaaSamples::k1X,

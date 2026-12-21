@@ -14,6 +14,10 @@
 #include <cstring>
 #include <string>
 
+#if defined(__ANDROID__)
+#include <sys/system_properties.h>
+#endif
+
 namespace xe {
 namespace gpu {
 namespace vulkan {
@@ -157,17 +161,36 @@ struct MaliDriverQuirks {
 };
 
 // Centralized Arm Mali proprietary errata matrix (r34p0 / r40p0 / r47p0 /
-// r54p1) vs open-source Mesa PanVK / malisx2 (which disables all proprietary
-// Mali shader/render-pass workarounds and permits VK_KHR_push_descriptor,
-// while still enforcing HOST_COHERENT readback/UMA memory because PanVK runs
-// on the same ARM64 Mali cache-maintenance path, #168).
+// r54p1) vs open-source Mesa PanVK / malisx2.
+// - Both paths enforce HOST_COHERENT readback/UMA memory (#168).
+// - Pre-v10 / pre-CSF PanVK (Bifrost v6/v7, Valhall v9 / Job Manager GPUs such
+//   as Mali-G77) disables VK_KHR_push_descriptor and normalizes mixed
+//   DONT_CARE/LOAD render-pass loadOps to isolate menu/text corruption (#168).
+// - Setting debug.xendroid.panvk_safe_quirks=1 forces the same safe profile
+//   on PanVK v10+ / CSF for diagnostics.
+inline bool ReadPanvkSafeQuirksProperty() {
+#if defined(__ANDROID__)
+  char value[PROP_VALUE_MAX] = {};
+  if (__system_property_get("debug.xendroid.panvk_safe_quirks", value) > 0) {
+    return value[0] == '1' && value[1] == '\0';
+  }
+#endif
+  return false;
+}
+
 inline MaliDriverQuirks ComputeMaliQuirks(bool is_arm_proprietary,
                                           bool is_panvk, uint32_t major,
                                           uint32_t minor,
-                                          bool is_job_manager) {
+                                          bool is_job_manager,
+                                          bool is_panvk_pre_v10_or_pre_csf = false,
+                                          bool panvk_safe_quirks_override = false) {
   MaliDriverQuirks q;
   if (is_panvk) {
     q.enforce_host_coherent_readback = true;
+    if (is_panvk_pre_v10_or_pre_csf || panvk_safe_quirks_override) {
+      q.allow_push_descriptor = false;
+      q.normalize_mixed_load_ops = true;
+    }
     return q;
   }
   if (!is_arm_proprietary) {
@@ -481,6 +504,39 @@ inline bool IsPanvkV9OrNewer(const char* device_name, const char* driver_info) {
   }
   return ContainsArchVersionAtLeast(device_name, 9u) ||
          ContainsArchVersionAtLeast(driver_info, 9u);
+}
+
+// Distinguishes pre-v10 / pre-CSF PanVK GPUs (Bifrost v6/v7, Valhall v9 JM such
+// as Mali-G77/G78/G57/G68/G310/G510, or Job-Manager indirect limit <= 1) from
+// PanVK v10+ CSF GPUs (G610/G615/G620/G625/G710/G715/G720/G725/G925/Immortalis).
+inline bool IsPanvkPreV10OrPreCsf(const char* device_name,
+                                   const char* driver_info,
+                                   bool is_job_manager) {
+  if (is_job_manager) {
+    return true;
+  }
+  static constexpr const char* kPreV10Tokens[] = {
+      "bifrost", "g31", "g51", "g52", "g57", "g68", "g71", "g72",
+      "g76",     "g77", "g78", "g310", "g510", "v6", "v7", "v9",
+  };
+  for (const char* tok : kPreV10Tokens) {
+    if (ContainsTokenCaseInsensitive(device_name, tok) ||
+        ContainsTokenCaseInsensitive(driver_info, tok)) {
+      return true;
+    }
+  }
+  static constexpr const char* kV10PlusCsfTokens[] = {
+      "csf",  "immortalis", "g610", "g615", "g620", "g625",
+      "g710", "g715",       "g720", "g725", "g925",
+  };
+  for (const char* tok : kV10PlusCsfTokens) {
+    if (ContainsTokenCaseInsensitive(device_name, tok) ||
+        ContainsTokenCaseInsensitive(driver_info, tok)) {
+      return false;
+    }
+  }
+  return !(ContainsArchVersionAtLeast(device_name, 10u) ||
+           ContainsArchVersionAtLeast(driver_info, 10u));
 }
 
 // Restricts VK_EXT_descriptor_buffer to Mesa PanVK v9+ (Valhall/5th-Gen).

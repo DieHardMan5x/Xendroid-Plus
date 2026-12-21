@@ -26,6 +26,7 @@
 #include "xenia/base/mutex.h"
 #include "xenia/gpu/register_file.h"
 #include "xenia/gpu/shared_memory.h"
+#include "xenia/gpu/texel_hash_compare.h"
 #include "xenia/gpu/texture_util.h"
 #include "xenia/gpu/trace_writer.h"
 #include "xenia/gpu/xenos.h"
@@ -366,6 +367,17 @@ class TextureCache {
     bool CompleteResolveLinkLevel(const global_unique_lock_type& global_lock,
                                   uint32_t level, uint32_t layer = 0);
 
+    // Whether the texels of the outdated base or mips can be compared with the
+    // loaded ones. Requires texels loaded from guest memory without GPU writes
+    // in the range and without per-subresource watches.
+    bool IsContentComparable(const global_unique_lock_type& global_lock,
+                             bool is_mips) const;
+    // Returns whether the outdated base or mips need loading. Skips reload
+    // without double-hashing when subpage_tracker_ already proved no 4 KB
+    // subpage changed, or when texel XXH3 matches (<= kMaxHashCompareBytes,
+    // bypassing hot textures during cooldown).
+    bool PrepareContentLoad(bool is_mips, bool comparable);
+
     // 0 - the base, 1 - the mips, 2 + index - a subresource.
     void WatchCallback(const global_unique_lock_type& global_lock,
                        uint64_t argument, bool invalidated_by_gpu = false);
@@ -456,6 +468,25 @@ class TextureCache {
     uint64_t outdated_subresources_ = 0;
     uint64_t loading_subresources_ = 0;
     std::unique_ptr<SharedMemory::WatchHandle[]> subresource_watch_handles_;
+
+    // Byte ranges holding the texels, relative to the base or the mip address.
+    // Stack-first (16 runs inline) with kMaxRunsToMerge cap.
+    using ContentRuns = SmallTexelRunVector<kInlineTexelRunCapacity>;
+    void GetContentRuns(bool is_mips, ContentRuns& runs_out) const;
+    struct ContentState {
+      ContentRuns runs;
+      bool are_runs_built = false;
+      uint64_t hash = 0;
+      uint64_t hash_pending = 0;
+      uint64_t gpu_write_count = 0;
+      uint64_t cpu_upload_count = 0;
+      HotTextureDetector hot_detector;
+      bool loaded = false;
+      bool is_hash_valid = false;
+      bool is_hash_pending = false;
+    };
+    // For the base and the mips. Used only by the thread loading the textures.
+    ContentState content_[2];
   };
 
   // Rules of data access in load shaders:
@@ -864,6 +895,7 @@ class TextureCache {
 
   uint64_t current_submission_index_ = 0;
   uint64_t current_submission_time_ = 0;
+  uint64_t current_frame_ = 0;
 
   std::unordered_map<TextureKey, std::unique_ptr<Texture>, TextureKey::Hasher>
       textures_;

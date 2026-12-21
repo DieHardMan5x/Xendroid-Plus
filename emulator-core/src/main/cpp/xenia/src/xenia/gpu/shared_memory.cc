@@ -263,6 +263,7 @@ void SharedMemory::InvalidateAllPages() {
   unwatched_page_count_ = 0;
   unwatch_decay_counter_ = 0;
   subpage_tracker_.InvalidateAll();
+  RecordCpuUpload(0, (kBufferSize - 1) >> SubpageTracker::kSubpageSizeLog2);
 
   // Mark all chunks dirty so the next copy refreshes everything.
   dirty_blocks_ = 0xFFFFFFFF;
@@ -370,6 +371,8 @@ bool SharedMemory::AnyRangeInvalidatedSinceSubmissionOpen(
 
 void SharedMemory::ClearCache() {
   // Keeping GPU-written data, so "invalidated by GPU".
+  RecordGpuWrite(0, (kBufferSize - 1) >> page_size_log2_);
+  RecordCpuUpload(0, (kBufferSize - 1) >> SubpageTracker::kSubpageSizeLog2);
   FireWatches(0, (kBufferSize - 1) >> page_size_log2_, true);
   // No watches now, so no references to the pools accessible by guest threads -
   // safe not to enter the global critical region.
@@ -628,6 +631,8 @@ void SharedMemory::RangeWrittenByGpu(uint32_t start, uint32_t length,
   uint32_t end = start + length - 1;
   uint32_t page_first = start >> page_size_log2_;
   uint32_t page_last = end >> page_size_log2_;
+
+  RecordGpuWrite(page_first, page_last);
 
   // Trigger modification callbacks so, for instance, resolved data is loaded to
   // the texture.
@@ -1370,6 +1375,11 @@ bool SharedMemory::RequestRange(uint32_t start, uint32_t length) {
       MarkRangeUsedInSubmission(start, length);
       return true;
     }
+    for (const auto& sp_range : filtered_subpage_ranges_) {
+      if (sp_range.second) {
+        RecordCpuUpload(sp_range.first, sp_range.first + sp_range.second - 1);
+      }
+    }
     const bool uploaded = UploadSubpageRanges(
         filtered_subpage_ranges_.data(),
         uint32_t(filtered_subpage_ranges_.size()));
@@ -1509,6 +1519,54 @@ bool SharedMemory::IsAnyPageGpuWritten(uint32_t start, uint32_t length) const {
     }
   }
   return false;
+}
+
+bool SharedMemory::WasRangeWrittenByGpuSince(uint64_t write_count,
+                                             uint32_t start,
+                                             uint32_t length) const {
+  if (!length || start >= kBufferSize) {
+    return false;
+  }
+  if (gpu_write_count_ - write_count > kGpuWriteHistorySize) {
+    return true;
+  }
+  length = std::min(length, kBufferSize - start);
+  const uint32_t page_first = start >> page_size_log2_;
+  const uint32_t page_last = (start + length - 1) >> page_size_log2_;
+  for (uint64_t i = write_count; i < gpu_write_count_; ++i) {
+    const std::pair<uint32_t, uint32_t>& pages =
+        gpu_write_history_[i % kGpuWriteHistorySize];
+    if (page_first <= pages.second && page_last >= pages.first) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool SharedMemory::IsSubpageRangeUnchangedSince(uint64_t cpu_upload_count,
+                                                uint32_t start,
+                                                uint32_t length) const {
+  if (!subpage_tracker_.active() || !length || start >= kBufferSize) {
+    return false;
+  }
+  length = std::min(length, kBufferSize - start);
+  if (cpu_upload_count_ - cpu_upload_count > kCpuUploadHistorySize) {
+    return false;
+  }
+  if (!subpage_tracker_.IsRangeValid(start, length)) {
+    return false;
+  }
+  const uint32_t sp_first = start >> SubpageTracker::kSubpageSizeLog2;
+  const uint32_t sp_last =
+      (start + length - 1) >> SubpageTracker::kSubpageSizeLog2;
+  for (uint64_t i = cpu_upload_count; i < cpu_upload_count_; ++i) {
+    const std::pair<uint32_t, uint32_t>& subpages =
+        cpu_upload_history_[i % kCpuUploadHistorySize];
+    if (sp_first <= subpages.second && sp_last >= subpages.first) {
+      return false;
+    }
+  }
+  return true;
 }
 
 template <typename T>

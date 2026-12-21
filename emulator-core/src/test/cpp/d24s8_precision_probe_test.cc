@@ -172,8 +172,9 @@ void TestSourceContracts(const std::string& cpp_root) {
          std::string::npos);
   assert(vpc_cc.find("void VulkanPipelineCache::InvalidateDepthUnorm24Pipelines()") !=
          std::string::npos);
-  // Wave 1 rule: PipelineDescription::kVersion MUST NOT be bumped in Wave 1.
-  assert(vpc_h.find("kVersion = 0x20261118") != std::string::npos);
+  // Onda 2 (5385dc6f3 + 94f5defc1): PipelineDescription::kVersion bumped once
+  // for depth_float24_convert.
+  assert(vpc_h.find("kVersion = 0x20261216") != std::string::npos);
 
   // Safe boundary check in EndSubmission: never recreate RTs mid-render-pass.
   assert(vcp_h.find("ApplyPendingDepthUnorm24AliasingPromotion()") !=
