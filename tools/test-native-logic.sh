@@ -331,6 +331,22 @@ for entry in \
     fi
     "$build/${name}" "$cpp"
 done
+# v0.6.0 Wave 2: Deep GPU opts + CPU/Scheduling/Timing/Kernel (9 suites).
+"${cxx[@]}" "${flags[@]}" -Werror "$test/v060_spin_park_prime_arbiter_test.cc" \
+    "$cpp/xenia/src/xenia/base/cpu_topology.cc" -o "$build/v060_spin_park_prime_arbiter_test"
+"$build/v060_spin_park_prime_arbiter_test"
+for wave2_name in \
+    "v060_texture_hash_compare_test" \
+    "v060_early_submit_tbdr_mali_test" \
+    "v060_depth_float24_range_test" \
+    "v060_gpu_rb_vfetch_pack_test" \
+    "v060_vscr_sat_elision_test" \
+    "v060_savestate_stream_test" \
+    "v060_cp_throttle_vblank_test" \
+    "v060_xam_mu_fpu_state_test"; do
+    "${cxx[@]}" "${flags[@]}" -Werror "$test/${wave2_name}.cc" -o "$build/${wave2_name}"
+    (cd "$root" && "$build/${wave2_name}")
+done
 # Host threads and APC delivery (Thread::QueueUserCallback) on the fork's Android
 # path (XE_PLATFORM_xendroid), so only with the NDK; Xenia's headers need clang.
 if [[ -n "${XENDROID_NDK:-}" ]]; then

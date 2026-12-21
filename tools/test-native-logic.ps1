@@ -657,4 +657,42 @@ if (Test-Path $V060NetplaySrc) {
   $Passed++
 }
 
+# v0.6.0 Wave 2: Deep GPU opts (texel hash, TBDR early submit + Mali/PanVK, float24 depth range, RB/VFetch/ResScale)
+# + CPU/Scheduling/Timing/Kernel (Prime Arbiter, SpinPark AutoTuner, VSCR[SAT] elision, streaming savestate, DOA4 throttle/#244, MU & FPU state).
+$V060SpinSrc = Join-Path $TestDir "v060_spin_park_prime_arbiter_test.cc"
+if (Test-Path $V060SpinSrc) {
+  $V060SpinExe = Join-Path $BuildDir "v060_spin_park_prime_arbiter_test.exe"
+  & $Compiler @CommonFlags "-Werror" $V060SpinSrc (Join-Path $XeniaSrc "xenia\base\cpu_topology.cc") -o $V060SpinExe
+  if ($LASTEXITCODE -ne 0) { throw "Compile failed for v060_spin_park_prime_arbiter_test" }
+  & $V060SpinExe
+  if ($LASTEXITCODE -ne 0) { throw "Test failed: v060_spin_park_prime_arbiter_test" }
+  $Passed++
+}
+
+foreach ($Wave2Name in @(
+  "v060_texture_hash_compare_test",
+  "v060_early_submit_tbdr_mali_test",
+  "v060_depth_float24_range_test",
+  "v060_gpu_rb_vfetch_pack_test",
+  "v060_vscr_sat_elision_test",
+  "v060_savestate_stream_test",
+  "v060_cp_throttle_vblank_test",
+  "v060_xam_mu_fpu_state_test"
+)) {
+  $Src = Join-Path $TestDir "$Wave2Name.cc"
+  if (-not (Test-Path $Src)) { continue }
+  $Exe = Join-Path $BuildDir "$Wave2Name.exe"
+  & $Compiler @CommonFlags "-Werror" $Src -o $Exe
+  if ($LASTEXITCODE -ne 0) { throw "Compile failed for $Wave2Name" }
+  Push-Location $Root
+  try {
+    & $Exe
+    $Wave2Rc = $LASTEXITCODE
+  } finally {
+    Pop-Location
+  }
+  if ($Wave2Rc -ne 0) { throw "Test failed: $Wave2Name" }
+  $Passed++
+}
+
 Write-Output "test-native-logic.ps1: PASS ($Passed suite(s) passed on Windows host via $Compiler)"
