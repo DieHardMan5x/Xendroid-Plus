@@ -59,6 +59,19 @@ bool SpirvShaderTranslator::IsHostPixelTextureFetchCoordNeeded() const {
          ps_uses_host_pixel_tfetch_coord_;
 }
 
+uint32_t SpirvShaderTranslator::GetHostPixelTextureFetchAxes(
+    uint64_t coordinate_sources) const {
+  uint32_t axes = Shader::GetTextureFetchAxesFromEntryXY(
+      coordinate_sources, GetPsParamGenInterpolator());
+  if (GetCurrentDrawResolutionScaleX() <= 1) {
+    axes &= ~UINT32_C(0b01);
+  }
+  if (GetCurrentDrawResolutionScaleY() <= 1) {
+    axes &= ~UINT32_C(0b10);
+  }
+  return axes;
+}
+
 spv::Id SpirvShaderTranslator::NormalizedToFloat(
     spv::Id value, bool is_signed,
     xenos::SignedRepeatingFractionMode signed_rf_mode, const int* widths,
@@ -726,20 +739,9 @@ void SpirvShaderTranslator::ProcessTextureFetchInstruction(
     uint32_t host_pixel_axes = 0;
     if (instr.opcode == ucode::FetchOpcode::kTextureFetch &&
         instr.dimension == xenos::FetchOpDimension::k2D &&
-        IsHostPixelTextureFetchCoordNeeded() &&
-        GetPsParamGenInterpolator() != UINT32_MAX) {
-      uint32_t position_axes =
-          rb_vfetch::AnalyzeTextureFetchCoordinatePositionAxes(
-              current_shader().ucode_data().data(),
-              current_shader().ucode_data().size(),
-              current_instruction_address(), GetPsParamGenInterpolator());
-      if (GetCurrentDrawResolutionScaleX() <= 1) {
-        position_axes &= ~UINT32_C(0b01);
-      }
-      if (GetCurrentDrawResolutionScaleY() <= 1) {
-        position_axes &= ~UINT32_C(0b10);
-      }
-      host_pixel_axes = position_axes;
+        IsHostPixelTextureFetchCoordNeeded()) {
+      host_pixel_axes = GetHostPixelTextureFetchAxes(
+          ps_tfetch_coordinate_sources_[current_instruction_address()]);
     }
 
     spv::Id sampler = spv::NoResult;

@@ -669,6 +669,20 @@ if (Test-Path $V060SpinSrc) {
   $Passed++
 }
 
+# Runs the real shader microcode data flow analysis, so it links the emulator sources (which have
+# MSVC pragmas, hence no -Wall; string_buffer.cc needs SSE4.1).
+$V060DataflowSrc = Join-Path $TestDir "v060_shader_dataflow_test.cc"
+if (Test-Path $V060DataflowSrc) {
+  $V060DataflowExe = Join-Path $BuildDir "v060_shader_dataflow_test.exe"
+  $V060DataflowLinked = @("gpu\shader.cc", "gpu\shader_translator.cc", "gpu\shader_translator_disasm.cc",
+    "gpu\ucode.cc", "base\string_buffer.cc") | ForEach-Object { Join-Path $XeniaSrc "xenia\$_" }
+  & $Compiler @CommonFlags "-O0" "-w" "-msse4.1" "-DFMT_HEADER_ONLY" $V060DataflowSrc @V060DataflowLinked -o $V060DataflowExe
+  if ($LASTEXITCODE -ne 0) { throw "Compile failed for v060_shader_dataflow_test" }
+  & $V060DataflowExe
+  if ($LASTEXITCODE -ne 0) { throw "Test failed: v060_shader_dataflow_test" }
+  $Passed++
+}
+
 foreach ($Wave2Name in @(
   "v060_texture_hash_compare_test",
   "v060_early_submit_tbdr_mali_test",

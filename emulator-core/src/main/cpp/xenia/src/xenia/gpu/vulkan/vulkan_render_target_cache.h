@@ -156,6 +156,16 @@ constexpr bool IsInPassDestNumberFormatSupported(
   return copy_dest_number == kNumUnsignedRepeatingFraction;
 }
 
+// Raw copies take the EDRAM bits as they are, whatever the destination asks for
+// (has207/xenia-edge e4254f50f), but the in-pass shader averages the samples of
+// a 2x MSAA source, applies the exponent bias, and converts 7e3 to 2_10_10_10.
+// Those needing none of that are the same on tile, the EDRAM path takes the
+// rest.
+constexpr bool IsInPassRawCopyExact(bool is_2x_average, int32_t exp_bias,
+                                    bool converts_7e3) {
+  return !is_2x_average && !exp_bias && !converts_7e3;
+}
+
 struct InPassAffineResult {
   bool ok = false;
   const char* reject_reason = nullptr;
@@ -1643,7 +1653,8 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
       xenos::MsaaSamples host_depth_source_msaa_samples
           : xenos::kMsaaSamplesBits;
       uint32_t source_resource_format : xenos::kRenderTargetFormatBits;
-      // Legacy value conversion bit (unused; kept 0).
+      // Decode (not bit-reinterpret) a 7e3 <-> 8_8_8_8 reuse. See
+      // IsTransferValueConverted7e3And8888.
       uint32_t value_convert : 1;
       // Scale classes of the two sides. The shader bakes each side's tile
       // size and conversion between the scale spaces.

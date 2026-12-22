@@ -158,6 +158,47 @@ struct HotTextureDetector {
   }
 };
 
+// What is known of the texels in the host copy of the base or the mips of a
+// texture, to tell if the guest memory still holds the same ones.
+struct TexelContentState {
+  // Byte ranges holding the texels in the guest memory, relative to the base or
+  // the mip address.
+  SmallTexelRunVector<kInlineTexelRunCapacity> runs;
+  bool are_runs_built = false;
+  uint64_t hash = 0;
+  uint64_t hash_pending = 0;
+  uint64_t gpu_write_count = 0;
+  uint64_t cpu_upload_count = 0;
+  HotTextureDetector hot_detector;
+  // Whether the host copy was loaded from the guest memory.
+  bool loaded = false;
+  bool is_hash_valid = false;
+  bool is_hash_pending = false;
+
+  // The host copy was loaded from the guest memory. A pending hash is of the
+  // texels the load read.
+  void CompleteLoad(uint64_t new_gpu_write_count,
+                    uint64_t new_cpu_upload_count) {
+    loaded = true;
+    gpu_write_count = new_gpu_write_count;
+    cpu_upload_count = new_cpu_upload_count;
+    if (is_hash_pending) {
+      hash = hash_pending;
+      is_hash_valid = true;
+      is_hash_pending = false;
+    }
+  }
+
+  // The host copy isn't what was loaded from the guest memory anymore, or can't
+  // be relied on to be. The next write to the memory has to reload it, even one
+  // of the same bytes as before.
+  void ForgetTexels() {
+    loaded = false;
+    is_hash_valid = false;
+    is_hash_pending = false;
+  }
+};
+
 enum class TexelCompareDecision {
   kSkipReloadSubpageUnchanged,
   kForceReloadNotComparable,

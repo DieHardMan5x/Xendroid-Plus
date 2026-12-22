@@ -1229,7 +1229,15 @@ class SpirvShaderTranslator : public ShaderTranslator {
   // Whether any 2D texture fetch in the PS uses host-pixel PsParamGen coords
   // at scaled resolution (cf9e44bbb).
   bool IsHostPixelTextureFetchCoordNeeded() const;
-  std::array<uint8_t, 64> ps_entry_vfetch_address_components_{};
+  // Scaled axes of a 2D texture fetch whose coordinates have these sources (see
+  // Shader::GatherTextureFetchCoordinateSources) that are calculated only from
+  // the PsParamGen position, so they're at the host pixel.
+  uint32_t GetHostPixelTextureFetchAxes(uint64_t coordinate_sources) const;
+  // The results of the shader data flow analysis, only gathered if
+  // IsGuestPixelCenterCorrectionPossible.
+  std::array<uint8_t, xenos::kMaxShaderTempRegisters>
+      ps_entry_vfetch_address_components_{};
+  std::vector<uint64_t> ps_tfetch_coordinate_sources_;
   bool ps_uses_host_pixel_tfetch_coord_ = false;
 
   // For safety with different drivers (even though fragment shader interlock in

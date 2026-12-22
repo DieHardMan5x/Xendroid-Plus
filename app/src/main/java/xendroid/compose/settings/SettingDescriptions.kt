@@ -179,6 +179,7 @@ object SettingDescriptions {
         "user_country" to "Console country/region ID reported to games",
         "user_language" to "Console language ID reported to games (1=English, 2=Japanese, 3=German, ...)",
         "validate_hir" to "Runs extra validation on the JIT's intermediate code during compilation; slow, for debugging",
+        "value_convert_7e3_8888_reuse" to "Decode HDR EDRAM tiles reused as 8-bit color before blending, avoiding garbage-colored backgrounds",
         "video_standard" to "Video signal standard the console reports (NTSC, NTSC-J, or PAL); can affect region behavior",
         "vulkan_allow_present_mode_fifo_relaxed" to "Allow relaxed vsync presentation, which may tear when frames miss the display refresh rate",
         "vulkan_allow_present_mode_immediate" to "Allow immediate presentation for lowest latency, at the cost of possible tearing. Off by default on Android to avoid uncapped power draw and heat",

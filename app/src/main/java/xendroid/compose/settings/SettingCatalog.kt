@@ -174,6 +174,7 @@ object SettingCatalog {
             e("GPU|execute_unclipped_draw_vs_on_cpu", X),
             e("GPU|execute_unclipped_draw_vs_on_cpu_with_scissor", X),
             e("GPU|execute_unclipped_draw_vs_on_cpu_for_psi_render_backend", X),
+            e("GPU|value_convert_7e3_8888_reuse", X),
             e("CPU|inline_mmio_access", X),
             e("CPU|disable_context_promotion", X),
             e("CPU|store_all_context_values", X),

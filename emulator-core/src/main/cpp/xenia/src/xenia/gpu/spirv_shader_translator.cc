@@ -4249,17 +4249,20 @@ void SpirvShaderTranslator::StartFragmentShaderBeforeMain() {
   }
 
   ps_entry_vfetch_address_components_.fill(0);
+  ps_tfetch_coordinate_sources_.clear();
   ps_uses_host_pixel_tfetch_coord_ = false;
   if (IsGuestPixelCenterCorrectionPossible()) {
-    const auto& ucode = current_shader().ucode_data();
-    rb_vfetch::AnalyzePixelShaderVertexFetchInterpolators(
-        ucode.data(), ucode.size(), ps_entry_vfetch_address_components_);
+    ps_entry_vfetch_address_components_ =
+        current_shader().GatherEntryVertexFetchAddressComponents();
     if (param_gen_needed) {
-      ps_uses_host_pixel_tfetch_coord_ =
-          rb_vfetch::HasHostPixelTextureFetchCoord(
-              ucode.data(), ucode.size(), GetPsParamGenInterpolator(),
-              GetCurrentDrawResolutionScaleX(),
-              GetCurrentDrawResolutionScaleY());
+      ps_tfetch_coordinate_sources_ =
+          current_shader().GatherTextureFetchCoordinateSources();
+      for (uint64_t coordinate_sources : ps_tfetch_coordinate_sources_) {
+        if (GetHostPixelTextureFetchAxes(coordinate_sources)) {
+          ps_uses_host_pixel_tfetch_coord_ = true;
+          break;
+        }
+      }
     }
   }
 

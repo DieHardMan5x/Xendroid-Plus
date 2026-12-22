@@ -1272,8 +1272,10 @@ void SpirvShaderTranslator::CompleteFragmentShaderInMain() {
         if_fsi_color_written.makeEndIf();
       } else {
         // 7e3 render targets on the host are 16-bit float, which keeps infinity
-        // and NaN that the Xenos 7e3 export clamps away (Kiwi360 BSD), and has
-        // full float alpha rather than 2-bit truncated 7e3 alpha (b9a1c0b7e).
+        // and NaN that the Xenos 7e3 export clamps away (Kiwi360 BSD). Alpha is
+        // not truncated to its 2 bits, as this is also the source of blending,
+        // which only truncates its result (has207/xenia-edge b9a1c0b7e does it
+        // in the alpha of a companion image, not present here).
         if (cvars::vulkan_clamp_7e3_render_targets) {
           spv::Id is_7e3 = builder_->createBinOp(
               spv::OpINotEqual, type_bool_,
@@ -1295,19 +1297,6 @@ void SpirvShaderTranslator::CompleteFragmentShaderInMain() {
               type_float4_, ext_inst_glsl_std_450_, GLSLstd450NClamp, color,
               const_float4_0_,
               builder_->makeCompositeConstant(type_float4_, id_vector_temp_));
-          spv::Id alpha_7e3_clamped =
-              builder_->createCompositeExtract(color_7e3, type_float_, 3);
-          spv::Id alpha_7e3_truncated = builder_->createNoContractionBinOp(
-              spv::OpFMul, type_float_,
-              builder_->createUnaryBuiltinCall(
-                  type_float_, ext_inst_glsl_std_450_, GLSLstd450Floor,
-                  builder_->createNoContractionBinOp(
-                      spv::OpFMul, type_float_, alpha_7e3_clamped,
-                      builder_->makeFloatConstant(
-                          rb_vfetch::kSevenE3AlphaSteps))),
-              builder_->makeFloatConstant(rb_vfetch::kSevenE3AlphaStepInv));
-          color_7e3 = builder_->createCompositeInsert(
-              alpha_7e3_truncated, color_7e3, type_float4_, 3);
           if_7e3.makeEndIf();
           color = if_7e3.createMergePhi(color_7e3, color);
         }

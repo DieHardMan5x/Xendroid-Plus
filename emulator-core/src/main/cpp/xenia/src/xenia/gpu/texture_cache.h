@@ -366,6 +366,12 @@ class TextureCache {
                               bool update_mips = true);
     bool CompleteResolveLinkLevel(const global_unique_lock_type& global_lock,
                                   uint32_t level, uint32_t layer = 0);
+    // The host copies of the base and the mips can't be relied on to be of what
+    // was loaded from the guest memory.
+    void ForgetTexels() {
+      content_[0].ForgetTexels();
+      content_[1].ForgetTexels();
+    }
 
     // Whether the texels of the outdated base or mips can be compared with the
     // loaded ones. Requires texels loaded from guest memory without GPU writes
@@ -473,20 +479,8 @@ class TextureCache {
     // Stack-first (16 runs inline) with kMaxRunsToMerge cap.
     using ContentRuns = SmallTexelRunVector<kInlineTexelRunCapacity>;
     void GetContentRuns(bool is_mips, ContentRuns& runs_out) const;
-    struct ContentState {
-      ContentRuns runs;
-      bool are_runs_built = false;
-      uint64_t hash = 0;
-      uint64_t hash_pending = 0;
-      uint64_t gpu_write_count = 0;
-      uint64_t cpu_upload_count = 0;
-      HotTextureDetector hot_detector;
-      bool loaded = false;
-      bool is_hash_valid = false;
-      bool is_hash_pending = false;
-    };
     // For the base and the mips. Used only by the thread loading the textures.
-    ContentState content_[2];
+    TexelContentState content_[2];
   };
 
   // Rules of data access in load shaders:

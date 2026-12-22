@@ -122,6 +122,40 @@ void TestDecideTexelHashComparePolicy() {
   assert(d == TexelCompareDecision::kCompareTexels);
 }
 
+// A resolve copied into the image, or a restored save state, leaves the hash of
+// what the CPU had loaded before. The guest writing the same bytes again has to
+// reload them.
+void TestReplacedTexelsAreNotCompared() {
+  TexelContentState content;
+  assert(!content.loaded);
+  content.runs.emplace_back(0u, 4096u);
+  content.are_runs_built = true;
+  content.hash_pending = 0xA;
+  content.is_hash_pending = true;
+  content.CompleteLoad(/*new_gpu_write_count=*/3, /*new_cpu_upload_count=*/5);
+  assert(content.loaded && content.is_hash_valid && !content.is_hash_pending);
+  assert(content.hash == 0xA);
+  assert(content.gpu_write_count == 3 && content.cpu_upload_count == 5);
+  assert(DecideTexelHashCompare(content.loaded, 4096, false, false, false,
+                                content.hot_detector, 10) ==
+         TexelCompareDecision::kCompareTexels);
+
+  content.hot_detector.RecordMiss(7);
+  content.is_hash_pending = true;
+  content.ForgetTexels();
+  assert(!content.loaded && !content.is_hash_valid && !content.is_hash_pending);
+  assert(DecideTexelHashCompare(content.loaded, 4096, false, false, false,
+                                content.hot_detector, 10) ==
+         TexelCompareDecision::kForceReloadNotComparable);
+  // Where the texels are in the memory, and how often they change, still hold.
+  assert(content.are_runs_built && content.runs.size() == 1);
+  assert(content.hot_detector.consecutive_misses == 1);
+
+  // Without a hash of its texels, a load only tells that they were loaded.
+  content.CompleteLoad(4, 6);
+  assert(content.loaded && !content.is_hash_valid);
+}
+
 void TestSourceContracts() {
   const std::string sm_h = ReadSourceFile(
       "emulator-core/src/main/cpp/xenia/src/xenia/gpu/shared_memory.h");
@@ -138,10 +172,32 @@ void TestSourceContracts() {
          std::string::npos);
 
   assert(tc_h.find("texel_hash_compare.h") != std::string::npos);
-  assert(tc_h.find("HotTextureDetector") != std::string::npos);
+  assert(tc_h.find("TexelContentState content_[2];") != std::string::npos);
   assert(tc_cc.find("PrepareContentLoad") != std::string::npos);
   assert(tc_cc.find("DecideTexelHashCompare") != std::string::npos);
   assert(tc_cc.find("kMaxRunsToMerge") != std::string::npos);
+
+  // A resolve copied into the image replaces what was loaded from the guest
+  // memory, and so does restoring a save state.
+  const size_t link_start =
+      tc_cc.find("bool TextureCache::Texture::CompleteResolveLinkLevel(");
+  assert(link_start != std::string::npos);
+  const std::string link =
+      tc_cc.substr(link_start, tc_cc.find("\n}\n", link_start) - link_start);
+  const size_t watch_pos = link.rfind("MakeUpToDateAndWatch(");
+  const size_t forget_pos = link.find("ForgetTexels()");
+  assert(watch_pos != std::string::npos);
+  assert(forget_pos != std::string::npos);
+  // After it, as completing the load is what marks the texels as loaded.
+  assert(watch_pos < forget_pos);
+  const size_t invalidate_start =
+      tc_cc.find("void TextureCache::InvalidateAllTextureHashesAndData()");
+  assert(invalidate_start != std::string::npos);
+  const std::string invalidate = tc_cc.substr(
+      invalidate_start, tc_cc.find("\n}\n", invalidate_start) -
+                            invalidate_start);
+  assert(invalidate.find("ForgetTexels()") != std::string::npos ||
+         invalidate.find("ForgetLoadedTexels(") != std::string::npos);
 }
 
 }  // namespace
@@ -150,6 +206,7 @@ int main() {
   TestMergeTexelRunsStackAndLimit();
   TestHotTextureDetectorCooldown();
   TestDecideTexelHashComparePolicy();
+  TestReplacedTexelsAreNotCompared();
   TestSourceContracts();
   return 0;
 }

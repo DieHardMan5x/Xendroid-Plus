@@ -114,8 +114,6 @@ void TestSourceContracts() {
   assert(rtc_cc.find("depth_float24_range.h") != std::string::npos);
   assert(rtc_cc.find("alpha_test_or_kill") != std::string::npos);
   assert(vrtc_h.find("IsDepthFloat24ConversionSupported") != std::string::npos);
-  assert(vrtc_h.find("IsTransferValueConverted7e3And8888") ==
-         std::string::npos);
   assert(vpc_h.find("depth_float24_convert : 1") != std::string::npos);
   assert(vpc_h.find("kVersion = 0x20261216") != std::string::npos);
   assert(gsc_cc.find("ShouldRangeDrawConvertDepthToFloat24") !=

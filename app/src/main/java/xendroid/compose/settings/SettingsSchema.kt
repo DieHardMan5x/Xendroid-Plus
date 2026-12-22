@@ -308,6 +308,7 @@ object SettingsSchema {
             l("GPU", "gpu", "GPU backend", "vulkan",
                 "vulkan" to "vulkan", "null" to "null"),
             b("GPU", "depth_float24_convert_in_pixel_shader", "Depth float24 convert in pixel shader", false),
+            b("GPU", "value_convert_7e3_8888_reuse", "value_convert_7e3_8888_reuse", true),
             b("GPU", "spirv_forward_jump_segments", "Acyclic forward-jump SPIR-V segments", true),
             b("GPU", "spirv_nonfinite_safe_fmul", "Static non-finite analysis for native FMul", true),
             b("GPU", "spirv_texture_iscale_specialization", "Specialize integer-scaled texture fetches", true),

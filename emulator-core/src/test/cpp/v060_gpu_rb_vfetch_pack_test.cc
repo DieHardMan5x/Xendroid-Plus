@@ -13,7 +13,13 @@
 #include <string>
 #include <vector>
 
+// xenos.h brings base/math.h, which is not clean with -Wall.
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wsign-compare"
+#pragma GCC diagnostic ignored "-Wunused-function"
 #include "xenia/gpu/gpu_rb_vfetch_helpers.h"
+#include "xenia/gpu/xenos.h"
+#pragma GCC diagnostic pop
 
 using namespace xe::gpu;
 using namespace xe::gpu::rb_vfetch;
@@ -97,54 +103,13 @@ float EvalSpirvNormalizedToFloat(uint32_t raw_value, uint32_t width,
   return BitsToFloat(result);
 }
 
-float Eval7e3TruncatedAlpha(float alpha) {
+// Like SpirvShaderTranslator::FSI_ClampAndPackColor for k_2_10_10_10_FLOAT.
+uint32_t Eval7e3PackedAlpha(float alpha) {
   if (std::isnan(alpha)) {
-    return 0.0f;
+    return 0;
   }
   const float clamped = std::clamp(alpha, 0.0f, 1.0f);
-  return std::floor(clamped * kSevenE3AlphaSteps) * kSevenE3AlphaStepInv;
-}
-
-void PackCfPair(uint32_t cf0_w0, uint32_t cf0_w1, uint32_t cf1_w0,
-                uint32_t cf1_w1, uint32_t* out3) {
-  out3[0] = cf0_w0;
-  out3[1] = (cf0_w1 & 0xFFFFu) | (cf1_w0 << 16);
-  out3[2] = (cf1_w0 >> 16) | (cf1_w1 << 16);
-}
-
-void MakeExecCf(uint32_t addr, uint32_t count, uint32_t seq, bool is_end,
-                uint32_t& w0_out, uint32_t& w1_out) {
-  w0_out = (addr & 0xFFFu) | ((count & 0x7u) << 12) | ((seq & 0xFFFu) << 16);
-  const uint32_t opc = is_end ? 2u : 1u;  // kExecEnd : kExec
-  w1_out = (opc & 0xFu) << 12;
-}
-
-void MakeAluMovVector(uint32_t dst_reg, uint32_t dst_mask, uint32_t src_reg,
-                      uint32_t src_swiz, uint32_t* out3) {
-  // Vector op kMax(2) with src1 == src2 gives mov; scalar kRetainPrev(50).
-  out3[0] = (dst_reg & 0x3Fu) | ((dst_mask & 0xFu) << 16) | (50u << 26);
-  out3[1] = (src_swiz & 0xFFu) << 16 | ((src_swiz & 0xFFu) << 8);
-  out3[2] = (src_reg & 0xFFu) << 16 | (src_reg & 0xFFu) << 8 |
-            (2u << 24) | (1u << 30) | (1u << 31);  // src1_sel=1, src2_sel=1
-}
-
-void MakeVertexFetch(uint32_t src_reg, uint32_t src_swiz, uint32_t dst_reg,
-                     uint32_t stride, uint32_t* out3) {
-  // FetchOpcode::kVertexFetch = 0.
-  out3[0] = (0u & 0x1Fu) | ((src_reg & 0x3Fu) << 5) |
-            ((dst_reg & 0x3Fu) << 12) | ((src_swiz & 0x3u) << 30);
-  out3[1] = 0u;
-  out3[2] = stride & 0xFFu;
-}
-
-void MakeTextureFetch2D(uint32_t src_reg, uint32_t src_swiz, uint32_t dst_reg,
-                        uint32_t* out3) {
-  // FetchOpcode::kTextureFetch = 1; src_swiz sits at bits 26:31 of word 0;
-  // FetchOpDimension::k2D = 1 sits at bits 14:15 of word 2.
-  out3[0] = 1u | ((src_reg & 0x3Fu) << 5) | ((dst_reg & 0x3Fu) << 12) |
-            ((src_swiz & 0x3Fu) << 26);
-  out3[1] = 0u;
-  out3[2] = 1u << 14;
+  return static_cast<uint32_t>(std::floor(clamped * kSevenE3AlphaSteps));
 }
 
 void TestNormalizedVertexFetchModes() {
@@ -222,29 +187,35 @@ void TestNormalizedVertexFetchModes() {
   assert(shift == 6u);
 }
 
-void Test7e3AlphaTruncationAndRawResolve() {
+void Test7e3AlphaTruncation() {
   assert(kSevenE3MaxRgb == 31.875f);
   assert(kSevenE3AlphaSteps == 3.0f);
-  assert(3.0f * kSevenE3AlphaStepInv == 1.0f);
 
   // 7e3 2-bit alpha truncation: [0, 1/3, 2/3, 1].
-  assert(Eval7e3TruncatedAlpha(-0.5f) == 0.0f);
-  assert(Eval7e3TruncatedAlpha(0.0f) == 0.0f);
-  assert(Eval7e3TruncatedAlpha(0.33f) == 0.0f);
-  assert(std::fabs(Eval7e3TruncatedAlpha(0.34f) - 1.0f / 3.0f) < 1e-6f);
-  assert(std::fabs(Eval7e3TruncatedAlpha(0.50f) - 1.0f / 3.0f) < 1e-6f);
-  assert(std::fabs(Eval7e3TruncatedAlpha(0.66f) - 1.0f / 3.0f) < 1e-6f);
-  assert(std::fabs(Eval7e3TruncatedAlpha(0.67f) - 2.0f / 3.0f) < 1e-6f);
-  assert(std::fabs(Eval7e3TruncatedAlpha(0.99f) - 2.0f / 3.0f) < 1e-6f);
-  assert(Eval7e3TruncatedAlpha(1.0f) == 1.0f);
-  assert(Eval7e3TruncatedAlpha(2.0f) == 1.0f);
-  assert(Eval7e3TruncatedAlpha(BitsToFloat(0x7FC00000u)) == 0.0f);
+  assert(Eval7e3PackedAlpha(-0.5f) == 0);
+  assert(Eval7e3PackedAlpha(0.0f) == 0);
+  assert(Eval7e3PackedAlpha(0.33f) == 0);
+  assert(Eval7e3PackedAlpha(0.34f) == 1);
+  assert(Eval7e3PackedAlpha(0.50f) == 1);
+  assert(Eval7e3PackedAlpha(0.66f) == 1);
+  assert(Eval7e3PackedAlpha(0.67f) == 2);
+  assert(Eval7e3PackedAlpha(0.99f) == 2);
+  assert(Eval7e3PackedAlpha(1.0f) == 3);
+  assert(Eval7e3PackedAlpha(2.0f) == 3);
+  assert(Eval7e3PackedAlpha(BitsToFloat(0x7FC00000u)) == 0);
+}
 
-  // Raw resolve copy helper used in draw_util.cc.
-  assert(ShouldUseRawResolveCopy(/*kRaw=*/3u, 32u, false));
-  assert(ShouldUseRawResolveCopy(3u, 64u, true));
-  assert(!ShouldUseRawResolveCopy(3u, 16u, false));
-  assert(!ShouldUseRawResolveCopy(0u, 32u, false));
+void TestRawResolveCopy() {
+  using xe::gpu::xenos::CopyCommand;
+  // Only the raw command, and only into a destination of the same size.
+  assert(ShouldUseRawResolveCopy(CopyCommand::kRaw, 32u, false));
+  assert(ShouldUseRawResolveCopy(CopyCommand::kRaw, 64u, true));
+  assert(!ShouldUseRawResolveCopy(CopyCommand::kRaw, 64u, false));
+  assert(!ShouldUseRawResolveCopy(CopyCommand::kRaw, 32u, true));
+  assert(!ShouldUseRawResolveCopy(CopyCommand::kRaw, 16u, false));
+  assert(!ShouldUseRawResolveCopy(CopyCommand::kConvert, 32u, false));
+  assert(!ShouldUseRawResolveCopy(CopyCommand::kConvertTo1111, 32u, false));
+  assert(!ShouldUseRawResolveCopy(CopyCommand::kNull, 32u, false));
 }
 
 void TestScaleParameters() {
@@ -254,45 +225,11 @@ void TestScaleParameters() {
   assert(std::fabs(ComputeScaledAxisInv(3u) - (1.0f / 3.0f)) < 1e-7f);
 }
 
-void TestUcodeBackwardAnalysis() {
-  // Assemble minimal Xenos PS ucode:
-  // Slot 0..1: CF EXEC addr=2 count=3 sequence=0b00_01_00 (ALU, fetch, fetch)
-  // Slot 2: ALU mov r2.x, r1.y  (propagates r2.x -> r1.y)
-  // Slot 3: VFETCH r3, r2.x, stride=1  (marks r2.x -> traces back to r1.y!)
-  // Slot 4: TFETCH2D r4, r0.xy (traces back to r0.xy for param_gen = r0)
-  std::vector<uint32_t> ucode(5 * 3, 0);
-  uint32_t cf0_w0 = 0, cf0_w1 = 0;
-  MakeExecCf(/*addr=*/2, /*count=*/3, /*seq=*/(1u << 2) | (1u << 4),
-             /*is_end=*/true, cf0_w0, cf0_w1);
-  PackCfPair(cf0_w0, cf0_w1, 0u, 0u, &ucode[0]);
-
-  MakeAluMovVector(/*dst_reg=*/2, /*dst_mask=*/0b0001u, /*src_reg=*/1,
-                   /*src_swiz=*/0x01u, &ucode[2 * 3]);
-  MakeVertexFetch(/*src_reg=*/2, /*src_swiz=*/0, /*dst_reg=*/3, /*stride=*/1,
-                  &ucode[3 * 3]);
-  MakeTextureFetch2D(/*src_reg=*/0, /*src_swiz=*/0x04u, /*dst_reg=*/4,
-                     &ucode[4 * 3]);
-
-  std::array<uint8_t, 64> vfetch_entry{};
-  const bool found_vf = AnalyzePixelShaderVertexFetchInterpolators(
-      ucode.data(), ucode.size(), vfetch_entry);
-  assert(found_vf);
-  assert((vfetch_entry[1] & 0b0010u) != 0);
-  assert((vfetch_entry[1] & 0b1101u) == 0);
-  assert(vfetch_entry[0] == 0u);
-
-  const uint32_t tf_axes = AnalyzeTextureFetchCoordinatePositionAxes(
-      ucode.data(), ucode.size(), /*tfetch_addr=*/4, /*param_gen=*/0);
-  assert(tf_axes == 0b11u);
-  assert(HasHostPixelTextureFetchCoord(ucode.data(), ucode.size(), 0, 2, 2));
-}
-
 void TestSourceContracts() {
   const std::string rtc_h = ReadSourceFile(
       "emulator-core/src/main/cpp/xenia/src/xenia/gpu/render_target_cache.h");
-  const std::string vrtc_h = ReadSourceFile(
-      "emulator-core/src/main/cpp/xenia/src/xenia/gpu/vulkan/"
-      "vulkan_render_target_cache.h");
+  const std::string rtc_cc = ReadSourceFile(
+      "emulator-core/src/main/cpp/xenia/src/xenia/gpu/render_target_cache.cc");
   const std::string vrtc_cc = ReadSourceFile(
       "emulator-core/src/main/cpp/xenia/src/xenia/gpu/vulkan/"
       "vulkan_render_target_cache.cc");
@@ -311,12 +248,24 @@ void TestSourceContracts() {
   const std::string du_cc = ReadSourceFile(
       "emulator-core/src/main/cpp/xenia/src/xenia/gpu/draw_util.cc");
 
-  assert(rtc_h.find("IsTransferValueConverted7e3And8888") ==
+  // An 8_8_8_8 render target reusing 7e3 tiles in place is decoded when the
+  // draw blends over it. Without the 7e3 companion image (e43f102a8), that's
+  // the only thing keeping HDR data from showing as colored garbage there.
+  assert(rtc_h.find("IsTransferValueConverted7e3And8888") !=
          std::string::npos);
-  assert(vrtc_h.find("IsTransferValueConverted7e3And8888") ==
+  assert(rtc_cc.find("value_convert_7e3_8888_reuse, true,") !=
          std::string::npos);
-  assert(vrtc_cc.find("new_transfer_shader_key.value_convert = 0;") !=
-         std::string::npos);
+  assert(vrtc_cc.find("IsTransferValueConverted7e3And8888(source_rt_key, "
+                      "dest_rt_key)") != std::string::npos);
+  assert(vrtc_cc.find("value_convert = 0;") == std::string::npos);
+  for (const char* settings_file :
+       {"SettingCatalog.kt", "SettingDescriptions.kt", "SettingsSchema.kt"}) {
+    assert(ReadSourceFile((std::string("app/src/main/java/xendroid/compose/"
+                                       "settings/") +
+                           settings_file)
+                              .c_str())
+               .find("value_convert_7e3_8888_reuse") != std::string::npos);
+  }
 
   // kNoZero signed repeating fraction mode wired in NormalizedToFloat.
   assert(tr_h.find("SignedRepeatingFractionMode signed_rf_mode") !=
@@ -328,10 +277,16 @@ void TestSourceContracts() {
   assert(fetch_cc.find("rb_vfetch::ComputeNormalizedRepeatParams") !=
          std::string::npos);
 
-  // 7e3 alpha truncation wired in both Host RT and FSI paths.
+  // 7e3 alpha is truncated to 2 bits only when packing the result of blending
+  // for the EDRAM. On the host render target path, the shader output is also
+  // the source of blending, whose alpha factors take it before truncation.
   assert(rb_cc.find("rb_vfetch::kSevenE3MaxRgb") != std::string::npos);
-  assert(rb_cc.find("rb_vfetch::kSevenE3AlphaSteps") != std::string::npos);
-  assert(rb_cc.find("rb_vfetch::kSevenE3AlphaStepInv") != std::string::npos);
+  const size_t alpha_steps_pos = rb_cc.find("rb_vfetch::kSevenE3AlphaSteps");
+  assert(alpha_steps_pos != std::string::npos);
+  assert(alpha_steps_pos >
+         rb_cc.find("SpirvShaderTranslator::FSI_ClampAndPackColor("));
+  assert(rb_cc.find("rb_vfetch::kSevenE3AlphaSteps", alpha_steps_pos + 1) ==
+         std::string::npos);
 
   // PixelCenter & HostPixelAxes wired in translator.
   assert(tr_cc.find("IsGuestPixelCenterVertexFetchNeeded") !=
@@ -352,9 +307,9 @@ void TestSourceContracts() {
 
 int main() {
   TestNormalizedVertexFetchModes();
-  Test7e3AlphaTruncationAndRawResolve();
+  Test7e3AlphaTruncation();
+  TestRawResolveCopy();
   TestScaleParameters();
-  TestUcodeBackwardAnalysis();
   TestSourceContracts();
   return 0;
 }

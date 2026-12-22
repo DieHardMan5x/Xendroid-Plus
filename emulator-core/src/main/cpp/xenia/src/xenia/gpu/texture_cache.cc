@@ -831,7 +831,7 @@ bool TextureCache::Texture::IsContentComparable(
 }
 
 bool TextureCache::Texture::PrepareContentLoad(bool is_mips, bool comparable) {
-  ContentState& content = content_[is_mips];
+  TexelContentState& content = content_[is_mips];
   content.is_hash_pending = false;
   const uint32_t address = (is_mips ? key_.mip_page : key_.base_page) << 12;
   const uint32_t size = is_mips ? GetGuestMipsSize() : GetGuestBaseSize();
@@ -1067,19 +1067,10 @@ bool TextureCache::Texture::MakeUpToDateAndWatch(
     return false;
   }
 
-  // A pending hash is of the texels the load read.
   for (uint32_t i = 0; i < 2; ++i) {
-    if (!(i ? watch_mips : watch_base)) {
-      continue;
-    }
-    ContentState& content = content_[i];
-    content.loaded = true;
-    content.gpu_write_count = shared_memory.gpu_write_count();
-    content.cpu_upload_count = shared_memory.subpage_cpu_upload_count();
-    if (content.is_hash_pending) {
-      content.hash = content.hash_pending;
-      content.is_hash_valid = true;
-      content.is_hash_pending = false;
+    if (i ? watch_mips : watch_base) {
+      content_[i].CompleteLoad(shared_memory.gpu_write_count(),
+                               shared_memory.subpage_cpu_upload_count());
     }
   }
 
@@ -1144,7 +1135,13 @@ bool TextureCache::Texture::CompleteResolveLinkLevel(
     }
     return true;
   }
-  return MakeUpToDateAndWatch(global_lock, level == 0, level != 0);
+  const bool is_up_to_date =
+      MakeUpToDateAndWatch(global_lock, level == 0, level != 0);
+  // Up to date or not, the level has been copied from a render target, and what
+  // was hashed when it was loaded isn't in the image anymore. The guest writing
+  // the same texels again after the resolve must not be mistaken for no change.
+  content_[level != 0].ForgetTexels();
+  return is_up_to_date;
 }
 
 void TextureCache::Texture::MarkAsUsed() {
@@ -1294,6 +1291,7 @@ void TextureCache::InvalidateAllTextureHashesAndData() {
     for (auto& entry : textures_) {
       Texture& texture = *entry.second;
       texture.MarkOutdated(global_lock, true, true);
+      texture.ForgetTexels();
     }
     texture_became_outdated_.store(true, std::memory_order_release);
   }

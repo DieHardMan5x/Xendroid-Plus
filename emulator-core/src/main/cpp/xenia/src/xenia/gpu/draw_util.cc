@@ -1835,10 +1835,8 @@ ResolveCopyShaderIndex ResolveInfo::GetCopyShader(
           xenos::ColorRenderTargetFormat::k_8_8_8_8_GAMMA;
   const FormatInfo& dest_format_info =
       *FormatInfo::Get(xenos::TextureFormat(copy_dest_info.copy_dest_format));
-  // A raw copy takes the EDRAM bits as they are, like a depth copy, into a
-  // destination of the same size (e4254f50f).
   const bool is_raw_copy = rb_vfetch::ShouldUseRawResolveCopy(
-      uint32_t(rb_copy_control.copy_command), dest_format_info.bits_per_pixel,
+      rb_copy_control.copy_command, dest_format_info.bits_per_pixel,
       source_is_64bpp);
   if (rb_copy_control.copy_command == xenos::CopyCommand::kConvertTo1111) {
     assert_true(draw_resolution_scale_x == 1 && draw_resolution_scale_y == 1);

@@ -335,6 +335,18 @@ done
 "${cxx[@]}" "${flags[@]}" -Werror -pthread "$test/v060_spin_park_prime_arbiter_test.cc" \
     "$cpp/xenia/src/xenia/base/cpu_topology.cc" -o "$build/v060_spin_park_prime_arbiter_test"
 "$build/v060_spin_park_prime_arbiter_test"
+# Runs the real shader microcode data flow analysis, so it links the emulator
+# sources (which have MSVC pragmas, hence no -Wall; string_buffer.cc needs
+# SSE4.1 on x86).
+"${cxx[@]}" "${flags[@]}" -O0 -w ${arch[@]:+-msse4.1} -DFMT_HEADER_ONLY \
+    "$test/v060_shader_dataflow_test.cc" \
+    "$cpp/xenia/src/xenia/gpu/shader.cc" \
+    "$cpp/xenia/src/xenia/gpu/shader_translator.cc" \
+    "$cpp/xenia/src/xenia/gpu/shader_translator_disasm.cc" \
+    "$cpp/xenia/src/xenia/gpu/ucode.cc" \
+    "$cpp/xenia/src/xenia/base/string_buffer.cc" \
+    -o "$build/v060_shader_dataflow_test"
+"$build/v060_shader_dataflow_test"
 for wave2_name in \
     "v060_texture_hash_compare_test" \
     "v060_early_submit_tbdr_mali_test" \

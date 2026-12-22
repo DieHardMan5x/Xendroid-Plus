@@ -3461,6 +3461,12 @@ bool VulkanRenderTargetCache::TryInPassResolveCopy(
           xenos::ColorFormat::k_2_10_10_10 &&
       resolve_info.color_edram_info.msaa_samples == xenos::MsaaSamples::k1X &&
       is_single_sample;
+  if (resolve_info.rb_copy_control.copy_command == xenos::CopyCommand::kRaw &&
+      !resolve_opts::IsInPassRawCopyExact(
+          is_2x_average,
+          int32_t(resolve_info.copy_dest_info.copy_dest_exp_bias), full_7e3)) {
+    return reject("raw copy needing conversion");
+  }
   if (resolve_color_format == xenos::ColorRenderTargetFormat::k_8_8_8_8_GAMMA ||
       (!full_7e3 &&
        !xenos::IsColorResolveFormatBitwiseEquivalent(
@@ -12240,7 +12246,8 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
           new_transfer_shader_key.source_host_2x = source_rt_key.host_2x;
           new_transfer_shader_key.source_resource_format =
               source_rt_key.resource_format;
-          new_transfer_shader_key.value_convert = 0;
+          new_transfer_shader_key.value_convert =
+              IsTransferValueConverted7e3And8888(source_rt_key, dest_rt_key);
           new_transfer_shader_key.source_scale_native =
               source_rt_key.scale_native;
           assert_true(!host_depth_source_vulkan_rt ||

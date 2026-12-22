@@ -10,6 +10,7 @@
 #include "xenia/gpu/shader_translator.h"
 
 #include <cstdarg>
+#include <cstring>
 
 #include "xenia/base/logging.h"
 #include "xenia/gpu/gpu_flags.h"
@@ -623,7 +624,7 @@ namespace {
 
 // Temporary register components, 4 bits per register, the previous scalar
 // result, and the address register (a0) whose values may reach a
-// rounding-sensitive use.
+// rounding-sensitive use, or only a vertex fetch address.
 struct RoundingSensitiveValues {
   uint64_t registers[xenos::kMaxShaderTempRegisters / 16] = {};
   bool previous_scalar = false;
@@ -668,8 +669,10 @@ struct RoundingSensitiveValues {
     }
   }
 
-  // Components of an ALU result that may reach a rounding-sensitive use.
-  uint32_t GetResultComponents(const InstructionResult& result) const {
+  // Components of an ALU result that may reach a rounding-sensitive use, or
+  // only a vertex fetch address.
+  uint32_t GetResultComponents(const InstructionResult& result,
+                               bool vertex_fetch_addresses_only) const {
     uint32_t components = result.GetUsedResultComponents();
     switch (result.storage_target) {
       case InstructionStorageTarget::kRegister:
@@ -680,7 +683,7 @@ struct RoundingSensitiveValues {
             components);
       case InstructionStorageTarget::kExportAddress:
       case InstructionStorageTarget::kExportData:
-        return components;
+        return vertex_fetch_addresses_only ? 0 : components;
       default:
         return 0;
     }
@@ -725,11 +728,12 @@ struct PredicatedRoundingSensitiveValues {
 };
 
 // Goes back over an instruction entered with the specified value of the
-// predicate, from the values that may reach a rounding-sensitive use after it
-// for each value of the predicate, and marks its ALU operations whose results
-// may reach one.
+// predicate, from the values that may reach a rounding-sensitive use after it,
+// or only a vertex fetch address, for each value of the predicate, and marks
+// its ALU operations whose results may reach one.
 void GatherInstructionRoundingSensitivity(
     const uint32_t* op_ptr, bool is_fetch, bool predicate,
+    xenos::ShaderType shader_type, bool vertex_fetch_addresses_only,
     const PredicatedRoundingSensitiveValues& values_after,
     RoundingSensitiveValues& values, uint8_t& alu_results) {
   values = values_after.by_predicate[predicate];
@@ -759,7 +763,7 @@ void GatherInstructionRoundingSensitivity(
 
   ParsedAluInstruction instr;
   ParseAluInstruction(*reinterpret_cast<const AluInstruction*>(op_ptr),
-                      xenos::ShaderType::kVertex, instr);
+                      shader_type, instr);
   if (instr.is_predicated && instr.predicate_condition != predicate) {
     return;
   }
@@ -770,51 +774,56 @@ void GatherInstructionRoundingSensitivity(
     values.Merge(values_after.by_predicate[!predicate]);
   }
 
-  uint32_t vector_sensitive =
-      values.GetResultComponents(instr.vector_and_constant_result);
+  uint32_t vector_sensitive = values.GetResultComponents(
+      instr.vector_and_constant_result, vertex_fetch_addresses_only);
   const bool a0_sensitive = values.address_register;
   // Result components whose operands are needed, also for the operation's own
   // rounding-sensitive use of them.
   uint32_t vector_operands_used_for = vector_sensitive;
   bool vector_operands_used = vector_sensitive != 0;
-  switch (instr.vector_opcode) {
-    case AluVectorOpcode::kFrc:
-    case AluVectorOpcode::kTrunc:
-    case AluVectorOpcode::kFloor:
-      vector_operands_used_for |=
-          instr.vector_and_constant_result.GetUsedResultComponents();
-      vector_operands_used = vector_operands_used_for != 0;
-      break;
-    case AluVectorOpcode::kMaxA:
-      // a0 is set from W of the first operand. Only needed when a0 is read
-      // downstream before being overwritten.
-      if (a0_sensitive) {
-        vector_operands_used = true;
-      }
-      break;
-    default:
-      break;
+  if (!vertex_fetch_addresses_only) {
+    switch (instr.vector_opcode) {
+      case AluVectorOpcode::kFrc:
+      case AluVectorOpcode::kTrunc:
+      case AluVectorOpcode::kFloor:
+        vector_operands_used_for |=
+            instr.vector_and_constant_result.GetUsedResultComponents();
+        vector_operands_used = vector_operands_used_for != 0;
+        break;
+      case AluVectorOpcode::kMaxA:
+        // a0 is set from W of the first operand. Only needed when a0 is read
+        // downstream before being overwritten.
+        if (a0_sensitive) {
+          vector_operands_used = true;
+        }
+        break;
+      default:
+        break;
+    }
   }
 
   // Retaining also passes the previous scalar result on.
   bool scalar_sensitive =
-      values.GetResultComponents(instr.scalar_result) != 0 ||
+      values.GetResultComponents(instr.scalar_result,
+                                 vertex_fetch_addresses_only) != 0 ||
       values.previous_scalar;
   bool scalar_operands_used = scalar_sensitive;
-  switch (instr.scalar_opcode) {
-    case AluScalarOpcode::kMaxAs:
-    case AluScalarOpcode::kMaxAsf:
-      if (a0_sensitive) {
+  if (!vertex_fetch_addresses_only) {
+    switch (instr.scalar_opcode) {
+      case AluScalarOpcode::kMaxAs:
+      case AluScalarOpcode::kMaxAsf:
+        if (a0_sensitive) {
+          scalar_operands_used = true;
+        }
+        break;
+      case AluScalarOpcode::kFrcs:
+      case AluScalarOpcode::kTruncs:
+      case AluScalarOpcode::kFloors:
         scalar_operands_used = true;
-      }
-      break;
-    case AluScalarOpcode::kFrcs:
-    case AluScalarOpcode::kTruncs:
-    case AluScalarOpcode::kFloors:
-      scalar_operands_used = true;
-      break;
-    default:
-      break;
+        break;
+      default:
+        break;
+    }
   }
 
   // Both operations read their operands before either writes its result.
@@ -828,16 +837,18 @@ void GatherInstructionRoundingSensitivity(
       instr.scalar_opcode == AluScalarOpcode::kMaxAsf) {
     values.address_register = false;
   }
-  for (uint32_t i = 0; i < instr.vector_operand_count; ++i) {
-    if (instr.vector_operands[i].storage_addressing_mode ==
-        InstructionStorageAddressingMode::kAddressRegisterRelative) {
-      values.address_register = true;
+  if (!vertex_fetch_addresses_only) {
+    for (uint32_t i = 0; i < instr.vector_operand_count; ++i) {
+      if (instr.vector_operands[i].storage_addressing_mode ==
+          InstructionStorageAddressingMode::kAddressRegisterRelative) {
+        values.address_register = true;
+      }
     }
-  }
-  for (uint32_t i = 0; i < instr.scalar_operand_count; ++i) {
-    if (instr.scalar_operands[i].storage_addressing_mode ==
-        InstructionStorageAddressingMode::kAddressRegisterRelative) {
-      values.address_register = true;
+    for (uint32_t i = 0; i < instr.scalar_operand_count; ++i) {
+      if (instr.scalar_operands[i].storage_addressing_mode ==
+          InstructionStorageAddressingMode::kAddressRegisterRelative) {
+        values.address_register = true;
+      }
     }
   }
   if (vector_operands_used) {
@@ -876,33 +887,32 @@ void GatherInstructionRoundingSensitivity(
   }
 }
 
-}  // namespace
+struct ControlFlowSuccessor {
+  uint32_t cf_index;
+  // Bit 0 if reached with the predicate false, bit 1 if with it true.
+  uint32_t predicates;
+};
 
-void Shader::GatherAluRoundingSensitivity() {
-  // Backward data flow over the control flow graph, with subroutines returning
-  // to after any call. The values are tracked separately for each value of the
-  // predicate (XeniOS 7a79b3f343), so a predicated write replaces the value
-  // that instructions with the same predication read after it. Otherwise an
-  // earlier result that is never read there would be rounded, and the position
-  // calculated from it would differ from that of another shader drawing the
-  // same geometry with the same math, breaking depth testing between passes.
-  uint32_t cf_index_count = cf_pair_index_bound_ * 2;
-  std::vector<ParsedExecInstruction> execs(cf_index_count);
-  struct Successor {
-    uint32_t cf_index;
-    // Bit 0 if reached with the predicate false, bit 1 if with it true.
-    uint32_t predicates;
-  };
-  std::vector<std::vector<Successor>> successors(cf_index_count);
+// Gathers the EXEC (with no instructions if it's not one) and the successors of
+// each control flow instruction, with subroutines returning to after any call.
+void GatherControlFlowGraph(
+    const uint32_t* ucode_dwords, uint32_t cf_pair_index_bound,
+    std::vector<ParsedExecInstruction>& execs,
+    std::vector<std::vector<ControlFlowSuccessor>>& successors) {
+  uint32_t cf_index_count = cf_pair_index_bound * 2;
+  execs.clear();
+  execs.resize(cf_index_count);
+  successors.clear();
+  successors.resize(cf_index_count);
   std::vector<uint32_t> returns;
   std::vector<uint32_t> return_targets;
-  for (uint32_t i = 0; i < cf_pair_index_bound_; ++i) {
+  for (uint32_t i = 0; i < cf_pair_index_bound; ++i) {
     ControlFlowInstruction cf_ab[2];
-    UnpackControlFlowInstructions(ucode_data_.data() + i * 3, cf_ab);
+    UnpackControlFlowInstructions(ucode_dwords + i * 3, cf_ab);
     for (uint32_t j = 0; j < 2; ++j) {
       uint32_t cf_index = i * 2 + j;
       const ControlFlowInstruction& cf = cf_ab[j];
-      std::vector<Successor>& cf_successors = successors[cf_index];
+      std::vector<ControlFlowSuccessor>& cf_successors = successors[cf_index];
       auto add_successor = [&](uint32_t successor, uint32_t predicates = 0b11) {
         if (successor < cf_index_count) {
           cf_successors.push_back({successor, predicates});
@@ -966,15 +976,29 @@ void Shader::GatherAluRoundingSensitivity() {
       }
     }
   }
+}
 
-  alu_rounding_sensitive_results_.assign(ucode_data_.size() / 3, 0);
+// Backward data flow over the control flow graph to the values on entry that
+// may reach a rounding-sensitive use, or only a vertex fetch address. The
+// values are tracked separately for each value of the predicate (XeniOS
+// 7a79b3f343), so a predicated write replaces the value that instructions with
+// the same predication read after it. Otherwise an earlier result that is never
+// read there would be rounded, and the position calculated from it would differ
+// from that of another shader drawing the same geometry with the same math,
+// breaking depth testing between passes.
+RoundingSensitiveValues GatherEntryRoundingSensitivity(
+    const uint32_t* ucode_dwords, xenos::ShaderType shader_type,
+    const std::vector<ParsedExecInstruction>& execs,
+    const std::vector<std::vector<ControlFlowSuccessor>>& successors,
+    bool vertex_fetch_addresses_only, std::vector<uint8_t>& alu_results) {
+  uint32_t cf_index_count = uint32_t(execs.size());
   std::vector<PredicatedRoundingSensitiveValues> values_before(cf_index_count);
   bool values_changed;
   do {
     values_changed = false;
     for (uint32_t cf_index = cf_index_count; cf_index-- > 0;) {
       PredicatedRoundingSensitiveValues values;
-      for (const Successor& successor : successors[cf_index]) {
+      for (const ControlFlowSuccessor& successor : successors[cf_index]) {
         for (uint32_t predicate = 0; predicate < 2; ++predicate) {
           if (successor.predicates & (1u << predicate)) {
             values.by_predicate[predicate].Merge(
@@ -986,16 +1010,16 @@ void Shader::GatherAluRoundingSensitivity() {
       PredicatedRoundingSensitiveValues values_if_skipped = values;
       for (uint32_t i = exec.instruction_count; i-- > 0;) {
         uint32_t address = exec.instruction_address + i;
-        if (address >= alu_rounding_sensitive_results_.size()) {
+        if (address >= alu_results.size()) {
           continue;
         }
         PredicatedRoundingSensitiveValues values_after = values;
         for (uint32_t predicate = 0; predicate < 2; ++predicate) {
           GatherInstructionRoundingSensitivity(
-              ucode_data_.data() + address * 3,
+              ucode_dwords + address * 3,
               ((exec.sequence >> (i * 2)) & 0b01) != 0, predicate != 0,
-              values_after, values.by_predicate[predicate],
-              alu_rounding_sensitive_results_[address]);
+              shader_type, vertex_fetch_addresses_only, values_after,
+              values.by_predicate[predicate], alu_results[address]);
         }
       }
       if (exec.type == ParsedExecInstruction::Type::kPredicated) {
@@ -1013,6 +1037,260 @@ void Shader::GatherAluRoundingSensitivity() {
       }
     }
   } while (values_changed);
+
+  // The predicate on entry is not known.
+  RoundingSensitiveValues values_on_entry;
+  if (cf_index_count) {
+    for (const RoundingSensitiveValues& values :
+         values_before[0].by_predicate) {
+      values_on_entry.Merge(values);
+    }
+  }
+  return values_on_entry;
+}
+
+// Fetch results may vary between pixels like any interpolant.
+constexpr uint32_t kFetchResultCoordinateSources = UINT32_C(0xFFFF0000);
+
+// Values on entry that may reach each temporary register component and the
+// previous scalar result (see Shader::GatherTextureFetchCoordinateSources).
+struct CoordinateSourceValues {
+  uint32_t registers[xenos::kMaxShaderTempRegisters][4] = {};
+  uint32_t previous_scalar = 0;
+
+  bool operator==(const CoordinateSourceValues& other) const {
+    return !std::memcmp(registers, other.registers, sizeof(registers)) &&
+           previous_scalar == other.previous_scalar;
+  }
+  void Merge(const CoordinateSourceValues& other) {
+    for (uint32_t i = 0; i < xenos::kMaxShaderTempRegisters; ++i) {
+      for (uint32_t j = 0; j < 4; ++j) {
+        registers[i][j] |= other.registers[i][j];
+      }
+    }
+    previous_scalar |= other.previous_scalar;
+  }
+
+  // aL-relative addressing may access any register.
+  uint32_t GetOperandComponent(const InstructionOperand& operand,
+                               uint32_t component_index) const {
+    if (operand.storage_source != InstructionStorageSource::kRegister) {
+      return 0;
+    }
+    SwizzleSource component = operand.GetComponent(component_index);
+    if (component > SwizzleSource::kW) {
+      return 0;
+    }
+    if (operand.storage_addressing_mode !=
+        InstructionStorageAddressingMode::kLoopRelative) {
+      return registers[operand.storage_index][uint32_t(component)];
+    }
+    uint32_t any_register = 0;
+    for (const uint32_t(&register_components)[4] : registers) {
+      any_register |= register_components[uint32_t(component)];
+    }
+    return any_register;
+  }
+  // Takes the sources of the result components before swizzling.
+  void SetResult(const InstructionResult& result,
+                 const uint32_t (&result_sources)[4], bool is_predicated) {
+    if (result.storage_target != InstructionStorageTarget::kRegister) {
+      return;
+    }
+    uint32_t used_write_mask = result.GetUsedWriteMask();
+    for (uint32_t i = 0; i < 4; ++i) {
+      if (!(used_write_mask & (1 << i))) {
+        continue;
+      }
+      SwizzleSource component = result.components[i];
+      uint32_t sources = component <= SwizzleSource::kW
+                             ? result_sources[uint32_t(component)]
+                             : 0;
+      if (result.storage_addressing_mode ==
+          InstructionStorageAddressingMode::kLoopRelative) {
+        // Not knowing the register written, treat all as varying.
+        for (uint32_t(&register_components)[4] : registers) {
+          register_components[i] |= sources | kFetchResultCoordinateSources;
+        }
+        continue;
+      }
+      uint32_t& register_component = registers[result.storage_index][i];
+      register_component =
+          is_predicated ? register_component | sources : sources;
+    }
+  }
+};
+
+// Goes forward over an instruction from the values on entry that may reach the
+// registers before it, and gathers those reaching the coordinates if it's a 2D
+// texture fetch.
+void GatherInstructionCoordinateSources(const uint32_t* op_ptr, bool is_fetch,
+                                        xenos::ShaderType shader_type,
+                                        CoordinateSourceValues& values,
+                                        uint64_t& coordinate_sources) {
+  static const uint32_t kFetchResultSources[4] = {
+      kFetchResultCoordinateSources, kFetchResultCoordinateSources,
+      kFetchResultCoordinateSources, kFetchResultCoordinateSources};
+  if (is_fetch) {
+    auto& op = *reinterpret_cast<const FetchInstruction*>(op_ptr);
+    if (op.opcode() == FetchOpcode::kVertexFetch) {
+      ParsedVertexFetchInstruction instr;
+      ParseVertexFetchInstruction(op.vertex_fetch(), op.vertex_fetch(), instr);
+      values.SetResult(instr.result, kFetchResultSources, instr.is_predicated);
+    } else {
+      ParsedTextureFetchInstruction instr;
+      ParseTextureFetchInstruction(op.texture_fetch(), instr);
+      if (instr.opcode == FetchOpcode::kTextureFetch &&
+          instr.dimension == xenos::FetchOpDimension::k2D) {
+        coordinate_sources |=
+            values.GetOperandComponent(instr.operands[0], 0) |
+            (uint64_t(values.GetOperandComponent(instr.operands[0], 1)) << 32);
+      }
+      values.SetResult(instr.result, kFetchResultSources, instr.is_predicated);
+    }
+    return;
+  }
+
+  ParsedAluInstruction instr;
+  ParseAluInstruction(*reinterpret_cast<const AluInstruction*>(op_ptr),
+                      shader_type, instr);
+
+  uint32_t vector_sources[4] = {};
+  uint32_t vector_result_components =
+      instr.vector_and_constant_result.GetUsedResultComponents();
+  for (uint32_t i = 0; i < 4; ++i) {
+    if (!(vector_result_components & (1 << i))) {
+      continue;
+    }
+    for (uint32_t j = 0; j < instr.vector_operand_count; ++j) {
+      uint32_t operand_components = GetAluVectorOpNeededSourceComponents(
+          instr.vector_opcode, j + 1, UINT32_C(1) << i);
+      for (uint32_t k = 0; k < 4; ++k) {
+        if (operand_components & (1 << k)) {
+          vector_sources[i] |=
+              values.GetOperandComponent(instr.vector_operands[j], k);
+        }
+      }
+    }
+  }
+
+  uint32_t scalar_sources = 0;
+  for (uint32_t i = 0; i < instr.scalar_operand_count; ++i) {
+    const InstructionOperand& operand = instr.scalar_operands[i];
+    for (uint32_t j = 0; j < operand.component_count; ++j) {
+      scalar_sources |= values.GetOperandComponent(operand, j);
+    }
+  }
+  switch (instr.scalar_opcode) {
+    case AluScalarOpcode::kAddsPrev:
+    case AluScalarOpcode::kMulsPrev:
+    case AluScalarOpcode::kMulsPrev2:
+    case AluScalarOpcode::kSubsPrev:
+    case AluScalarOpcode::kRetainPrev:
+      scalar_sources |= values.previous_scalar;
+      break;
+    default:
+      break;
+  }
+
+  // Both operations read their operands before either writes its result.
+  values.SetResult(instr.vector_and_constant_result, vector_sources,
+                   instr.is_predicated);
+  const uint32_t scalar_result_sources[4] = {scalar_sources, scalar_sources,
+                                             scalar_sources, scalar_sources};
+  values.SetResult(instr.scalar_result, scalar_result_sources,
+                   instr.is_predicated);
+  values.previous_scalar = instr.is_predicated
+                               ? values.previous_scalar | scalar_sources
+                               : scalar_sources;
+}
+
+}  // namespace
+
+void Shader::GatherAluRoundingSensitivity() {
+  std::vector<ParsedExecInstruction> execs;
+  std::vector<std::vector<ControlFlowSuccessor>> successors;
+  GatherControlFlowGraph(ucode_data_.data(), cf_pair_index_bound_, execs,
+                         successors);
+  alu_rounding_sensitive_results_.assign(ucode_data_.size() / 3, 0);
+  GatherEntryRoundingSensitivity(ucode_data_.data(), type(), execs, successors,
+                                 false, alu_rounding_sensitive_results_);
+}
+
+std::array<uint8_t, xenos::kMaxShaderTempRegisters>
+Shader::GatherEntryVertexFetchAddressComponents() const {
+  std::vector<ParsedExecInstruction> execs;
+  std::vector<std::vector<ControlFlowSuccessor>> successors;
+  GatherControlFlowGraph(ucode_data_.data(), cf_pair_index_bound_, execs,
+                         successors);
+  std::vector<uint8_t> alu_results(ucode_data_.size() / 3, 0);
+  const RoundingSensitiveValues values_on_entry =
+      GatherEntryRoundingSensitivity(ucode_data_.data(), type(), execs,
+                                     successors, true, alu_results);
+  std::array<uint8_t, xenos::kMaxShaderTempRegisters> components;
+  for (uint32_t i = 0; i < components.size(); ++i) {
+    components[i] = uint8_t(values_on_entry.GetComponents(i, false, 0b1111));
+  }
+  return components;
+}
+
+std::vector<uint64_t> Shader::GatherTextureFetchCoordinateSources() const {
+  // Forward data flow over the control flow graph.
+  std::vector<ParsedExecInstruction> execs;
+  std::vector<std::vector<ControlFlowSuccessor>> successors;
+  GatherControlFlowGraph(ucode_data_.data(), cf_pair_index_bound_, execs,
+                         successors);
+  uint32_t cf_index_count = uint32_t(execs.size());
+  std::vector<std::vector<uint32_t>> predecessors(cf_index_count);
+  for (uint32_t cf_index = 0; cf_index < cf_index_count; ++cf_index) {
+    for (const ControlFlowSuccessor& successor : successors[cf_index]) {
+      predecessors[successor.cf_index].push_back(cf_index);
+    }
+  }
+
+  CoordinateSourceValues values_on_entry;
+  for (uint32_t i = 0; i < 16; ++i) {
+    values_on_entry.registers[i][0] = UINT32_C(1) << i;
+    values_on_entry.registers[i][1] = UINT32_C(1) << i;
+    values_on_entry.registers[i][2] = UINT32_C(1) << (16 + i);
+    values_on_entry.registers[i][3] = UINT32_C(1) << (16 + i);
+  }
+
+  std::vector<uint64_t> coordinate_sources(ucode_data_.size() / 3, 0);
+  std::vector<CoordinateSourceValues> values_after(cf_index_count);
+  bool values_changed;
+  do {
+    values_changed = false;
+    for (uint32_t cf_index = 0; cf_index < cf_index_count; ++cf_index) {
+      CoordinateSourceValues values;
+      if (!cf_index) {
+        values = values_on_entry;
+      }
+      for (uint32_t predecessor : predecessors[cf_index]) {
+        values.Merge(values_after[predecessor]);
+      }
+      const ParsedExecInstruction& exec = execs[cf_index];
+      CoordinateSourceValues values_if_skipped = values;
+      for (uint32_t i = 0; i < exec.instruction_count; ++i) {
+        uint32_t address = exec.instruction_address + i;
+        if (address >= coordinate_sources.size()) {
+          continue;
+        }
+        GatherInstructionCoordinateSources(
+            ucode_data_.data() + address * 3,
+            ((exec.sequence >> (i * 2)) & 0b01) != 0, type(), values,
+            coordinate_sources[address]);
+      }
+      if (exec.type != ParsedExecInstruction::Type::kUnconditional) {
+        values.Merge(values_if_skipped);
+      }
+      if (!(values == values_after[cf_index])) {
+        values_after[cf_index] = values;
+        values_changed = true;
+      }
+    }
+  } while (values_changed);
+  return coordinate_sources;
 }
 
 ShaderTranslator::ShaderTranslator() = default;
