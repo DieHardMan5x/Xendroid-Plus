@@ -313,7 +313,7 @@ def extract_smp_contention(
 VK_FRAME_SYNC_RE = re.compile(
     r"VkFrameSync:\s*(\d+)\s*frames\s*\|.*?submissions=([\d.]+)\s*resolves=([\d.]+)"
     r".*?gpu exec avg=([\d.]+)ms\s*max=([\d.]+)ms\s*gap avg=([\d.]+)ms"
-    r".*?draws=(\d+)\s*rp_begins=(\d+)\s*splits=([\d.]+)\s*replay=([\d.]+)ms"
+    r".*?draws=(\d+)\s*rp_begins=(\d+)\s*splits=([\d.]+)(?:\s*early_submits=[\d.]+)?\s*replay=([\d.]+)ms"
 )
 GPU_FRAME_RE = re.compile(
     r"GpuFrame:\s*(\d+)\s*frames,\s*interval avg=([\d.]+)ms\s*max=([\d.]+)ms"

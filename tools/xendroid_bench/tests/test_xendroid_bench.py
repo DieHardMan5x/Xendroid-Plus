@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import ast
 import pathlib
+import re
 import sqlite3
 import struct
 import sys
@@ -22,6 +24,7 @@ from xendroid_bench import (
     bisect_draws,
     compat_matrix,
     doctor,
+    live_abba,
     perfetto_pipeline,
     power,
     ppc_coverage,
@@ -186,6 +189,37 @@ class XendroidBenchTests(unittest.TestCase):
         pf = perfetto_pipeline.parse_xe_perf_log(sample_log)
         self.assertAlmostEqual(pf["estimated_guest_fps"], 30.03, places=1)
         self.assertGreater(pf["gpu_exec_ms"]["median"], 18.0)
+
+    def test_vk_frame_sync_parsers_read_the_current_log_line(self) -> None:
+        # As the emulator writes it since vulkan_early_submit (0.6.0): with
+        # early_submits between splits and replay.
+        line = (
+            "i> f:0001119 01000010 VkFrameSync: 33 frames | per frame: awaits=1.0 await=0.0ms "
+            "submissions=6.1 resolves=43.0 memexport_awaits=0.0 readback_awaits=0.0 | "
+            "submit->fence avg=40.0ms max=81.7ms | blocking=0.5 delta avg=13.12 | "
+            "gpu exec avg=4.6ms max=11.2ms gap avg=0.5ms | resolve_ms=0.00 avg=0.000 max=0.00 dropped=0 | "
+            "draws=6620 rp_begins=53 splits=2.4 early_submits=0.0 replay=2.0ms | "
+            "resolve_clears=14.0 in_guest_pass=0.0 | uma readbacks=43.0 first=0.0 unread=33.0 kb=21"
+        )
+        fields = ("33", "6.1", "43.0", "4.6", "11.2", "0.5", "6620", "53", "2.4", "2.0")
+        for parser in (live_abba, perfetto_pipeline):
+            with self.subTest(parser=parser.__name__):
+                m = parser.VK_FRAME_SYNC_RE.search(line)
+                self.assertIsNotNone(m)
+                self.assertEqual(m.groups(), fields)
+        # forza_ab_report.py makes its report when imported: take only the pattern.
+        with self.subTest(parser="forza_ab_report"):
+            script = ast.parse((TOOLS_DIR / "forza_ab_report.py").read_text(encoding="utf-8"))
+            script.body = [
+                node
+                for node in script.body
+                if isinstance(node, ast.Assign) and node.targets[0].id in ("num", "vk_re")
+            ]
+            names = {"re": re}
+            exec(compile(script, "forza_ab_report.py", "exec"), names)
+            m = names["vk_re"].search(line)
+            self.assertIsNotNone(m)
+            self.assertEqual(m.groups(), fields + ("14.0", "0.0"))
 
     def test_trace_bench_abba_and_soak_parsers(self) -> None:
         lines = []
