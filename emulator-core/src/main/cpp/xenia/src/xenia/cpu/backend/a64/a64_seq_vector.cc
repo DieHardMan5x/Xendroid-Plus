@@ -17,8 +17,6 @@
 #include "xenia/cpu/backend/a64/a64_seq_util.h"
 #include "xenia/cpu/backend/a64/a64_stack_layout.h"
 #include "xenia/cpu/hir/instr.h"
-#include "xenia/cpu/ppc/vscr_sat_elision.h"
-#include "xenia/cpu/processor.h"
 
 namespace xe {
 namespace cpu {
@@ -26,41 +24,6 @@ namespace backend {
 namespace a64 {
 
 volatile int anchor_vector = 0;
-
-namespace {
-
-bool ShouldTrackSaturateQC(A64Emitter& e, const hir::Instr* instr) {
-  if (e.processor() && !e.processor()->vscr_sat_observable()) {
-    return false;
-  }
-  if (!instr) {
-    return false;
-  }
-  if (instr->backend_flags &
-      (ppc::kVscrSatFlagClearQc | ppc::kVscrSatFlagKeepQcSticky)) {
-    return true;
-  }
-  const hir::Instr* next = instr->next;
-  while (next && A64Emitter::PassesHandoffs(next)) {
-    next = next->next;
-  }
-  return next && next->GetOpcodeNum() == hir::OPCODE_DID_SATURATE;
-}
-
-void MaybeClearFpsrQcBeforeSatOp(A64Emitter& e, const hir::Instr* instr) {
-  if (!ShouldTrackSaturateQC(e, instr)) {
-    return;
-  }
-  if (instr->backend_flags & ppc::kVscrSatFlagKeepQcSticky) {
-    return;
-  }
-  // FPSR system register: op0=3, op1=3, CRn=4, CRm=4, op2=1. Bit 27 is QC.
-  e.mrs(e.x0, 3, 3, 4, 4, 1);
-  e.and_(e.w0, e.w0, uint64_t(0xF7FFFFFFu));
-  e.msr(3, 3, 4, 4, 1, e.x0);
-}
-
-}  // namespace
 
 // ============================================================================
 // OPCODE_SPLAT
@@ -273,27 +236,14 @@ struct VECTOR_CONVERT_F2I
                I<OPCODE_VECTOR_CONVERT_F2I, V128Op, V128Op>> {
   static void Emit(A64Emitter& e, const EmitArgType& i) {
     EmitWithVmxFpcr(e, [&] {
-      const bool track_sat = ShouldTrackSaturateQC(e, i.instr);
       int s = SrcVReg(e, i.src1, 0);
       int d = i.dest.reg().getIdx();
-      if (track_sat) {
-        // fcvtzu/fcvtzs signal saturation via FPSR.IOC (bit 0), not FPSR.QC.
-        e.mrs(e.x0, 3, 3, 4, 4, 1);
-        e.and_(e.w0, e.w0, uint64_t(0xF7FFFFFEu));
-        e.msr(3, 3, 4, 4, 1, e.x0);
-      }
       if (i.instr->flags & ARITHMETIC_UNSIGNED) {
         // ARM64 fcvtzu: NaN->0, negative->0, overflow->UINT_MAX.
         e.fcvtzu(VReg(d).s4, VReg(s).s4);
       } else {
         // ARM64 fcvtzs: NaN->0, overflow saturates to INT_MIN/INT_MAX.
         e.fcvtzs(VReg(d).s4, VReg(s).s4);
-      }
-      if (track_sat) {
-        e.mrs(e.x0, 3, 3, 4, 4, 1);
-        e.and_(e.w1, e.w0, uint64_t(1u));
-        e.orr(e.x0, e.x0, e.x1, LSL, 27);
-        e.msr(3, 3, 4, 4, 1, e.x0);
       }
     });
   }
@@ -315,9 +265,6 @@ struct VECTOR_ADD
     const uint32_t arith = i.instr->flags >> 8;
     bool is_unsigned = !!(arith & hir::ARITHMETIC_UNSIGNED);
     bool saturate = !!(arith & hir::ARITHMETIC_SATURATE);
-    if (saturate) {
-      MaybeClearFpsrQcBeforeSatOp(e, i.instr);
-    }
     int s1 = SrcVReg(e, i.src1, 0);
     int s2 = SrcVReg(e, i.src2, 1);
     int d = i.dest.reg().getIdx();
@@ -378,9 +325,6 @@ struct VECTOR_SUB
     const uint32_t arith = i.instr->flags >> 8;
     bool is_unsigned = !!(arith & hir::ARITHMETIC_UNSIGNED);
     bool saturate = !!(arith & hir::ARITHMETIC_SATURATE);
-    if (saturate) {
-      MaybeClearFpsrQcBeforeSatOp(e, i.instr);
-    }
     int s1 = SrcVReg(e, i.src1, 0);
     int s2 = SrcVReg(e, i.src2, 1);
     int d = i.dest.reg().getIdx();
@@ -1687,7 +1631,6 @@ struct PACK : Sequence<PACK, I<OPCODE_PACK, V128Op, V128Op, V128Op>> {
     // NEON xtn narrows to low half (bytes 0-7), xtn2 to high half (bytes 8-15).
     // So: xtn from src1 (VA -> low), xtn2 from src2 (VB -> high).
     if (saturate) {
-      MaybeClearFpsrQcBeforeSatOp(e, i.instr);
       if (in_unsigned && out_unsigned) {
         // unsigned -> unsigned saturate
         e.uqxtn(VReg(2).b8, VReg(s1).h8);
@@ -1730,7 +1673,6 @@ struct PACK : Sequence<PACK, I<OPCODE_PACK, V128Op, V128Op, V128Op>> {
     // NEON xtn narrows to low half, xtn2 to high half.
     // So: xtn from src1 (VA -> low), xtn2 from src2 (VB -> high).
     if (saturate) {
-      MaybeClearFpsrQcBeforeSatOp(e, i.instr);
       if (in_unsigned && out_unsigned) {
         e.uqxtn(VReg(2).h4, VReg(s1).s4);
         e.uqxtn2(VReg(2).h8, VReg(s2).s4);

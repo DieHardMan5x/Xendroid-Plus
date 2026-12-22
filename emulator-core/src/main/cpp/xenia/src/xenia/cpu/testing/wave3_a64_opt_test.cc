@@ -929,7 +929,8 @@ TEST_CASE("WAVE7_INDIRECT_TAIL_CALL_AND_VSCR_CENSUS_EXEC",
     ctx->v[5] = vec128b(120, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
     ctx->vscr_sat = 0u;
     REQUIRE(processor->Execute(ts.get(), vscr_fn));
-    REQUIRE(ctx->v[3].i8[0] == 127);
+    // vec128b puts guest byte 0 in the host byte 3 of its word.
+    REQUIRE(ctx->v[3].i8[3] == 127);
     REQUIRE(ctx->vscr_sat != 0u);
   }
 

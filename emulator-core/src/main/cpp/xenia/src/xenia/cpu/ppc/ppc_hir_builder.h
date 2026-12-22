@@ -82,7 +82,6 @@ class PPCHIRBuilder : public hir::HIRBuilder {
   Value* LoadSAT();
   void StoreSAT(Value* value);
   bool vscr_sat_observable() const { return vscr_sat_observable_; }
-  void ElideRedundantStoreSatIntraBlock();
 
   Value* LoadGPR(uint32_t reg);
   void StoreGPR(uint32_t reg, Value* value);

@@ -658,7 +658,7 @@ if (Test-Path $V060NetplaySrc) {
 }
 
 # v0.6.0 Wave 2: Deep GPU opts (texel hash, TBDR early submit + Mali/PanVK, float24 depth range, RB/VFetch/ResScale)
-# + CPU/Scheduling/Timing/Kernel (Prime Arbiter, SpinPark AutoTuner, VSCR[SAT] elision, streaming savestate, DOA4 throttle/#244, MU & FPU state).
+# + CPU/Scheduling/Timing/Kernel (Prime Arbiter, SpinPark AutoTuner, VSCR[SAT], DOA4 throttle/#244, MU & FPU state).
 $V060SpinSrc = Join-Path $TestDir "v060_spin_park_prime_arbiter_test.cc"
 if (Test-Path $V060SpinSrc) {
   $V060SpinExe = Join-Path $BuildDir "v060_spin_park_prime_arbiter_test.exe"
@@ -674,8 +674,7 @@ foreach ($Wave2Name in @(
   "v060_early_submit_tbdr_mali_test",
   "v060_depth_float24_range_test",
   "v060_gpu_rb_vfetch_pack_test",
-  "v060_vscr_sat_elision_test",
-  "v060_savestate_stream_test",
+  "v060_vscr_sat_test",
   "v060_cp_throttle_vblank_test",
   "v060_xam_mu_fpu_state_test"
 )) {

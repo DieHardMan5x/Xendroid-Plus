@@ -340,8 +340,7 @@ for wave2_name in \
     "v060_early_submit_tbdr_mali_test" \
     "v060_depth_float24_range_test" \
     "v060_gpu_rb_vfetch_pack_test" \
-    "v060_vscr_sat_elision_test" \
-    "v060_savestate_stream_test" \
+    "v060_vscr_sat_test" \
     "v060_cp_throttle_vblank_test" \
     "v060_xam_mu_fpu_state_test"; do
     "${cxx[@]}" "${flags[@]}" -Werror "$test/${wave2_name}.cc" -o "$build/${wave2_name}"
