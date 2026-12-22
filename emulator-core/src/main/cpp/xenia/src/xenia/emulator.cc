@@ -19,7 +19,6 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
-#include <new>
 #include <unordered_set>
 #if XE_PLATFORM_LINUX
 #include <fstream>
@@ -50,8 +49,6 @@
 #include "xenia/base/logging.h"
 #include "xenia/base/mapped_memory.h"
 #include "xenia/base/platform.h"
-#define XE_SAVESTATE_ENABLE_ZSTD 1
-#include "xenia/base/savestate_stream_decoder.h"
 #include "xenia/base/string.h"
 #include "xenia/base/system.h"
 #include "xenia/base/threading.h"
@@ -2350,8 +2347,8 @@ bool Emulator::RestoreFromMemory(bool capture_undo) {
   if (shutting_down_.load(std::memory_order_acquire)) {
     return false;
   }
-  std::vector<uint8_t> buf;
-  if (!xsav_slots_.CopyPrimary(buf)) {
+  const XsavMemorySlotStore::Snapshot snapshot = xsav_slots_.Primary();
+  if (!snapshot) {
     return false;
   }
   if (capture_undo) {
@@ -2364,7 +2361,7 @@ bool Emulator::RestoreFromMemory(bool capture_undo) {
       return XXH3_64bits(data, len);
     };
     const XsavOpStatus pre_status = PrevalidateXsavRestoreBuffer(
-        buf.data(), buf.size(), xxh3_hash, title_id_.has_value(),
+        snapshot->data(), snapshot->size(), xxh3_hash, title_id_.has_value(),
         title_id_.value_or(0u), xsav_session_cookie_);
     if (pre_status != XsavOpStatus::kOk) {
       last_xsav_op_status_ = pre_status;
@@ -2391,14 +2388,14 @@ bool Emulator::RestoreFromMemory(bool capture_undo) {
       return false;
     }
     SaveUndoSnapshot();
-    ByteStream stream(buf.data(), buf.size());
+    ByteStream stream(const_cast<uint8_t*>(snapshot->data()), snapshot->size());
     const bool restored = RestoreFromStream(&stream);
     if (restored && !was_paused) {
       Resume();
     }
     return restored;
   }
-  ByteStream stream(buf.data(), buf.size());
+  ByteStream stream(const_cast<uint8_t*>(snapshot->data()), snapshot->size());
   return RestoreFromStream(&stream);
 }
 
@@ -2409,11 +2406,11 @@ Emulator::XsavOpStatus Emulator::UndoLastRestoreWithStatus() {
   if (ready_status != XsavOpStatus::kOk) {
     return ready_status;
   }
-  std::vector<uint8_t> buf;
-  if (!xsav_slots_.CopyUndo(buf)) {
+  const XsavMemorySlotStore::Snapshot snapshot = xsav_slots_.Undo();
+  if (!snapshot) {
     return XsavOpStatus::kNotReady;
   }
-  ByteStream stream(buf.data(), buf.size());
+  ByteStream stream(const_cast<uint8_t*>(snapshot->data()), snapshot->size());
   if (!RestoreFromStream(&stream)) {
     return last_xsav_op_status_ != XsavOpStatus::kOk
                ? last_xsav_op_status_
@@ -2500,98 +2497,13 @@ Emulator::XsavOpStatus Emulator::RestoreFromFileWithUndo(
   if (ec) {
     return XsavOpStatus::kIoOrInternalError;
   }
-  if (file_bytes < sizeof(uint32_t)) {
+  if (file_bytes < sizeof(XsavEnvelopeHeader) + sizeof(XsavEnvelopeFooter)) {
     return XsavOpStatus::kCorruptOrTruncated;
   }
 
-  // Peek first 4 bytes to distinguish raw XSAV envelopes from Zstd-compressed
-  // save-state streams (azahar 1517dc2ce 1 MiB chunked streaming decoder).
-  uint8_t magic_bytes[sizeof(uint32_t)] = {};
-  {
-    FILE* probe = xe::filesystem::OpenFile(path, "rb");
-    if (!probe) {
-      return XsavOpStatus::kIoOrInternalError;
-    }
-    const size_t n = std::fread(magic_bytes, 1, sizeof(magic_bytes), probe);
-    std::fclose(probe);
-    if (n != sizeof(magic_bytes)) {
-      return XsavOpStatus::kCorruptOrTruncated;
-    }
-  }
-
-  const SaveStateEncoding encoding =
-      DetectSaveStateEncoding(magic_bytes, sizeof(magic_bytes));
-
-  std::unique_ptr<MappedMemory> map;
-  std::vector<uint8_t> streamed_xsav;
-  const uint8_t* xsav_data = nullptr;
-  size_t xsav_size = 0;
-
-  if (encoding == SaveStateEncoding::kZstdCompressed) {
-    FILE* file = xe::filesystem::OpenFile(path, "rb");
-    if (!file) {
-      return XsavOpStatus::kIoOrInternalError;
-    }
-    bool oom = false;
-    StreamDecodeStatus decode_status = StreamDecodeStatus::kCorruptStream;
-    SaveStateStreamDecodeStats stats{};
-    try {
-      const size_t initial_reserve = static_cast<size_t>(
-          std::min<uint64_t>(file_bytes, 64ull * 1024ull * 1024ull));
-      streamed_xsav.reserve(initial_reserve);
-      ZstdChunkDecompressCodec codec;
-      SaveStateStreamDecoder decoder(kSaveStateStreamChunkBytes);
-      decode_status = decoder.Decode(
-          codec,
-          [file](uint8_t* dst, size_t max_bytes) -> int64_t {
-            const size_t n = std::fread(dst, 1, max_bytes, file);
-            if (n == 0 && std::ferror(file)) {
-              return -1;
-            }
-            return static_cast<int64_t>(n);
-          },
-          [&streamed_xsav, &oom](const uint8_t* chunk, size_t bytes) -> bool {
-            try {
-              streamed_xsav.insert(streamed_xsav.end(), chunk, chunk + bytes);
-              return true;
-            } catch (const std::bad_alloc&) {
-              oom = true;
-              return false;
-            }
-          },
-          &stats);
-    } catch (const std::bad_alloc&) {
-      oom = true;
-    }
-    std::fclose(file);
-    if (oom) {
-      XELOGE(
-          "Emulator::RestoreFromFileWithUndo: out of memory decoding '{}' "
-          "(in={} B, out={} B)",
-          xe::path_to_utf8(path), stats.total_input_bytes,
-          stats.total_output_bytes);
-      return XsavOpStatus::kIoOrInternalError;
-    }
-    if (decode_status != StreamDecodeStatus::kOk) {
-      XELOGE(
-          "Emulator::RestoreFromFileWithUndo: streaming decode failed for '{}' "
-          "(status={}, in={} B, out={} B)",
-          xe::path_to_utf8(path), StreamDecodeStatusName(decode_status),
-          stats.total_input_bytes, stats.total_output_bytes);
-      return XsavOpStatus::kCorruptOrTruncated;
-    }
-    xsav_data = streamed_xsav.data();
-    xsav_size = streamed_xsav.size();
-  } else {
-    if (file_bytes < sizeof(XsavEnvelopeHeader) + sizeof(XsavEnvelopeFooter)) {
-      return XsavOpStatus::kCorruptOrTruncated;
-    }
-    map = MappedMemory::Open(path, MappedMemory::Mode::kRead);
-    if (!map) {
-      return XsavOpStatus::kIoOrInternalError;
-    }
-    xsav_data = map->data();
-    xsav_size = map->size();
+  auto map = MappedMemory::Open(path, MappedMemory::Mode::kRead);
+  if (!map) {
+    return XsavOpStatus::kIoOrInternalError;
   }
 
   // Pre-validate the entire XSAV envelope, title_id, and session compatibility
@@ -2601,7 +2513,7 @@ Emulator::XsavOpStatus Emulator::RestoreFromFileWithUndo(
   };
   XsavParsedEnvelope parsed{};
   const XsavValidationStatus validation =
-      PrevalidateXsavEnvelope(xsav_data, xsav_size, xxh3_hash, &parsed);
+      PrevalidateXsavEnvelope(map->data(), map->size(), xxh3_hash, &parsed);
   if (validation != XsavValidationStatus::kOk) {
     XELOGE(
         "Emulator::RestoreFromFileWithUndo: pre-validation rejected '{}' "
@@ -2665,7 +2577,7 @@ Emulator::XsavOpStatus Emulator::RestoreFromFileWithUndo(
     }
   }
 
-  ByteStream stream(const_cast<uint8_t*>(xsav_data), xsav_size);
+  ByteStream stream(const_cast<uint8_t*>(map->data()), map->size());
   const bool restored = RestoreFromStream(&stream);
   const XsavOpStatus restore_status =
       restored ? XsavOpStatus::kOk
@@ -2688,97 +2600,13 @@ bool Emulator::ReadXsavFileMetadata(const std::filesystem::path& path,
   if (!out) {
     return false;
   }
-  *out = XsavMetadata{};
-
-  std::error_code ec;
-  const auto fstatus = std::filesystem::status(path, ec);
-  if (ec || !std::filesystem::is_regular_file(fstatus)) {
-    return false;
-  }
-  const uintmax_t file_bytes = std::filesystem::file_size(path, ec);
-  if (ec || file_bytes < sizeof(uint32_t)) {
-    return false;
-  }
-
-  uint8_t magic_bytes[sizeof(uint32_t)] = {};
-  FILE* file = xe::filesystem::OpenFile(path, "rb");
-  if (!file) {
-    return false;
-  }
-  const size_t probe_read =
-      std::fread(magic_bytes, 1, sizeof(magic_bytes), file);
-  if (probe_read != sizeof(magic_bytes)) {
-    std::fclose(file);
-    return false;
-  }
-
-  auto xxh3_hash = [](const void* data, size_t len) -> uint64_t {
-    return XXH3_64bits(data, len);
-  };
-
-  const SaveStateEncoding encoding =
-      DetectSaveStateEncoding(magic_bytes, sizeof(magic_bytes));
-  if (encoding == SaveStateEncoding::kZstdCompressed) {
-    if (std::fseek(file, 0, SEEK_SET) != 0) {
-      std::fclose(file);
-      return false;
-    }
-    std::vector<uint8_t> header_prefix;
-    bool got_header = false;
-    bool oom = false;
-    StreamDecodeStatus decode_status = StreamDecodeStatus::kCorruptStream;
-    try {
-      header_prefix.reserve(sizeof(XsavEnvelopeHeader));
-      ZstdChunkDecompressCodec codec;
-      SaveStateStreamDecoder decoder(kSaveStateStreamChunkBytes);
-      decode_status = decoder.Decode(
-          codec,
-          [file](uint8_t* dst, size_t max_bytes) -> int64_t {
-            const size_t n = std::fread(dst, 1, max_bytes, file);
-            if (n == 0 && std::ferror(file)) {
-              return -1;
-            }
-            return static_cast<int64_t>(n);
-          },
-          [&header_prefix, &got_header, &oom](const uint8_t* chunk,
-                                              size_t bytes) -> bool {
-            if (header_prefix.size() >= sizeof(XsavEnvelopeHeader)) {
-              got_header = true;
-              return false;
-            }
-            const size_t needed =
-                sizeof(XsavEnvelopeHeader) - header_prefix.size();
-            const size_t take = std::min(bytes, needed);
-            try {
-              header_prefix.insert(header_prefix.end(), chunk, chunk + take);
-            } catch (const std::bad_alloc&) {
-              oom = true;
-              return false;
-            }
-            if (header_prefix.size() >= sizeof(XsavEnvelopeHeader)) {
-              got_header = true;
-              return false;
-            }
-            return true;
-          },
-          nullptr);
-    } catch (const std::bad_alloc&) {
-      oom = true;
-    }
-    std::fclose(file);
-    if (oom || (!got_header && decode_status != StreamDecodeStatus::kOk)) {
-      return false;
-    }
-    return ReadXsavMetadataFromBuffer(header_prefix.data(),
-                                      header_prefix.size(), xxh3_hash, out) ==
-           XsavValidationStatus::kOk;
-  }
-
-  std::fclose(file);
   auto map = MappedMemory::Open(path, MappedMemory::Mode::kRead);
   if (!map) {
     return false;
   }
+  auto xxh3_hash = [](const void* data, size_t len) -> uint64_t {
+    return XXH3_64bits(data, len);
+  };
   return ReadXsavMetadataFromBuffer(map->data(), map->size(), xxh3_hash, out) ==
          XsavValidationStatus::kOk;
 }

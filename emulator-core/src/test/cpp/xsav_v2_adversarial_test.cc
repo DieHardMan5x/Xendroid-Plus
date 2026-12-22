@@ -818,9 +818,8 @@ void TestRingsUmaAndSlotStore20xAndTsan() {
     std::vector<uint8_t> undo(512, static_cast<uint8_t>(c ^ 0xA5u));
     slot_store.StorePrimary(std::vector<uint8_t>(snap));
     slot_store.StoreUndo(std::vector<uint8_t>(undo));
-    std::vector<uint8_t> out;
-    ADV_CHECK(slot_store.CopyPrimary(out) && out == snap);
-    ADV_CHECK(slot_store.CopyUndo(out) && out == undo);
+    ADV_CHECK(slot_store.Primary() && *slot_store.Primary() == snap);
+    ADV_CHECK(slot_store.Undo() && *slot_store.Undo() == undo);
   }
 
   // Concurrent TSan stress on XsavMemorySlotStore (primary + undo + clear).
@@ -836,13 +835,12 @@ void TestRingsUmaAndSlotStore20xAndTsan() {
     done.store(true, std::memory_order_release);
   });
   std::thread t_reader([&]() {
-    std::vector<uint8_t> tmp;
     while (!done.load(std::memory_order_acquire)) {
-      if (slot_store.CopyPrimary(tmp)) {
-        ADV_CHECK(!tmp.empty());
+      if (const auto primary = slot_store.Primary()) {
+        ADV_CHECK(!primary->empty());
       }
-      if (slot_store.CopyUndo(tmp)) {
-        ADV_CHECK(!tmp.empty());
+      if (const auto undo = slot_store.Undo()) {
+        ADV_CHECK(!undo->empty());
       }
     }
   });
@@ -1750,15 +1748,14 @@ void TestEmulatorConcurrencyAndStatusContracts(const fs::path& cpp_root) {
 
     // ZERO Pause/Resume calls occurred and Undo stayed byte-exact!
     ADV_CHECK(m.pause_calls == 0u && m.resume_calls == 0u);
-    std::vector<uint8_t> undo_after;
-    ADV_CHECK(m.slots.CopyUndo(undo_after) && undo_after == original_undo);
+    ADV_CHECK(m.slots.Undo() && *m.slots.Undo() == original_undo);
 
     // Valid restore executes EXACTLY ONE Pause + Undo update + ONE Resume.
     ADV_CHECK(m.RestoreFromBufferWithUndo(valid_reloc, true) ==
               xe::XsavOpStatus::kOk);
     ADV_CHECK(m.pause_calls == 1u && m.resume_calls == 1u);
-    ADV_CHECK(m.slots.CopyUndo(undo_after) &&
-              undo_after == std::vector<uint8_t>({0xAA, 0xBB, 0xCC}));
+    ADV_CHECK(m.slots.Undo() &&
+              *m.slots.Undo() == std::vector<uint8_t>({0xAA, 0xBB, 0xCC}));
 
     // P2-4: Shutdown while paused releases guest time hold early.
     m.Pause();

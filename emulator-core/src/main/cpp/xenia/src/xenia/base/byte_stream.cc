@@ -9,7 +9,6 @@
 
 #include "xenia/base/byte_stream.h"
 
-#include <algorithm>
 #include <cstring>
 
 #include "xenia/base/assert.h"
