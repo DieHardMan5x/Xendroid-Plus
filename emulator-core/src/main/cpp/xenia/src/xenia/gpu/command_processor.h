@@ -416,6 +416,9 @@ class CommandProcessor {
       const reg::DC_LUT_30_COLOR* new_gamma_ramp_256_entry_table,
       const reg::DC_LUT_PWL_DATA* new_gamma_ramp_pwl_rgb,
       uint32_t new_gamma_ramp_rw_component);
+  // DC_LUT_AUTOFILL: fills the 256-entry table's channels that the
+  // DC_LUT_WRITE_EN_MASK value enables with the linear ramp.
+  void AutofillGammaRamp256EntryTable(uint32_t write_enable_mask);
   virtual void RestoreEdramSnapshot(const void* snapshot) = 0;
 
   void InitializeRingBuffer(uint32_t ptr, uint32_t size_log2);
@@ -524,7 +527,7 @@ class CommandProcessor {
   // Returns 0 (and skips the clock read) when the breakdown is disabled.
   uint64_t FrameStatsBegin();
   // The same for the waits (for ring writes and WAIT_REG_MEM), also timed for
-  // gpu_performance_hint.
+  // gpu_performance_hint and prime_core_arbiter.
   uint64_t FrameWaitBegin();
   void FrameStatsEndDraw(uint64_t begin_ns);
   void FrameStatsEndWaitRegMem(uint64_t begin_ns);
@@ -546,13 +549,21 @@ class CommandProcessor {
   int (*frame_hint_report_)(void*, int64_t) = nullptr;
   int (*frame_hint_update_target_)(void*, int64_t) = nullptr;
 
-  // C6 Part 2: Prime Core Arbiter + decoupled presentation throttle state.
-  PrimeCoreArbiter prime_core_arbiter_;
-  uint64_t arbiter_last_swap_ns_ = 0;
-  uint64_t arbiter_wait_ns_ = 0;
-  uint64_t arbiter_throttle_ns_ = 0;
-  double arbiter_fps_ema_ = 0.0;
+  // The swap whose ThrottlePresentation is still to be done, once the guest has
+  // seen the ring buffer read pointer move.
   bool pending_presentation_throttle_ = false;
+
+  // prime_core_arbiter: keeps the GPU Commands thread or the guest scheduler's
+  // dispatch threads off the Prime core. Called at each swap.
+  void UpdatePrimeCoreArbiter(uint64_t frame_ns, uint64_t wait_ns);
+  PrimeCoreArbiter prime_core_arbiter_;
+  bool arbiter_affinity_set_ = false;
+  uint32_t arbiter_frames_since_set_ = 0;
+  uint64_t arbiter_gpu_cpu_ns_ = 0;
+  double arbiter_fps_ = 0.0;
+  // This thread's waits since the last swap.
+  uint64_t arbiter_wait_ns_ = 0;
+  uint64_t host_frame_last_swap_ns_ = 0;
 
   // Predicated tiling diagnostics: `adb shell setprop debug.xendroid.
   // pm4_bin_trace N` logs how the next N guest frames use bin select / bin
@@ -654,9 +665,6 @@ class CommandProcessor {
   // Called on the GPU Commands thread immediately after waking from
   // pause_resume_event_ in Pause(), before any post-resume packets execute.
   virtual void OnResume();
-  // Evaluates C6 Prime Core Arbiter once per swapped frame and updates affinity
-  // masks if ownership changed.
-  void EvaluatePrimeArbiterEndFrame(uint64_t now_ns);
   // rarely needed, most register writes have no special logic here
   XE_NOINLINE
   void HandleSpecialRegisterWrite(uint32_t index, uint32_t value);

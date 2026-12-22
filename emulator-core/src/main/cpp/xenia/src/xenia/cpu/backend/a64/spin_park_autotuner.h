@@ -14,190 +14,258 @@
 #include <cstdint>
 #include <unordered_map>
 
+#include "xenia/base/host_frame_time.h"
+
 namespace xe {
 namespace cpu {
 namespace backend {
 namespace a64 {
 
-struct SpinParkAutoTunerConfig {
-  int64_t window_ns = 1'000'000'000LL;         // 1 s telemetry window
-  double long_episode_min_us = 150.0;          // > 150 us average wait
-  double long_episode_max_rate_hz = 500.0;     // < 500 episodes/s
-  uint32_t promote_consecutive_windows = 3;    // 3 consecutive 1 s windows
-  double short_episode_exclude_us = 30.0;      // < 30 us auto-excluded (Forza)
-  uint32_t short_episode_min_samples = 4;      // avoid 1-sample noise
-  int64_t default_park_after_ns = 50'000;      // 50 us normal threshold
-  int64_t thermal_park_after_ns = 25'000;      // 25 us when thermal >= MODERATE
-  int thermal_moderate_level = 2;              // ADEVICE_THERMAL_STATUS_MODERATE
-  double frametime_regression_ratio = 1.05;    // > 5% frametime regression
+// spin_park_mode.
+inline constexpr int32_t kSpinParkOff = 0;
+inline constexpr int32_t kSpinParkAlways = 1;
+inline constexpr int32_t kSpinParkMeasure = 2;
+inline constexpr int32_t kSpinParkAutomatic = 3;
+
+// Whether to compile the call to the wait helper into a function: always for
+// the ones in spin_park_guest_functions (listed), as the helper reads the mode.
+constexpr bool NeedsSpinParkHelper(bool listed, int32_t mode) {
+  return listed || mode == kSpinParkAutomatic;
+}
+
+// Whether the helper follows a function's waits or leaves it to spin. Functions
+// that aren't listed have it after running in the automatic mode, and
+// kSpinParkAlways isn't for them.
+constexpr bool IsSpinParkWaitTracked(bool listed, int32_t mode) {
+  return mode == kSpinParkMeasure || mode == kSpinParkAutomatic ||
+         (listed && mode == kSpinParkAlways);
+}
+
+struct SpinParkPoll {
+  // First poll of a wait.
+  bool begins = false;
+  // And the end of the wait before it, in ended_function.
+  bool ended = false;
+  uint32_t ended_function = 0;
+  uint64_t ended_ns = 0;
 };
 
+// Follows a guest thread's polls. start_ns, last_ns and wait_function are the
+// thread's, zero before its first one.
+inline SpinParkPoll NoteSpinParkPoll(uint32_t function, int64_t now_ns,
+                                     int64_t& start_ns, int64_t& last_ns,
+                                     uint32_t& wait_function) {
+  // Without polls for longer than this, it's another wait.
+  constexpr int64_t kGapNs = 1'000'000;
+  SpinParkPoll poll;
+  if (function != wait_function || now_ns < last_ns ||
+      now_ns - last_ns > kGapNs) {
+    poll.begins = true;
+    if (wait_function && last_ns) {
+      poll.ended = true;
+      poll.ended_function = wait_function;
+      poll.ended_ns = uint64_t(last_ns - start_ns);
+    }
+    wait_function = function;
+    start_ns = now_ns;
+  }
+  last_ns = now_ns;
+  return poll;
+}
+
 enum class SpinParkFunctionMode : uint8_t {
-  kObserving = 0,
-  kParked = 1,
-  kExcluded = 2,
-  kRolledBack = 3,
+  kObserving,
+  kParked,
+  // Short waits: parking them only adds latency.
+  kExcluded,
+  // Parking them slowed frames: observed for longer before the next try.
+  kRolledBack,
 };
+
+inline const char* GetSpinParkFunctionModeName(SpinParkFunctionMode mode) {
+  switch (mode) {
+    case SpinParkFunctionMode::kParked:
+      return "parked";
+    case SpinParkFunctionMode::kExcluded:
+      return "excluded";
+    case SpinParkFunctionMode::kRolledBack:
+      return "rolled back";
+    default:
+      return "observing";
+  }
+}
 
 struct SpinParkFunctionState {
   SpinParkFunctionMode mode = SpinParkFunctionMode::kObserving;
-  uint32_t consecutive_long_windows = 0;
-  uint64_t window_episodes = 0;
-  uint64_t window_episode_ns = 0;
-  uint64_t baseline_frametime_ns = 0;
-  uint64_t last_frametime_ns = 0;
+  // Waits that ended in the current window, and their time.
+  uint64_t waits = 0;
+  uint64_t wait_ns = 0;
+  // Windows in a row with long waits while observing, with slow frames while
+  // parked.
+  uint32_t streak = 0;
+  // Mean frame time in the last windows before it was parked, 0 if it never
+  // was, and GetHostFrameTimeTotals when they began.
+  uint64_t baseline_frame_ns = 0;
+  uint64_t baseline_frame_totals = 0;
+  uint32_t parked_windows = 0;
+  // Mean frame time in the last of them.
+  uint64_t parked_frame_ns = 0;
+  // Times frames got slower as soon as it was parked, less the times they did
+  // later.
+  uint32_t times_slower = 0;
 };
 
-// Pure-logic per-function adaptive auto-tuner for spin_park_mode (C6 Part 2):
-// - Promotes functions with long wait episodes (> 150 us and < 500 ep/s)
-//   after 3 consecutive 1 s windows.
-// - Auto-excludes short lock/queue spins (< 30 us, Forza Horizon pattern).
-// - Lowers park-after threshold from 50 us to 25 us under ADPF thermal status
-//   >= MODERATE.
-// - Immediately rolls back to spin if frametime regresses > 5% after promotion.
+// Decides, for spin_park_mode 3, which functions' waits are worth parking. In
+// windows of a second:
+// - A function whose waits average under 30 us is left alone for good, unless
+//   it has been parked. Those are lock and job queue spins, and parking them
+//   slowed Forza Horizon from 24 to 2 FPS.
+// - One whose waits average over 150 us, fewer than 500 per second, in 3
+//   windows in a row, is parked.
+// - It spins again after 2 windows in a row with frames over 5% slower than
+//   before being parked (in a single one, that's as likely a hitch). If those
+//   are the first 2, it's the parking that slows them: the next try takes twice
+//   as many windows. Later, it's another scene: the next try takes half as
+//   many, not the 3 of the first one, as scenes that alternate every few
+//   seconds hide that parking slows them.
+// - After 30 windows it spins again anyway, and the next try takes 3. The frame
+//   time to compare with gets old, and a lighter scene would hide that parking
+//   slows it.
+// The windows no frame ended in don't count.
 class SpinParkAutoTuner {
  public:
-  explicit SpinParkAutoTuner(SpinParkAutoTunerConfig config = {}) noexcept
-      : config_(config) {}
+  void Reset() { *this = SpinParkAutoTuner(); }
 
-  void Reset() {
-    functions_.clear();
-    last_window_tick_ns_ = 0;
+  void RecordEpisode(uint32_t function, uint64_t duration_ns) {
+    SpinParkFunctionState& state = functions_[function];
+    ++state.waits;
+    state.wait_ns += duration_ns;
   }
 
-  const SpinParkAutoTunerConfig& config() const noexcept { return config_; }
-
-  void RecordEpisode(uint32_t guest_address, uint64_t duration_ns) {
-    if (guest_address == 0) {
-      return;
-    }
-    auto& state = functions_[guest_address];
-    ++state.window_episodes;
-    state.window_episode_ns += duration_ns;
+  // How long a wait spins before being parked, less from thermal status
+  // MODERATE on.
+  static constexpr int64_t EffectiveParkAfterNs(int thermal_status) {
+    return thermal_status >= 2 ? 25'000 : 50'000;
   }
 
-  int64_t EffectiveParkAfterNs(int thermal_status) const noexcept {
-    return thermal_status >= config_.thermal_moderate_level
-               ? config_.thermal_park_after_ns
-               : config_.default_park_after_ns;
+  bool ShouldPark(uint32_t function) const {
+    return GetState(function).mode == SpinParkFunctionMode::kParked;
   }
 
-  bool ShouldPark(uint32_t guest_address) const noexcept {
-    if (guest_address == 0) {
+  SpinParkFunctionState GetState(uint32_t function) const {
+    const auto it = functions_.find(function);
+    return it != functions_.end() ? it->second : SpinParkFunctionState();
+  }
+
+  // Closes the window if it has lasted a second, returning whether it did, and
+  // calls on_change(function, state) for each function whose mode changes.
+  // frame_totals is GetHostFrameTimeTotals now.
+  template <
+      typename OnChange = void (*)(uint32_t, const SpinParkFunctionState&)>
+  bool TickWindow(
+      int64_t now_ns, uint64_t frame_totals,
+      OnChange on_change = [](uint32_t, const SpinParkFunctionState&) {}) {
+    const int64_t elapsed_ns = now_ns - window_start_ns_;
+    if (window_start_ns_ && elapsed_ns < kWindowNs) {
       return false;
     }
-    auto it = functions_.find(guest_address);
-    return it != functions_.end() &&
-           it->second.mode == SpinParkFunctionMode::kParked;
-  }
-
-  SpinParkFunctionState GetState(uint32_t guest_address) const noexcept {
-    auto it = functions_.find(guest_address);
-    if (it == functions_.end()) {
-      return SpinParkFunctionState{};
-    }
-    return it->second;
-  }
-
-  // Evaluates all tracked functions once a >= 1 s window has elapsed.
-  // Returns true if a window evaluation actually ran.
-  bool TickWindow(int64_t now_ns, uint64_t current_frametime_ns,
-                  int /*thermal_status*/) {
-    if (last_window_tick_ns_ == 0) {
-      last_window_tick_ns_ = now_ns;
-      return false;
-    }
-    const int64_t elapsed_ns = now_ns - last_window_tick_ns_;
-    if (elapsed_ns < config_.window_ns) {
-      return false;
-    }
-    const double window_sec = static_cast<double>(elapsed_ns) * 1e-9;
-    last_window_tick_ns_ = now_ns;
-
-    for (auto& kv : functions_) {
-      SpinParkFunctionState& st = kv.second;
-      const uint64_t episodes = st.window_episodes;
-      const uint64_t episode_ns = st.window_episode_ns;
-      st.window_episodes = 0;
-      st.window_episode_ns = 0;
-
-      // Instantaneous rollback check whenever parked and frametime is valid.
-      if (st.mode == SpinParkFunctionMode::kParked &&
-          st.baseline_frametime_ns > 0 && current_frametime_ns > 0) {
-        const double limit = static_cast<double>(st.baseline_frametime_ns) *
-                             config_.frametime_regression_ratio;
-        if (static_cast<double>(current_frametime_ns) > limit) {
-          st.mode = SpinParkFunctionMode::kRolledBack;
-          st.consecutive_long_windows = 0;
-          st.last_frametime_ns = current_frametime_ns;
-          continue;
+    const bool closes = window_start_ns_ != 0;
+    if (closes) {
+      for (auto& [function, state] : functions_) {
+        const SpinParkFunctionMode previous_mode = state.mode;
+        EvaluateWindow(state, elapsed_ns, frame_totals);
+        if (state.mode != previous_mode) {
+          on_change(function, state);
         }
-      }
-
-      if (st.mode == SpinParkFunctionMode::kExcluded ||
-          st.mode == SpinParkFunctionMode::kRolledBack) {
-        if (current_frametime_ns > 0) {
-          st.last_frametime_ns = current_frametime_ns;
-        }
-        continue;
-      }
-
-      if (episodes == 0) {
-        if (st.mode == SpinParkFunctionMode::kObserving) {
-          st.consecutive_long_windows = 0;
-        }
-        if (current_frametime_ns > 0) {
-          st.last_frametime_ns = current_frametime_ns;
-        }
-        continue;
-      }
-
-      const double avg_us =
-          (static_cast<double>(episode_ns) / static_cast<double>(episodes)) *
-          1e-3;
-      const double eps_per_sec = static_cast<double>(episodes) / window_sec;
-
-      if (episodes >= config_.short_episode_min_samples &&
-          avg_us < config_.short_episode_exclude_us) {
-        st.mode = SpinParkFunctionMode::kExcluded;
-        st.consecutive_long_windows = 0;
-        if (current_frametime_ns > 0) {
-          st.last_frametime_ns = current_frametime_ns;
-        }
-        continue;
-      }
-
-      if (st.mode == SpinParkFunctionMode::kObserving) {
-        if (avg_us > config_.long_episode_min_us &&
-            eps_per_sec < config_.long_episode_max_rate_hz) {
-          ++st.consecutive_long_windows;
-          if (st.consecutive_long_windows >=
-              config_.promote_consecutive_windows) {
-            st.mode = SpinParkFunctionMode::kParked;
-            st.baseline_frametime_ns = current_frametime_ns > 0
-                                           ? current_frametime_ns
-                                           : st.last_frametime_ns;
-          }
-        } else {
-          st.consecutive_long_windows = 0;
-        }
-      }
-
-      if (current_frametime_ns > 0) {
-        st.last_frametime_ns = current_frametime_ns;
+        state.waits = 0;
+        state.wait_ns = 0;
       }
     }
-    return true;
+    window_start_ns_ = now_ns;
+    window_frame_totals_ = frame_totals;
+    return closes;
   }
 
  private:
-  SpinParkAutoTunerConfig config_;
-  int64_t last_window_tick_ns_ = 0;
+  static constexpr int64_t kWindowNs = 1'000'000'000;
+  static constexpr uint64_t kShortWaitNs = 30'000;
+  static constexpr uint64_t kShortWaitMinCount = 4;
+  static constexpr uint64_t kLongWaitNs = 150'000;
+  static constexpr double kLongWaitMaxPerSecond = 500.0;
+  static constexpr uint32_t kParkWindows = 3;
+  static constexpr uint32_t kSlowWindows = 2;
+  static constexpr uint32_t kMaxParkedWindows = 30;
+  // Up to 13 minutes between tries.
+  static constexpr uint32_t kMaxTimesSlower = 8;
+
+  void EvaluateWindow(SpinParkFunctionState& state, int64_t elapsed_ns,
+                      uint64_t frame_totals) const {
+    if (state.mode == SpinParkFunctionMode::kObserving ||
+        state.mode == SpinParkFunctionMode::kRolledBack) {
+      if (!state.baseline_frame_ns && state.waits >= kShortWaitMinCount &&
+          state.wait_ns < state.waits * kShortWaitNs) {
+        state.mode = SpinParkFunctionMode::kExcluded;
+        return;
+      }
+      if (state.wait_ns <= state.waits * kLongWaitNs ||
+          double(state.waits) * 1e9 / double(elapsed_ns) >=
+              kLongWaitMaxPerSecond) {
+        state.streak = 0;
+        return;
+      }
+      const uint32_t park_windows = kParkWindows << state.times_slower;
+      if (state.streak++ == park_windows - kParkWindows) {
+        state.baseline_frame_totals = window_frame_totals_;
+      }
+      if (state.streak < park_windows) {
+        return;
+      }
+      // Without a frame time to compare with, parking couldn't be undone.
+      const uint64_t frame_ns =
+          MeanHostFrameTimeNs(state.baseline_frame_totals, frame_totals);
+      if (!frame_ns) {
+        return;
+      }
+      state.mode = SpinParkFunctionMode::kParked;
+      state.streak = 0;
+      state.baseline_frame_ns = frame_ns;
+      state.parked_windows = 0;
+    } else if (state.mode == SpinParkFunctionMode::kParked) {
+      const uint64_t frame_ns =
+          MeanHostFrameTimeNs(window_frame_totals_, frame_totals);
+      if (!frame_ns) {
+        // No frame ended in it: loading, or frames longer than a window.
+        return;
+      }
+      state.parked_frame_ns = frame_ns;
+      ++state.parked_windows;
+      const bool slower = frame_ns * 100 > state.baseline_frame_ns * 105;
+      state.streak = slower ? state.streak + 1 : 0;
+      if (state.streak < kSlowWindows &&
+          state.parked_windows < kMaxParkedWindows) {
+        return;
+      }
+      if (state.streak == state.parked_windows) {
+        state.mode = SpinParkFunctionMode::kRolledBack;
+        state.times_slower = std::min(state.times_slower + 1, kMaxTimesSlower);
+      } else {
+        state.mode = SpinParkFunctionMode::kObserving;
+        if (state.parked_windows >= kMaxParkedWindows) {
+          state.times_slower = 0;
+        } else if (state.times_slower) {
+          --state.times_slower;
+        }
+      }
+      state.streak = 0;
+    }
+  }
+
+  int64_t window_start_ns_ = 0;
+  uint64_t window_frame_totals_ = 0;
   std::unordered_map<uint32_t, SpinParkFunctionState> functions_;
 };
 
-// Resets the global A64 SpinParkAutoTuner session state (called on title
-// termination/teardown so learned per-function state never leaks across games).
+// Forgets what was learned, when a title ends.
 void ResetSpinParkAutoTuner();
 
 }  // namespace a64

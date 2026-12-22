@@ -31,6 +31,7 @@
 #include "xenia/base/logging.h"
 #include "xenia/base/math.h"
 #include "xenia/base/mutex.h"
+#include "xenia/base/thread_cpu_time.h"
 #include "xenia/cpu/backend/a64/a64_hle_sync_layout.h"
 #include "xenia/cpu/backend/backend.h"
 #include "xenia/cpu/backend/code_cache.h"
@@ -594,13 +595,43 @@ void GuestScheduler::EnsureStarted() {
         xe::threading::Thread::Create(params, [this]() { WatchdogLoop(); });
     watchdog_thread_->set_name("Guest Scheduler Watchdog");
   }
+  std::lock_guard<std::mutex> affinity_lock(dispatch_affinity_mutex_);
   for (int i = 0; i < kMaxCpus; ++i) {
     xe::threading::Thread::CreationParameters params;
     cpus_[i].host_thread =
         xe::threading::Thread::Create(params, [this, i]() { RunLoop(i); });
     cpus_[i].host_thread->set_name(std::string("Guest CPU ") +
                                    std::to_string(i));
+    if (dispatch_affinity_mask_) {
+      cpus_[i].host_thread->set_affinity_mask(dispatch_affinity_mask_);
+    }
   }
+}
+
+void GuestScheduler::SetDispatchAffinity(uint64_t mask) {
+  std::lock_guard<std::mutex> lock(dispatch_affinity_mutex_);
+  if (shutting_down_.load()) {
+    return;
+  }
+  dispatch_affinity_mask_ = mask;
+  for (Cpu& cpu : cpus_) {
+    if (cpu.host_thread) {
+      cpu.host_thread->set_affinity_mask(mask);
+    }
+  }
+}
+
+uint64_t GuestScheduler::TakeBusiestDispatchCpuNs() {
+  uint64_t busiest_ns = 0;
+  for (int i = 0; i < kMaxCpus; ++i) {
+    const uint64_t cpu_ns = xe::ThreadCpuTimeNs(
+        cpus_[i].host_tid.load(std::memory_order_relaxed));
+    if (cpu_ns > dispatch_cpu_ns_[i]) {
+      busiest_ns = std::max(busiest_ns, cpu_ns - dispatch_cpu_ns_[i]);
+    }
+    dispatch_cpu_ns_[i] = cpu_ns;
+  }
+  return busiest_ns;
 }
 
 void GuestScheduler::Shutdown() {
@@ -612,7 +643,12 @@ void GuestScheduler::Shutdown() {
   if (stopped_.load()) {
     return;
   }
-  shutting_down_.store(true);
+  {
+    // The dispatch threads end from here on. SetDispatchAffinity must not reach
+    // one that has: its thread id is then 0, the calling thread.
+    std::lock_guard<std::mutex> lock(dispatch_affinity_mutex_);
+    shutting_down_.store(true);
+  }
   xe::apu::SetXmaFiberHooks(nullptr);
   {
     std::lock_guard<std::mutex> lock(g_xma_wake_mutex);

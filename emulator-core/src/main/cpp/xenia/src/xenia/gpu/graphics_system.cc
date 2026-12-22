@@ -433,44 +433,18 @@ void GraphicsSystem::WriteRegisterThunk(void* ppc_context, GraphicsSystem* gs,
 }
 
 uint32_t GraphicsSystem::ReadRegister(uint32_t addr) {
-  return ReadGpuRegisterIndex((addr & 0xFFFF) / 4);
-}
+  uint32_t r = (addr & 0xFFFF) / 4;
 
-uint32_t GraphicsSystem::ReadGpuRegisterIndex(uint32_t r) {
   switch (r) {
     case XE_GPU_REG_RB_EDRAM_TIMING:
       return 0x08100748;
     case XE_GPU_REG_RB_BC_CONTROL:
       return 0x0000200E;
-    case kRegRbbmPerfCounter0Low:
-    case kRegRbbmPerfCounter0Hi:
-    case kRegRbbmPerfCounter1Low:
-    case kRegRbbmPerfCounter1Hi: {
-      std::lock_guard<std::mutex> lock(perf_counter_mutex_);
-      const uint64_t now = Clock::QueryGuestTickCount();
-      const uint64_t freq = Clock::guest_tick_frequency();
-      rbbm_perf_counters_.EnsureInitialized(now);
-      switch (r) {
-        case kRegRbbmPerfCounter0Low:
-          return rbbm_perf_counters_.ReadLow(0, now, freq);
-        case kRegRbbmPerfCounter0Hi:
-          return rbbm_perf_counters_.ReadHi(0, now, freq);
-        case kRegRbbmPerfCounter1Low:
-          return rbbm_perf_counters_.ReadLow(1, now, freq);
-        case kRegRbbmPerfCounter1Hi:
-          return rbbm_perf_counters_.ReadHi(1, now, freq);
-        default:
-          break;
-      }
-      break;
-    }
-    case kRegRbbmPerfCounter0Select:
-    case kRegRbbmPerfCounter1Select:
-    case kRegD1GrphFlipControl:
-    case kRegDcLutAutofill:
-      break;
-    case kRegD1GrphUpdate:
-      return ClearD1GrphUpdatePending(register_file()->values[r]);
+    case XE_GPU_REG_RBBM_PERFCOUNTER0_LOW:
+    case XE_GPU_REG_RBBM_PERFCOUNTER0_HI:
+    case XE_GPU_REG_RBBM_PERFCOUNTER1_LOW:
+    case XE_GPU_REG_RBBM_PERFCOUNTER1_HI:
+      return ReadPerfCounter(r);
     case XE_GPU_REG_D1MODE_V_COUNTER: {
       // Free-running scanline counter, like Xenos drives off the pixel clock.
       // Cycles 0..(total_lines-1) every frame, including the vertical-blank
@@ -519,62 +493,6 @@ uint32_t GraphicsSystem::ReadGpuRegisterIndex(uint32_t r) {
   return register_file()->values[r];
 }
 
-void GraphicsSystem::OnGpuRegisterWritten(uint32_t r, uint32_t value) {
-  switch (r) {
-    case kRegRbbmPerfCounter0Select:
-    case kRegRbbmPerfCounter1Select:
-    case kRegRbbmPerfCounter0Low:
-    case kRegRbbmPerfCounter0Hi:
-    case kRegRbbmPerfCounter1Low:
-    case kRegRbbmPerfCounter1Hi: {
-      std::lock_guard<std::mutex> lock(perf_counter_mutex_);
-      const uint64_t now = Clock::QueryGuestTickCount();
-      switch (r) {
-        case kRegRbbmPerfCounter0Select:
-          rbbm_perf_counters_.WriteSelect(0, value, now);
-          break;
-        case kRegRbbmPerfCounter1Select:
-          rbbm_perf_counters_.WriteSelect(1, value, now);
-          break;
-        case kRegRbbmPerfCounter0Low:
-          rbbm_perf_counters_.WriteLow(0, value, now);
-          break;
-        case kRegRbbmPerfCounter0Hi:
-          rbbm_perf_counters_.WriteHi(0, value, now);
-          break;
-        case kRegRbbmPerfCounter1Low:
-          rbbm_perf_counters_.WriteLow(1, value, now);
-          break;
-        case kRegRbbmPerfCounter1Hi:
-          rbbm_perf_counters_.WriteHi(1, value, now);
-          break;
-        default:
-          break;
-      }
-      break;
-    }
-    case kRegD1GrphPrimarySurfaceAddress:
-      if (register_file() &&
-          kRegD1GrphUpdate < RegisterFile::kRegisterCount) {
-        register_file()->values[kRegD1GrphUpdate] = ClearD1GrphUpdatePending(
-            register_file()->values[kRegD1GrphUpdate]);
-      }
-      break;
-    case kRegD1GrphUpdate:
-      if (register_file() && r < RegisterFile::kRegisterCount) {
-        register_file()->values[r] = ClearD1GrphUpdatePending(value);
-      }
-      break;
-    case kRegDcLutAutofill:
-      if (register_file() && r < RegisterFile::kRegisterCount) {
-        register_file()->values[r] = ApplyDcLutAutofillWrite(value);
-      }
-      break;
-    default:
-      break;
-  }
-}
-
 void GraphicsSystem::WriteRegister(uint32_t addr, uint32_t value) {
   uint32_t r = (addr & 0xFFFF) / 4;
 
@@ -582,24 +500,27 @@ void GraphicsSystem::WriteRegister(uint32_t addr, uint32_t value) {
     case 0x01C5:  // CP_RB_WPTR
       command_processor_->UpdateWritePointer(value);
       break;
-    case kRegD1GrphPrimarySurfaceAddress:
-      OnGpuRegisterWritten(r, value);
+    case 0x1844:  // AVIVO_D1GRPH_PRIMARY_SURFACE_ADDRESS
       break;
-    case kRegD1GrphUpdate:
-      value = ClearD1GrphUpdatePending(value);
+    case XE_GPU_REG_D1CRTC_DOUBLE_BUFFER_CONTROL:
+      // Bit 0 takes the new surface registers and clears at once. Frames are
+      // shown from the guest's swaps, so there's nothing to take.
+      value &= ~UINT32_C(1);
       break;
-    case kRegD1GrphFlipControl:
+    case XE_GPU_REG_DC_LUT_AUTOFILL:
+      // The fill finishes at once. Whether bit 0 stays set afterwards isn't
+      // known.
+      if (value & 0b1) {
+        const uint32_t write_enable_mask =
+            register_file()->values[XE_GPU_REG_DC_LUT_WRITE_EN_MASK];
+        command_processor_->CallInThread([this, write_enable_mask]() {
+          command_processor_->AutofillGammaRamp256EntryTable(write_enable_mask);
+        });
+      }
+      value |= 0b10;
       break;
-    case kRegDcLutAutofill:
-      value = ApplyDcLutAutofillWrite(value);
-      break;
-    case kRegRbbmPerfCounter0Select:
-    case kRegRbbmPerfCounter1Select:
-    case kRegRbbmPerfCounter0Low:
-    case kRegRbbmPerfCounter0Hi:
-    case kRegRbbmPerfCounter1Low:
-    case kRegRbbmPerfCounter1Hi:
-      OnGpuRegisterWritten(r, value);
+    case XE_GPU_REG_CP_PERFMON_CNTL:
+      WritePerfmonControl(value);
       break;
     default:
       XELOGW("Unknown GPU register {:04X} write: {:08X}", r, value);
@@ -608,6 +529,30 @@ void GraphicsSystem::WriteRegister(uint32_t addr, uint32_t value) {
 
   assert_true(r < RegisterFile::kRegisterCount);
   this->register_file()->values[r] = value;
+}
+
+void GraphicsSystem::WritePerfmonControl(uint32_t value) {
+  std::lock_guard<std::mutex> lock(perfmon_mutex_);
+  perfmon_clock_.WriteControl(value, Clock::QueryGuestTickCount());
+}
+
+uint32_t GraphicsSystem::ReadPerfCounter(uint32_t index) {
+  const uint32_t select =
+      register_file_->values[index <= XE_GPU_REG_RBBM_PERFCOUNTER0_HI
+                                 ? XE_GPU_REG_RBBM_PERFCOUNTER0_SELECT
+                                 : XE_GPU_REG_RBBM_PERFCOUNTER1_SELECT];
+  if (select) {
+    return register_file_->values[index];
+  }
+  uint64_t clocks;
+  {
+    std::lock_guard<std::mutex> lock(perfmon_mutex_);
+    clocks = perfmon_clock_.GetClocks(Clock::QueryGuestTickCount());
+  }
+  return (index == XE_GPU_REG_RBBM_PERFCOUNTER0_HI ||
+          index == XE_GPU_REG_RBBM_PERFCOUNTER1_HI)
+             ? uint32_t(clocks >> 32)
+             : uint32_t(clocks);
 }
 
 void GraphicsSystem::InitializeRingBuffer(uint32_t ptr, uint32_t size_log2) {
@@ -803,7 +748,14 @@ bool GraphicsSystem::Restore(ByteStream* stream) {
   vblank_period_ticks_.store(0, std::memory_order_release);
   vblank_skip_period_sample_ = false;
 
-  return command_processor_->Restore(stream);
+  if (!command_processor_->Restore(stream)) {
+    return false;
+  }
+  // The count itself isn't saved. A clock that was running goes on from zero
+  // rather than standing still.
+  WritePerfmonControl(0);
+  WritePerfmonControl(register_file_->values[XE_GPU_REG_CP_PERFMON_CNTL]);
+  return true;
 }
 
 std::pair<uint16_t, uint16_t> GraphicsSystem::GetInternalDisplayResolution() {

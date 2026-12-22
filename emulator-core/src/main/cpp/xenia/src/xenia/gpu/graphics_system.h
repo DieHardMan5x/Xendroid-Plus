@@ -23,6 +23,7 @@
 #include "xenia/cpu/processor.h"
 #include "xenia/gpu/presentation_throttle.h"
 #include "xenia/gpu/register_file.h"
+#include "xenia/gpu/register_side_effects.h"
 #include "xenia/kernel/xthread.h"
 #include "xenia/memory.h"
 #include "xenia/ui/graphics_provider.h"
@@ -137,8 +138,11 @@ class GraphicsSystem {
   bool Save(ByteStream* stream);
   bool Restore(ByteStream* stream);
 
-  uint32_t ReadGpuRegisterIndex(uint32_t r);
-  void OnGpuRegisterWritten(uint32_t r, uint32_t value);
+  // CP_PERFMON_CNTL written, by the CPU or the command processor.
+  void WritePerfmonControl(uint32_t value);
+  // RBBM_PERFCOUNTER0/1_LOW/HI, counting the GPU's clocks while their select
+  // is 0 and the counters are on, else as written.
+  uint32_t ReadPerfCounter(uint32_t index);
 
   static std::pair<uint16_t, uint16_t> GetInternalDisplayResolution();
 
@@ -207,8 +211,8 @@ class GraphicsSystem {
 
  private:
   std::unique_ptr<ui::Presenter> presenter_;
-  mutable std::mutex perf_counter_mutex_;
-  RbbmPerfCounterState rbbm_perf_counters_;
+  std::mutex perfmon_mutex_;
+  PerfmonClock perfmon_clock_;
 
   std::atomic_flag host_gpu_loss_reported_;
   std::atomic<bool> host_gpu_lost_{false};

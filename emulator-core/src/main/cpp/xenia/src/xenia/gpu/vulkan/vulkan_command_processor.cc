@@ -4047,6 +4047,7 @@ void VulkanCommandProcessor::WritePossiblySpecialRegistersFromMem(
     unsigned expr =
         (index - XE_GPU_REG_SCRATCH_REG0 < 8) |
         (index == XE_GPU_REG_COHER_STATUS_HOST) |
+        (index == XE_GPU_REG_CP_PERFMON_CNTL) |
         ((index - XE_GPU_REG_DC_LUT_RW_INDEX) <=
          (XE_GPU_REG_DC_LUT_30_COLOR - XE_GPU_REG_DC_LUT_RW_INDEX));
     if (expr != 0) {
@@ -4128,13 +4129,20 @@ void VulkanCommandProcessor::WriteRegistersFromMem(uint32_t start_index,
     }
     xe::copy_and_swap_32_unaligned(&register_file_->values[index], src, count);
   };
+  auto possibly_special = [this](uint32_t index, uint32_t* src,
+                                 uint32_t count) {
+    WritePossiblySpecialRegistersFromMem(index, src, count);
+  };
+  if (do_range(XE_GPU_REG_CP_PERFMON_CNTL, regular)) {
+    return;
+  }
+  if (do_range(XE_GPU_REG_CP_PERFMON_CNTL + 1, possibly_special)) {
+    return;
+  }
   if (do_range(XE_GPU_REG_SCRATCH_REG0, regular)) {
     return;
   }
-  if (do_range(XE_GPU_REG_DC_LUT_30_COLOR + 1,
-               [this](uint32_t index, uint32_t* src, uint32_t count) {
-                 WritePossiblySpecialRegistersFromMem(index, src, count);
-               })) {
+  if (do_range(XE_GPU_REG_DC_LUT_30_COLOR + 1, possibly_special)) {
     return;
   }
   if (do_range(XE_GPU_REG_SHADER_CONSTANT_000_X, regular)) {

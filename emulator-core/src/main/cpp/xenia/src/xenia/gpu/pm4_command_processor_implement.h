@@ -1562,11 +1562,10 @@ bool COMMAND_PROCESSOR::ExecutePacketType3_REG_TO_MEM(
   if (reg_addr == XE_GPU_REG_PA_SC_VIZ_QUERY_STATUS_0 ||
       reg_addr == XE_GPU_REG_PA_SC_VIZ_QUERY_STATUS_1) {
     reg_val = COMMAND_PROCESSOR::ReadVIZQueryStatus(reg_addr);
-  } else if ((RbbmPerfCounterState::IsPerfCounterReg(reg_addr) ||
-              reg_addr == kRegD1GrphUpdate ||
-              reg_addr == kRegDcLutAutofill) &&
-             graphics_system_) {
-    reg_val = graphics_system_->ReadGpuRegisterIndex(reg_addr);
+  } else if (reg_addr >= XE_GPU_REG_RBBM_PERFCOUNTER0_LOW &&
+             reg_addr <= XE_GPU_REG_RBBM_PERFCOUNTER1_HI) {
+    // The same clock the CPU reads.
+    reg_val = graphics_system_->ReadPerfCounter(reg_addr);
   } else if (reg_addr < RegisterFile::kRegisterCount) {
     reg_val = register_file_->values[reg_addr];
   } else {

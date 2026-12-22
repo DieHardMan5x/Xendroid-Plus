@@ -524,6 +524,12 @@ class GuestScheduler {
         adpf_target_fps_.load(std::memory_order_relaxed));
   }
 
+  // For the Prime core arbiter, on the GPU Commands thread: which cores the
+  // dispatch threads may run on, and how much CPU time the busiest of them has
+  // used since the previous call.
+  void SetDispatchAffinity(uint64_t mask);
+  uint64_t TakeBusiestDispatchCpuNs();
+
  private:
   // Xbox 360 logical CPU count, also the maximum number of dispatch threads.
   static constexpr int kMaxCpus = 6;
@@ -715,6 +721,12 @@ class GuestScheduler {
   // switch.
   std::mutex lock_;
   Cpu cpus_[kMaxCpus];
+
+  // Guards the lifetime of cpus_[].host_thread against SetDispatchAffinity.
+  std::mutex dispatch_affinity_mutex_;
+  // For dispatch threads that start later, 0 if never set.
+  uint64_t dispatch_affinity_mask_ = 0;
+  uint64_t dispatch_cpu_ns_[kMaxCpus] = {};
 
   // A fiber yielding while it holds the recursive global lock lets a
   // co-resident fiber re-enter it, silently breaking mutual exclusion. Each

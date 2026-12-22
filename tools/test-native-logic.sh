@@ -332,7 +332,7 @@ for entry in \
     "$build/${name}" "$cpp"
 done
 # v0.6.0 Wave 2: Deep GPU opts + CPU/Scheduling/Timing/Kernel (9 suites).
-"${cxx[@]}" "${flags[@]}" -Werror "$test/v060_spin_park_prime_arbiter_test.cc" \
+"${cxx[@]}" "${flags[@]}" -Werror -pthread "$test/v060_spin_park_prime_arbiter_test.cc" \
     "$cpp/xenia/src/xenia/base/cpu_topology.cc" -o "$build/v060_spin_park_prime_arbiter_test"
 "$build/v060_spin_park_prime_arbiter_test"
 for wave2_name in \
@@ -352,7 +352,8 @@ if [[ -n "${XENDROID_NDK:-}" ]]; then
     xbase="$cpp/xenia/src/xenia/base"
     xvfs="$cpp/xenia/src/xenia/vfs"
     "${cxx[@]}" "${flags[@]}" -DFMT_HEADER_ONLY "$test/threading_apc_test.cc" "$xbase/threading_posix.cc" \
-        "$xbase/threading.cc" "$xbase/threading_timer_queue.cc" "$xbase/clock_posix.cc" -o "$build/threading_apc_test"
+        "$xbase/threading.cc" "$xbase/threading_timer_queue.cc" "$xbase/clock_posix.cc" \
+        "$xbase/cpu_topology.cc" -o "$build/threading_apc_test"
     "$build/threading_apc_test"
     "${cxx[@]}" "${flags[@]}" -I "$cpp/xenia/third_party/fmt/include" -DFMT_HEADER_ONLY \
         -ffunction-sections -fdata-sections -Wl,--gc-sections \

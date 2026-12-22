@@ -14,7 +14,12 @@
 #include <sstream>
 #include <string>
 
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wsign-compare"
+#pragma GCC diagnostic ignored "-Wunused-function"
 #include "xenia/gpu/presentation_throttle.h"
+#include "xenia/gpu/register_side_effects.h"
+#pragma GCC diagnostic pop
 
 namespace {
 
@@ -65,7 +70,14 @@ void TestEffectiveVblankAndThrottleHz() {
   // at framerate_limit instead of 1000 Hz!
   V060_CP_CHECK(ComputeEffectiveVblankHz(60, false, 60, false) == 60);
   V060_CP_CHECK(ComputeEffectiveVblankHz(60, false, 120, false) == 120);
-  V060_CP_CHECK(ComputeEffectiveVblankHz(60, false, 30, false) == 30);
+
+  // Never slower than the console's own rate, though. The limit itself is up to
+  // the presentation throttle: at 30 vblanks per second a game that waits for
+  // two of them would drop to 15 fps, and one that counts them to half speed.
+  V060_CP_CHECK(ComputeEffectiveVblankHz(60, false, 30, false) == 60);
+  V060_CP_CHECK(ComputeEffectiveVblankHz(60, false, 45, false) == 60);
+  V060_CP_CHECK(ComputeEffectiveVblankHz(50, false, 30, false) == 50);
+  V060_CP_CHECK(ComputeEffectiveThrottleHz(30, false) == 30);
 
   // smart_30fps_lock keeps guest at 60 Hz when framerate_limit < 60.
   V060_CP_CHECK(ComputeEffectiveVblankHz(60, false, 30, true) == 60);
@@ -128,37 +140,47 @@ void TestInterruptibleThrottleSlices() {
           .action == ThrottleSliceAction::kInterrupt);
 }
 
-void TestRbbmPerfCountersAndDisplayController() {
-  using xe::gpu::ApplyDcLutAutofillWrite;
-  using xe::gpu::ClearD1GrphUpdatePending;
-  using xe::gpu::kDcLutAutofillDoneBit;
-  using xe::gpu::RbbmPerfCounterState;
+void TestPerfmonClock() {
+  xe::gpu::PerfmonClock clock;
+  // Stopped until CP_PERFMON_CNTL is 1.
+  V060_CP_CHECK(clock.GetClocks(5'000) == 0);
+  clock.WriteControl(1, 1'000);
+  // Ten GPU clocks per tick of the guest time base: 498.75 MHz.
+  V060_CP_CHECK(clock.GetClocks(1'000 + 49'875'000) == 498'750'000);
+  // Past 32 bits, for the HI registers.
+  V060_CP_CHECK(clock.GetClocks(1'000 + 498'750'000) == 4'987'500'000ull);
+  // Any value but 0 and 1 holds the count.
+  clock.WriteControl(2, 2'000);
+  V060_CP_CHECK(clock.GetClocks(9'000'000) == 10'000);
+  // 1 goes on from there, and once more changes nothing.
+  clock.WriteControl(1, 9'000'000);
+  clock.WriteControl(1, 9'000'050);
+  V060_CP_CHECK(clock.GetClocks(9'000'100) == 11'000);
+  // 0 stops and zeroes it.
+  clock.WriteControl(0, 9'000'200);
+  V060_CP_CHECK(clock.GetClocks(10'000'000) == 0);
+}
 
-  RbbmPerfCounterState perf;
-  constexpr uint64_t kTickFreq = 50'000'000ULL;  // 50 MHz -> 10x slower than 500 MHz GPU
-
-  perf.WriteSelect(0, 0, 1'000'000ULL);
-  // Advance 10 seconds = 500M guest ticks -> 5,000,000,000 GPU cycles (wraps 32-bit).
-  const uint64_t later = 1'000'000ULL + 10ULL * kTickFreq;
-  const uint64_t cycles = perf.SampleCycles(0, later, kTickFreq);
-  V060_CP_CHECK(cycles == 5'000'000'000ULL);
-  V060_CP_CHECK(perf.ReadLow(0, later, kTickFreq) ==
-                static_cast<uint32_t>(5'000'000'000ULL & 0xFFFFFFFFULL));
-  V060_CP_CHECK(perf.ReadHi(0, later, kTickFreq) ==
-                static_cast<uint32_t>(5'000'000'000ULL >> 32));
-
-  // Counter 1 base offset write & advance 2 ms = 1,000,000 GPU cycles.
-  perf.WriteLow(1, 0xFFFFFFF0u, 100ULL);
-  perf.WriteHi(1, 0x00000001u, 100ULL);
-  const uint64_t after_2ms = 100ULL + (kTickFreq / 500ULL);  // 2 ms
-  V060_CP_CHECK(perf.SampleCycles(1, after_2ms, kTickFreq) ==
-                (0x1FFFFFFF0ULL + 1'000'000ULL));
-
-  // DC_LUT_AUTOFILL & D1GRPH_UPDATE pending bit clearing (47fcd118e).
-  V060_CP_CHECK((ApplyDcLutAutofillWrite(0x1u) & kDcLutAutofillDoneBit) != 0);
-  V060_CP_CHECK((ApplyDcLutAutofillWrite(0x1u) & 0x1u) == 0);
-  V060_CP_CHECK(ApplyDcLutAutofillWrite(0x0u) == 0x0u);
-  V060_CP_CHECK(ClearD1GrphUpdatePending(0x00010001u) == 0x00010000u);
+void TestGammaRampAutofill() {
+  namespace reg = xe::gpu::reg;
+  reg::DC_LUT_30_COLOR table[256];
+  for (reg::DC_LUT_30_COLOR& entry : table) {
+    entry.value = 0;
+  }
+  // Only the channels that DC_LUT_WRITE_EN_MASK enables: green here.
+  xe::gpu::FillLinearGammaRamp(table, 0b010);
+  V060_CP_CHECK(table[0].color_10_green == 0);
+  V060_CP_CHECK(table[128].color_10_green == 128 * 0x3FF / 0xFF);
+  V060_CP_CHECK(table[255].color_10_green == 0x3FF);
+  V060_CP_CHECK(table[255].color_10_red == 0);
+  V060_CP_CHECK(table[255].color_10_blue == 0);
+  xe::gpu::FillLinearGammaRamp(table, 0b111);
+  for (uint32_t i = 0; i < 256; ++i) {
+    const uint32_t value = i * 0x3FF / 0xFF;
+    V060_CP_CHECK(table[i].color_10_red == value);
+    V060_CP_CHECK(table[i].color_10_green == value);
+    V060_CP_CHECK(table[i].color_10_blue == value);
+  }
 }
 
 void TestGpuIntegrationContracts() {
@@ -174,10 +196,41 @@ void TestGpuIntegrationContracts() {
       "emulator-core/src/main/cpp/xenia/src/xenia/gpu/"
       "pm4_command_processor_implement.h");
 
-  // #244 + 0fc6e0b68 + 47fcd118e in graphics_system.cc
-  V060_CP_CHECK(gs_cc.find("ComputeEffectiveVblankHz") != std::string::npos);
-  V060_CP_CHECK(gs_cc.find("ReadGpuRegisterIndex") != std::string::npos);
-  V060_CP_CHECK(gs_cc.find("OnGpuRegisterWritten") != std::string::npos);
+  const std::string vk_cc = ReadText(
+      root /
+      "emulator-core/src/main/cpp/xenia/src/xenia/gpu/vulkan/"
+      "vulkan_command_processor.cc");
+  auto has = [](const std::string& text, const char* needle) {
+    return text.find(needle) != std::string::npos;
+  };
+
+  // #244 in graphics_system.cc.
+  V060_CP_CHECK(has(gs_cc, "ComputeEffectiveVblankHz"));
+
+  // 0fc6e0b68: the CPU, PM4_REG_TO_MEM and a register range written at once all
+  // reach the same clock.
+  V060_CP_CHECK(has(gs_cc, "return ReadPerfCounter(r);"));
+  V060_CP_CHECK(has(gs_cc, "case XE_GPU_REG_CP_PERFMON_CNTL:"));
+  V060_CP_CHECK(has(cp_cc, "graphics_system_->WritePerfmonControl(value);"));
+  V060_CP_CHECK(has(cp_cc, "(index == XE_GPU_REG_CP_PERFMON_CNTL)"));
+  V060_CP_CHECK(has(pm4_h, "graphics_system_->ReadPerfCounter(reg_addr)"));
+  const size_t bulk = vk_cc.find("void VulkanCommandProcessor::WriteRegistersFromMem(");
+  const size_t before = vk_cc.find("do_range(XE_GPU_REG_CP_PERFMON_CNTL, regular)", bulk);
+  const size_t after = vk_cc.find("do_range(XE_GPU_REG_SCRATCH_REG0, regular)", bulk);
+  V060_CP_CHECK(bulk != std::string::npos && before != std::string::npos);
+  V060_CP_CHECK(after != std::string::npos && before < after);
+  // A restored state goes on counting if it was.
+  const size_t restore = gs_cc.find("bool GraphicsSystem::Restore(");
+  V060_CP_CHECK(restore != std::string::npos);
+  V060_CP_CHECK(gs_cc.find("WritePerfmonControl(", restore) !=
+                std::string::npos);
+
+  // 47fcd118e: the flip bit clears, and "filled" is only said of a ramp that is
+  // going to be.
+  V060_CP_CHECK(has(gs_cc, "case XE_GPU_REG_D1CRTC_DOUBLE_BUFFER_CONTROL:"));
+  V060_CP_CHECK(has(gs_cc, "case XE_GPU_REG_DC_LUT_AUTOFILL:"));
+  V060_CP_CHECK(has(gs_cc, "AutofillGammaRamp256EntryTable(write_enable_mask)"));
+  V060_CP_CHECK(has(cp_cc, "FillLinearGammaRamp(gamma_ramp_256_entry_table_"));
 
   // A7 + 250e02169 in command_processor.cc and pm4_command_processor_implement.h
   V060_CP_CHECK(cp_cc.find("PlanThrottleWaitSlice") != std::string::npos);
@@ -196,7 +249,8 @@ void TestGpuIntegrationContracts() {
 int main() {
   TestEffectiveVblankAndThrottleHz();
   TestInterruptibleThrottleSlices();
-  TestRbbmPerfCountersAndDisplayController();
+  TestPerfmonClock();
+  TestGammaRampAutofill();
   TestGpuIntegrationContracts();
   std::printf("v060_cp_throttle_vblank_test: PASS\n");
   return 0;

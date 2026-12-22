@@ -129,11 +129,6 @@ int ReadCpuMaxMhzFromSysfs(int core_idx) noexcept;
 // sched_getaffinity).
 const HostCpuTopology& GetHostCpuTopology() noexcept;
 
-// Prime-aware affinity helpers (C6 Part 2): return the performance mask when
-// the role holds the Prime core, or the non-Prime Big mask otherwise.
-uint64_t SelectPrimeAwareGuestMainMask(const HostCpuTopology& topology) noexcept;
-uint64_t SelectPrimeAwareGpuMask(const HostCpuTopology& topology) noexcept;
-
 }  // namespace xe
 
 #endif  // XENIA_BASE_CPU_TOPOLOGY_H_

@@ -3461,6 +3461,9 @@ bool A64Backend::RestoreThreadContext(ByteStream* stream, void* ctx) {
   bctx->spin_park_episode_start_ns = stream->Read<int64_t>();
   bctx->spin_park_last_ns = stream->Read<int64_t>();
   bctx->spin_park_last_generation = stream->Read<uint32_t>();
+  // The times above are of the clock it was saved with: the next poll begins
+  // another wait.
+  bctx->spin_park_episode_function = 0;
   bctx->dynamic_target_in_body = stream->Read<uint32_t>();
   const uint32_t depth = stream->Read<uint32_t>();
   const uint32_t pending_sync_depth = stream->Read<uint32_t>();

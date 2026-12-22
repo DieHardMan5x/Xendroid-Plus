@@ -8,7 +8,6 @@
  */
 
 #include "xenia/base/cpu_topology.h"
-#include "xenia/base/prime_core_arbiter.h"
 
 #include <algorithm>
 #include <charconv>
@@ -524,7 +523,9 @@ uint64_t QueryProcessAllowedCpuMask() noexcept {
 #if defined(__linux__) || defined(__ANDROID__)
   cpu_set_t cpu_set;
   CPU_ZERO(&cpu_set);
-  if (sched_getaffinity(0, sizeof(cpu_set_t), &cpu_set) == 0) {
+  // Of the main thread, which no one moves. 0 would be the calling thread, and
+  // one kept off a core could then never be let back on it.
+  if (sched_getaffinity(getpid(), sizeof(cpu_set_t), &cpu_set) == 0) {
     uint64_t mask = 0;
     const uint32_t limit =
         static_cast<uint32_t>(std::min<int>(CPU_SETSIZE, kMaxTopologyCpus));
@@ -574,25 +575,6 @@ const HostCpuTopology& GetHostCpuTopology() noexcept {
                                      kMaxTopologyCpus);
   }();
   return kTopology;
-}
-
-uint64_t SelectPrimeAwareGuestMainMask(
-    const HostCpuTopology& topology) noexcept {
-  const uint64_t published = GetPublishedGuestMainAffinityMask();
-  if (published != 0) {
-    return SanitizeAffinityMask(published, topology.allowed_mask);
-  }
-  return SelectClusterAffinityMask(topology,
-                                     HostThreadAffinityRole::kGuestMain);
-}
-
-uint64_t SelectPrimeAwareGpuMask(const HostCpuTopology& topology) noexcept {
-  const uint64_t published = GetPublishedGpuAffinityMask();
-  if (published != 0) {
-    return SanitizeAffinityMask(published, topology.allowed_mask);
-  }
-  return SelectClusterAffinityMask(topology,
-                                     HostThreadAffinityRole::kGuestMain);
 }
 
 }  // namespace xe

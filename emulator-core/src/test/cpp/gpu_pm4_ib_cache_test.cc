@@ -210,6 +210,10 @@ void TestNoopFilter4WideAllLengthsAndAlignments() {
 
 void TestNoopFilterMandatorySideEffectsAndSysConst() {
   // Exact classification boundaries for mandatory side-effect registers.
+  PM4_IB_CHECK(!nf::HasMandatoryWriteSideEffect(nf::kRegCpPerfmonCntl - 1u));
+  PM4_IB_CHECK(nf::HasMandatoryWriteSideEffect(nf::kRegCpPerfmonCntl));
+  PM4_IB_CHECK(!nf::HasMandatoryWriteSideEffect(nf::kRegCpPerfmonCntl + 1u));
+
   PM4_IB_CHECK(!nf::HasMandatoryWriteSideEffect(nf::kRegScratchReg0 - 1u));
   for (uint32_t r = nf::kRegScratchReg0; r <= nf::kRegScratchReg7; ++r) {
     PM4_IB_CHECK(nf::HasMandatoryWriteSideEffect(r));
@@ -228,7 +232,7 @@ void TestNoopFilterMandatorySideEffectsAndSysConst() {
 
   std::vector<uint32_t> regs(0x5003u, 0u);
 
-  // Pre-populate ranges spanning all 3 side-effect islands with non-zero values.
+  // Pre-populate ranges spanning all 4 side-effect islands with non-zero values.
   auto test_island = [&](uint32_t start, uint32_t count,
                          uint32_t expected_specials) {
     std::vector<uint32_t> src_be(count);
@@ -280,13 +284,14 @@ void TestNoopFilterMandatorySideEffectsAndSysConst() {
     PM4_IB_CHECK(dres.skipped_count == count - expected_specials);
   };
 
+  test_island(nf::kRegCpPerfmonCntl - 5u, 11u, 1u);
   test_island(nf::kRegScratchReg0 - 4u, 16u, 8u);
   test_island(nf::kRegCoherStatusHost - 5u, 11u, 1u);
   test_island(nf::kRegDcLutRwIndex - 4u, 12u, 4u);
 
-  // Spanning ALL 3 islands in one single large write.
-  test_island(nf::kRegScratchReg0 - 2u,
-              (nf::kRegDcLut30Color - nf::kRegScratchReg0) + 6u, 13u);
+  // Spanning ALL 4 islands in one single large write.
+  test_island(nf::kRegCpPerfmonCntl - 2u,
+              (nf::kRegDcLut30Color - nf::kRegCpPerfmonCntl) + 6u, 14u);
 
   // System constant buffer dirtying: equal write -> NO dirty; changed write ->
   // dirty; changed write to guard-band (PA_CL_GB_*) -> stored bit-exact, NO

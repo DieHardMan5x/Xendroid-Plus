@@ -32,7 +32,6 @@ DECLARE_int32(spin_park_mode);
 DECLARE_uint32(guest_yield_sleep_us);
 DECLARE_int32(apu_queue_target);
 DECLARE_bool(kernel_delay0_backoff);
-DECLARE_bool(ignore_thread_affinities);
 #if defined(__ANDROID__)
 DECLARE_bool(vulkan_late_swap_present);
 #endif
@@ -42,8 +41,10 @@ DECLARE_bool(vulkan_late_swap_present);
 #include "xenia/base/clock.h"
 #include "xenia/base/cvar.h"
 #include "xenia/base/frame_stats.h"
+#include "xenia/base/host_frame_time.h"
 #include "xenia/base/logging.h"
 #include "xenia/base/profiling.h"
+#include "xenia/base/thread_cpu_time.h"
 #include "xenia/base/threading.h"
 #include "xenia/ui/vulkan/vulkan_present_timing.h"
 #include "xenia/config.h"
@@ -57,6 +58,7 @@ DECLARE_bool(vulkan_late_swap_present);
 #include "xenia/gpu/gpu_spirv_wave7_helpers.h"
 #include "xenia/gpu/graphics_system.h"
 #include "xenia/gpu/packet_disassembler.h"
+#include "xenia/gpu/register_side_effects.h"
 #include "xenia/gpu/sampler_info.h"
 #include "xenia/gpu/texture_info.h"
 #include "xenia/gpu/xenos_zpd_report.h"
@@ -151,6 +153,16 @@ DEFINE_int32(
     "Default -12 breaks the prio=110 tie with Guest CPU 2 on the Prime core; "
     "set to 0 (or debug.xendroid.gpu_thread_nice=0) to leave the thread "
     "priority unchanged.",
+    "GPU");
+
+DEFINE_bool(
+    prime_core_arbiter, false,
+    "On a CPU with a single Prime core, give it to the side with more work per "
+    "frame, the GPU Commands thread or the guest CPU threads, and keep the "
+    "other off it. It moves after 60 frames in a row with at least 8% more "
+    "work, and not at 97% of the frame rate limit or above. Needs "
+    "guest_scheduler. Read at run time (debug.xendroid.prime_core_arbiter on "
+    "Android).",
     "GPU");
 
 DEFINE_bool(
@@ -306,6 +318,7 @@ namespace gpu {
 static_assert(pm4_noop::kRegScratchReg0 == XE_GPU_REG_SCRATCH_REG0);
 static_assert(pm4_noop::kRegScratchReg7 == XE_GPU_REG_SCRATCH_REG7);
 static_assert(pm4_noop::kRegCoherStatusHost == XE_GPU_REG_COHER_STATUS_HOST);
+static_assert(pm4_noop::kRegCpPerfmonCntl == XE_GPU_REG_CP_PERFMON_CNTL);
 static_assert(pm4_noop::kRegDcLutRwIndex == XE_GPU_REG_DC_LUT_RW_INDEX);
 static_assert(pm4_noop::kRegDcLutSeqColor == XE_GPU_REG_DC_LUT_SEQ_COLOR);
 static_assert(pm4_noop::kRegDcLutPwlData == XE_GPU_REG_DC_LUT_PWL_DATA);
@@ -525,13 +538,7 @@ bool CommandProcessor::Initialize() {
   // Initialize the gamma ramps to their default (linear) values - taken from
   // what games set when starting with the sRGB (return value 1)
   // VdGetCurrentDisplayGamma.
-  for (uint32_t i = 0; i < 256; ++i) {
-    uint32_t value = i * 0x3FF / 0xFF;
-    reg::DC_LUT_30_COLOR& gamma_ramp_entry = gamma_ramp_256_entry_table_[i];
-    gamma_ramp_entry.color_10_blue = value;
-    gamma_ramp_entry.color_10_green = value;
-    gamma_ramp_entry.color_10_red = value;
-  }
+  FillLinearGammaRamp(gamma_ramp_256_entry_table_, 0b111);
   for (uint32_t i = 0; i < 128; ++i) {
     reg::DC_LUT_PWL_DATA gamma_ramp_entry = {};
     gamma_ramp_entry.base = (i * 0xFFFF / 0x7F) & ~UINT32_C(0x3F);
@@ -675,6 +682,15 @@ void CommandProcessor::RestoreGammaRamp(
   gamma_ramp_rw_component_ = new_gamma_ramp_rw_component;
   OnGammaRamp256EntryTableValueWritten();
   OnGammaRampPWLValueWritten();
+}
+
+void CommandProcessor::AutofillGammaRamp256EntryTable(
+    uint32_t write_enable_mask) {
+  if (!(write_enable_mask & 0b111)) {
+    return;
+  }
+  FillLinearGammaRamp(gamma_ramp_256_entry_table_, write_enable_mask);
+  OnGammaRamp256EntryTableValueWritten();
 }
 
 void CommandProcessor::CallInThread(std::function<void()> fn) {
@@ -866,13 +882,21 @@ uint64_t CommandProcessor::FrameStatsBegin() {
 }
 
 uint64_t CommandProcessor::FrameWaitBegin() {
-  return (cvars::log_gpu_frame_time_breakdown || cvars::gpu_performance_hint)
+  return (cvars::log_gpu_frame_time_breakdown || cvars::gpu_performance_hint ||
+          cvars::prime_core_arbiter)
              ? FrameStatsNow()
              : 0;
 }
 
 void CommandProcessor::FrameHintEndFrame() {
-  EvaluatePrimeArbiterEndFrame(FrameStatsNow());
+  const uint64_t swap_ns = FrameStatsNow();
+  if (host_frame_last_swap_ns_) {
+    const uint64_t frame_ns = swap_ns - host_frame_last_swap_ns_;
+    PublishHostFrameTime(frame_ns);
+    UpdatePrimeCoreArbiter(frame_ns, arbiter_wait_ns_);
+  }
+  host_frame_last_swap_ns_ = swap_ns;
+  arbiter_wait_ns_ = 0;
 #if defined(__ANDROID__)
   if (kernel_state_ && kernel_state_->guest_scheduler()) {
     if (__atomic_load_n(&cvars::adpf_cpu_performance_hint,
@@ -1023,60 +1047,76 @@ void CommandProcessor::ResetFrameStatsAfterResume() {
   frame_hint_wait_ns_ = 0;
   frame_hint_last_swap_ns_ = 0;
   cpu_hint_last_swap_ns_.store(0, std::memory_order_relaxed);
-  arbiter_last_swap_ns_ = 0;
-  arbiter_wait_ns_ = 0;
-  arbiter_throttle_ns_ = 0;
-  arbiter_fps_ema_ = 0.0;
   pending_presentation_throttle_ = false;
+  host_frame_last_swap_ns_ = 0;
+  arbiter_gpu_cpu_ns_ = 0;
   prime_core_arbiter_.Reset();
 }
 
-void CommandProcessor::EvaluatePrimeArbiterEndFrame(uint64_t now_ns) {
-  if (arbiter_last_swap_ns_ != 0 && now_ns > arbiter_last_swap_ns_) {
-    const uint64_t interval_ns = now_ns - arbiter_last_swap_ns_;
-    PublishLatestHostFrameTimeNs(interval_ns);
-
-    const double instant_fps = 1e9 / static_cast<double>(interval_ns);
-    arbiter_fps_ema_ = (arbiter_fps_ema_ <= 0.0)
-                           ? instant_fps
-                           : (0.9 * arbiter_fps_ema_ + 0.1 * instant_fps);
-
-    const uint64_t idle_ns = arbiter_wait_ns_ + arbiter_throttle_ns_;
-    const uint64_t gpu_busy_ns =
-        (interval_ns > idle_ns) ? (interval_ns - idle_ns) : 0;
-    const uint64_t guest_busy_ns = arbiter_wait_ns_;
-
-    const uint32_t throttle_hz = ComputeEffectiveThrottleHz(
-        cvars::framerate_limit, cvars::smart_30fps_lock);
-    const double target_fps =
-        throttle_hz > 0 ? static_cast<double>(throttle_hz) : 60.0;
-
-    const auto& topo = GetHostCpuTopology();
-    if (topo.valid() && topo.prime_mask != 0 &&
-        !cvars::ignore_thread_affinities) {
-      PrimeArbiterInput input;
-      input.target_fps = target_fps;
-      input.achieved_fps = arbiter_fps_ema_;
-      input.gpu_busy_ns = gpu_busy_ns;
-      input.guest_busy_ns = guest_busy_ns;
-      const PrimeArbiterDecision decision =
-          prime_core_arbiter_.EvaluateFrame(topo, input);
-      if (decision.changed ||
-          GetPublishedPrimeOwner() != decision.owner) {
-        PublishPrimeAffinityMasks(decision.gpu_affinity_mask,
-                                  decision.guest_main_affinity_mask,
-                                  decision.owner);
-        if (worker_thread_ && worker_thread_->thread() &&
-            decision.gpu_affinity_mask != 0) {
-          worker_thread_->thread()->set_affinity_mask(
-              decision.gpu_affinity_mask);
-        }
-      }
-    }
+void CommandProcessor::UpdatePrimeCoreArbiter(uint64_t frame_ns,
+                                              uint64_t wait_ns) {
+  const HostCpuTopology& topology = GetHostCpuTopology();
+  kernel::GuestScheduler* scheduler =
+      kernel_state_ ? kernel_state_->guest_scheduler() : nullptr;
+  threading::Thread* gpu_thread =
+      worker_thread_ ? worker_thread_->thread() : nullptr;
+  if (!scheduler || !gpu_thread || !PrimeCoreArbiter::Applies(topology)) {
+    return;
   }
-  arbiter_wait_ns_ = 0;
-  arbiter_throttle_ns_ = 0;
-  arbiter_last_swap_ns_ = now_ns;
+  const bool enabled = cvars::prime_core_arbiter;
+  if (!enabled && !arbiter_affinity_set_) {
+    return;
+  }
+
+  // Without a previous sample to subtract, or when turned off, nobody owns the
+  // core.
+  PrimeArbiterDecision decision;
+  PrimeCoreArbiter::ComputeMasks(topology, PrimeOwner::kNone,
+                                 &decision.gpu_affinity_mask,
+                                 &decision.guest_affinity_mask);
+  if (enabled) {
+    const uint64_t last_gpu_cpu_ns = arbiter_gpu_cpu_ns_;
+    arbiter_gpu_cpu_ns_ =
+        ThreadCpuTimeNs(threading::current_thread_system_id());
+    const uint64_t guest_cpu_ns = scheduler->TakeBusiestDispatchCpuNs();
+    const double fps = 1e9 / double(std::max(frame_ns, uint64_t(1)));
+    if (last_gpu_cpu_ns) {
+      arbiter_fps_ += (fps - arbiter_fps_) * 0.1;
+      const uint32_t limit = ComputeEffectiveThrottleHz(
+          cvars::framerate_limit, cvars::smart_30fps_lock);
+      PrimeArbiterInput input;
+      input.target_fps = limit ? limit : 60;
+      input.fps = arbiter_fps_;
+      input.gpu_busy_ns = PrimeCoreArbiter::GpuBusyNs(
+          arbiter_gpu_cpu_ns_ - last_gpu_cpu_ns, frame_ns, wait_ns);
+      input.guest_busy_ns = guest_cpu_ns;
+      decision = prime_core_arbiter_.EvaluateFrame(topology, input);
+      if (decision.changed) {
+        XELOGI(
+            "PrimeCoreArbiter: {} on the Prime core at {:.1f} fps, busy {:.1f} "
+            "ms on GPU Commands and {:.1f} ms on the guest CPU",
+            decision.owner == PrimeOwner::kGpuCommands ? "GPU Commands"
+                                                       : "guest CPU",
+            input.fps, input.gpu_busy_ns / 1e6, input.guest_busy_ns / 1e6);
+      }
+    } else {
+      arbiter_fps_ = fps;
+    }
+  } else {
+    arbiter_gpu_cpu_ns_ = 0;
+    prime_core_arbiter_.Reset();
+  }
+
+  // Also now and then: moving the process between cpusets (to the background
+  // and back) makes older kernels forget the affinities.
+  const bool restrict = decision.owner != PrimeOwner::kNone;
+  if (restrict != arbiter_affinity_set_ || decision.changed ||
+      (restrict && ++arbiter_frames_since_set_ >= 600)) {
+    arbiter_affinity_set_ = restrict;
+    arbiter_frames_since_set_ = 0;
+    gpu_thread->set_affinity_mask(decision.gpu_affinity_mask);
+    scheduler->SetDispatchAffinity(decision.guest_affinity_mask);
+  }
 }
 
 void CommandProcessor::OnResume() { ResetFrameStatsAfterResume(); }
@@ -1116,6 +1156,20 @@ void PollPm4OptimizationProperties() {
       cvars::pm4_indirect_buffer_cache = enabled;
       XELOGI("debug.xendroid.pm4_ib_cache: pm4_indirect_buffer_cache = {}",
              enabled);
+    }
+  }
+}
+
+// Read at run time by the wait helper of the A64 backend, and when it compiles a
+// function for whether to call the helper.
+void PollSpinParkProperty() {
+  char value[PROP_VALUE_MAX] = {};
+  if (__system_property_get("debug.xendroid.spin_park", value) > 0 &&
+      value[0] >= '0' && value[0] <= '3') {
+    const int32_t mode = value[0] - '0';
+    if (cvars::spin_park_mode != mode) {
+      cvars::spin_park_mode = mode;
+      XELOGI("debug.xendroid.spin_park: spin_park_mode = {}", mode);
     }
   }
 }
@@ -1229,13 +1283,15 @@ void CommandProcessor::BinTracePoll() {
   }
   PollPm4OptimizationProperties();
   PollLateSwapProperty();
-  // Read by the spin_park_guest_functions wait helper at run time.
-  if (__system_property_get("debug.xendroid.spin_park", value) > 0 &&
-      value[0] >= '0' && value[0] <= '2') {
-    const int32_t mode = value[0] - '0';
-    if (cvars::spin_park_mode != mode) {
-      cvars::spin_park_mode = mode;
-      XELOGI("debug.xendroid.spin_park: spin_park_mode = {}", mode);
+  PollSpinParkProperty();
+  // Read at each swap.
+  if (__system_property_get("debug.xendroid.prime_core_arbiter", value) > 0 &&
+      (value[0] == '0' || value[0] == '1')) {
+    const bool enabled = value[0] == '1';
+    if (cvars::prime_core_arbiter != enabled) {
+      cvars::prime_core_arbiter = enabled;
+      XELOGI("debug.xendroid.prime_core_arbiter: prime_core_arbiter = {}",
+             enabled);
     }
   }
   // Read by the Audio Worker per pump.
@@ -2062,12 +2118,12 @@ void CommandProcessor::ThrottlePresentation() {
       last_swap_time_ = ui::vulkan::ComputeNextThrottleAnchorTicks(
           last_swap_time_, current_time, target_duration_ticks, zerofg_active,
           late_swap_enabled);
-      arbiter_throttle_ns_ += FrameStatsNow() - throttle_begin_ns;
+      arbiter_wait_ns_ += FrameStatsNow() - throttle_begin_ns;
       return;
     }
     if (slice.action == ThrottleSliceAction::kInterrupt) {
       last_swap_time_ = current_time;
-      arbiter_throttle_ns_ += FrameStatsNow() - throttle_begin_ns;
+      arbiter_wait_ns_ += FrameStatsNow() - throttle_begin_ns;
       return;
     }
     if (slice.action == ThrottleSliceAction::kSleepSlice) {
@@ -2105,28 +2161,14 @@ void CommandProcessor::WorkerThreadMain() {
   }
   worker_ready_event_->Set();
 
-  {
-    const auto& topo = GetHostCpuTopology();
-    if (topo.valid() && !cvars::ignore_thread_affinities &&
-        worker_thread_ && worker_thread_->thread()) {
-      uint64_t gpu_mask = 0;
-      uint64_t guest_mask = 0;
-      PrimeCoreArbiter::ComputeMasks(topo, PrimeOwner::kGpuCommandProcessor,
-                                     &gpu_mask, &guest_mask);
-      PublishPrimeAffinityMasks(gpu_mask, guest_mask,
-                                PrimeOwner::kGpuCommandProcessor);
-      if (gpu_mask != 0) {
-        worker_thread_->thread()->set_affinity_mask(gpu_mask);
-      }
-    }
-  }
-
 #if defined(__ANDROID__)
   int32_t& last_logged_nice = GpuCommandsLastLoggedNiceState();
   last_logged_nice = 0;
   PollGpuThreadNiceProperty();
   PollPm4OptimizationProperties();
   PollLateSwapProperty();
+  // Before the title's code is compiled.
+  PollSpinParkProperty();
   ApplyGpuCommandsThreadNice(last_logged_nice);
   auto nice_reapply_last = std::chrono::steady_clock::now();
 #endif
@@ -2169,7 +2211,7 @@ void CommandProcessor::WorkerThreadMain() {
       // We've run out of commands to execute.
       // We spin here waiting for new ones, as the overhead of waiting on our
       // event is too high.
-      const uint64_t fs_stall_begin = FrameStatsNow();
+      const uint64_t fs_stall_begin = FrameWaitBegin();
       PrepareForWait();
       uint32_t loop_count = 0;
       do {
@@ -2194,13 +2236,11 @@ void CommandProcessor::WorkerThreadMain() {
                 read_ptr_index_ == write_ptr_index));
       ReturnFromWait();
       ResetStrictZpdIdleTimer();
-      {
+      if (fs_stall_begin) {
         const uint64_t stall_ns = FrameStatsNow() - fs_stall_begin;
+        frame_time_stats_.stall_ns += stall_ns;
+        frame_hint_wait_ns_ += stall_ns;
         arbiter_wait_ns_ += stall_ns;
-        if (cvars::log_gpu_frame_time_breakdown || cvars::gpu_performance_hint) {
-          frame_time_stats_.stall_ns += stall_ns;
-          frame_hint_wait_ns_ += stall_ns;
-        }
       }
       if (!worker_running_ ||
           has_pending_fns_.load(std::memory_order_acquire)) {
@@ -2815,18 +2855,8 @@ void CommandProcessor::HandleSpecialRegisterWrite(uint32_t index,
         }
       } break;
 
-      case kRegRbbmPerfCounter0Select:
-      case kRegRbbmPerfCounter1Select:
-      case kRegRbbmPerfCounter0Low:
-      case kRegRbbmPerfCounter0Hi:
-      case kRegRbbmPerfCounter1Low:
-      case kRegRbbmPerfCounter1Hi:
-      case kRegD1GrphPrimarySurfaceAddress:
-      case kRegD1GrphUpdate:
-      case kRegDcLutAutofill: {
-        if (graphics_system_) {
-          graphics_system_->OnGpuRegisterWritten(index, value);
-        }
+      case XE_GPU_REG_CP_PERFMON_CNTL: {
+        graphics_system_->WritePerfmonControl(value);
       } break;
     }
   }
@@ -2847,12 +2877,9 @@ void CommandProcessor::WriteRegister(uint32_t index, uint32_t value) {
 
     unsigned expr = (index - XE_GPU_REG_SCRATCH_REG0 < 8) |
                     (index == XE_GPU_REG_COHER_STATUS_HOST) |
+                    (index == XE_GPU_REG_CP_PERFMON_CNTL) |
                     ((index - XE_GPU_REG_DC_LUT_RW_INDEX) <=
-                     (XE_GPU_REG_DC_LUT_30_COLOR - XE_GPU_REG_DC_LUT_RW_INDEX)) |
-                    RbbmPerfCounterState::IsPerfCounterReg(index) |
-                    (index == kRegDcLutAutofill) |
-                    (index == kRegD1GrphUpdate) |
-                    (index == kRegD1GrphPrimarySurfaceAddress);
+                     (XE_GPU_REG_DC_LUT_30_COLOR - XE_GPU_REG_DC_LUT_RW_INDEX));
     // chrispy: reordered for msvc branch probability (assumes if is taken and
     // else is not)
     if (XE_LIKELY(expr == 0)) {
