@@ -11657,7 +11657,13 @@ bool VulkanCommandProcessor::IssueCopy() {
       // trigger vkGetFenceStatus polling. When readback_resolve_sync=false,
       // CPU-read resolves take this async path and still hold guest signals
       // until the readback drains.
-      if (cpu_read_observed) {
+      // Resolves below the read-watch threshold are never CPU-read-observed
+      // (their pages are not watched), but they are still copied after every
+      // resolve: the data must reach guest RAM before the guest can consume
+      // the result, so a guest fence or interrupt issued after such a resolve
+      // has to wait for its async copy too (Fable II's 4 KB morph mip
+      // resolves at 0x12704000).
+      if (cpu_read_observed || written_length < uma_arm_min_bytes) {
         uma_readback_signal_submission_ =
             std::max(uma_readback_signal_submission_, resolve_submission);
       }
