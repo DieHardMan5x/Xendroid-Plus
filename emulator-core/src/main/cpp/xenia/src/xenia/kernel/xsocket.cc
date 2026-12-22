@@ -33,6 +33,7 @@
 #include "xenia/kernel/xam/xam_module.h"
 #include "xenia/kernel/xboxkrnl/xboxkrnl_threading.h"
 #include "xenia/kernel/xevent.h"
+#include "xenia/kernel/xsocket_state.h"
 #include "xenia/kernel/xthread.h"
 
 DECLARE_bool(upnp);
@@ -2061,32 +2062,34 @@ bool XSocket::Save(ByteStream* stream) {
   if (!SaveObject(stream)) {
     return false;
   }
-  stream->Write<uint32_t>(static_cast<uint32_t>(af_));
-  stream->Write<uint32_t>(static_cast<uint32_t>(type_));
-  stream->Write<uint32_t>(static_cast<uint32_t>(proto_));
-  stream->Write<bool>(vdp_);
-  stream->Write<bool>(secure_);
-  stream->Write<bool>(bound_);
-  stream->Write<uint16_t>(bound_port_);
-  stream->Write<uint16_t>(host_bound_port_);
-  stream->Write<bool>(port_shifted_);
-  stream->Write<bool>(broadcast_socket_);
-  stream->Write<bool>(listening_);
-  stream->Write<uint32_t>(connect_error_);
-  stream->Write<bool>(shutdown_receive_);
-  stream->Write<bool>(shutdown_send_);
-  stream->Write<bool>(guest_non_blocking_);
-  stream->Write<uint32_t>(recv_timeout_ms_);
-  stream->Write<uint32_t>(send_timeout_ms_);
-  stream->Write<uint32_t>(XWSAGetLastError());
-  stream->Write<bool>(!socket_closed_);
-  stream->Write<uint32_t>(event_select_handle_);
-  stream->Write<uint32_t>(event_select_flags_);
+  XSocketState state;
+  state.address_family = static_cast<uint32_t>(af_);
+  state.type = static_cast<uint32_t>(type_);
+  state.protocol = static_cast<uint32_t>(proto_);
+  state.vdp = vdp_;
+  state.secure = secure_;
+  state.bound = bound_;
+  state.bound_port = bound_port_;
+  state.host_bound_port = host_bound_port_;
+  state.port_shifted = port_shifted_;
+  state.broadcast = broadcast_socket_;
+  state.listening = listening_;
+  state.connect_error = connect_error_;
+  state.shutdown_receive = shutdown_receive_;
+  state.shutdown_send = shutdown_send_;
+  state.non_blocking = guest_non_blocking_;
+  state.recv_timeout_ms = recv_timeout_ms_;
+  state.send_timeout_ms = send_timeout_ms_;
+  state.last_error = XWSAGetLastError();
+  state.is_open = !socket_closed_;
+  state.event_select_handle = event_select_handle_;
+  state.event_select_flags = event_select_flags_;
 
   {
     std::lock_guard<std::mutex> lock(incoming_packet_mutex_);
     std::queue<uint8_t*> copy = incoming_packets_;
-    stream->Write<uint32_t>(static_cast<uint32_t>(copy.size()));
+    state.packet_count = static_cast<uint32_t>(copy.size());
+    WriteXSocketState(stream, state);
     while (!copy.empty()) {
       auto* pkt = reinterpret_cast<const packet*>(copy.front());
       stream->Write<uint32_t>(pkt->src_ip);
@@ -2101,6 +2104,9 @@ bool XSocket::Save(ByteStream* stream) {
   return true;
 }
 
+static_assert(detail::kLastSavedObjectType ==
+              static_cast<uint32_t>(XObject::Type::Timer));
+
 object_ref<XSocket> XSocket::Restore(KernelState* kernel_state,
                                      ByteStream* stream) {
   auto sock = new XSocket();
@@ -2110,31 +2116,36 @@ object_ref<XSocket> XSocket::Restore(KernelState* kernel_state,
     return nullptr;
   }
 
-  sock->af_ = static_cast<AddressFamily>(stream->Read<uint32_t>());
-  sock->type_ = static_cast<Type>(stream->Read<uint32_t>());
-  sock->proto_ = static_cast<Protocol>(stream->Read<uint32_t>());
-  sock->vdp_ = stream->Read<bool>();
-  sock->secure_ = stream->Read<bool>();
-  sock->bound_ = stream->Read<bool>();
-  sock->bound_port_ = stream->Read<uint16_t>();
-  sock->host_bound_port_ = stream->Read<uint16_t>();
-  sock->port_shifted_ = stream->Read<bool>();
-  sock->broadcast_socket_ = stream->Read<bool>();
-  sock->listening_ = stream->Read<bool>();
-  sock->connect_error_ = stream->Read<uint32_t>();
-  sock->shutdown_receive_ = stream->Read<bool>();
-  sock->shutdown_send_ = stream->Read<bool>();
-  sock->guest_non_blocking_ = stream->Read<bool>();
-  sock->recv_timeout_ms_ = stream->Read<uint32_t>();
-  sock->send_timeout_ms_ = stream->Read<uint32_t>();
-  const uint32_t saved_err = stream->Read<uint32_t>();
-  XWSASetLastError(saved_err);
-  const bool is_open = stream->Read<bool>();
-  sock->pending_event_select_handle_ = stream->Read<uint32_t>();
-  sock->pending_event_select_flags_ = stream->Read<uint32_t>();
+  XSocketState state;
+  if (!ReadXSocketState(stream, systemlink::Enabled(), &state)) {
+    XELOGE("XSAV: no known layout for the socket at {}", stream->offset());
+    // The object table has it by now, and lets go of it when it is reset.
+    sock->socket_closed_ = true;
+    sock->Release();
+    return nullptr;
+  }
+  sock->af_ = static_cast<AddressFamily>(state.address_family);
+  sock->type_ = static_cast<Type>(state.type);
+  sock->proto_ = static_cast<Protocol>(state.protocol);
+  sock->vdp_ = state.vdp;
+  sock->secure_ = state.secure;
+  sock->bound_ = state.bound;
+  sock->bound_port_ = state.bound_port;
+  sock->host_bound_port_ = state.host_bound_port;
+  sock->port_shifted_ = state.port_shifted;
+  sock->broadcast_socket_ = state.broadcast;
+  sock->listening_ = state.listening;
+  sock->connect_error_ = state.connect_error;
+  sock->shutdown_receive_ = state.shutdown_receive;
+  sock->shutdown_send_ = state.shutdown_send;
+  sock->guest_non_blocking_ = state.non_blocking;
+  sock->recv_timeout_ms_ = state.recv_timeout_ms;
+  sock->send_timeout_ms_ = state.send_timeout_ms;
+  XWSASetLastError(state.last_error);
+  sock->pending_event_select_handle_ = state.event_select_handle;
+  sock->pending_event_select_flags_ = state.event_select_flags;
 
-  const uint32_t pkt_count = stream->Read<uint32_t>();
-  for (uint32_t i = 0; i < pkt_count; ++i) {
+  for (uint32_t i = 0; i < state.packet_count; ++i) {
     const uint32_t src_ip = stream->Read<uint32_t>();
     const uint16_t src_port = stream->Read<uint16_t>();
     const uint16_t data_len = stream->Read<uint16_t>();
@@ -2145,7 +2156,7 @@ object_ref<XSocket> XSocket::Restore(KernelState* kernel_state,
     sock->QueuePacket(src_ip, src_port, data.data(), data_len);
   }
 
-  if (is_open) {
+  if (state.is_open) {
     const bool was_bound = sock->bound_;
     const uint16_t saved_guest_port = sock->bound_port_;
     const uint16_t saved_host_port = sock->host_bound_port_;
