@@ -1330,6 +1330,8 @@ class VulkanCommandProcessor final : public CommandProcessor {
 
   void PrepareForWait() override;
   void PollCompletedSubmission() override;
+  // The same without querying the fences of the submissions after the specified.
+  void PollCompletedSubmissionUpTo(uint64_t last_submission);
 
   ui::vulkan::VulkanDevice* GetVulkanDevice() const {
     return static_cast<const ui::vulkan::VulkanProvider*>(
@@ -1889,10 +1891,12 @@ class VulkanCommandProcessor final : public CommandProcessor {
   // successfully, if it has failed, leaves it open.
   bool EndSubmission(bool is_swap);
   // TBDR-aware pass-boundary early submit (49f7b298d + ARMSX2 1d39ca93c + A5).
-  // Never splits an open render pass; arms early_submit_pending_ and flushes
-  // at the next natural pass boundary.
+  // Never splits an open render pass; arms early_submit_pending_, and the first
+  // draw to begin outside a pass flushes it. Not the end of the pass: whoever
+  // ends one goes on recording commands that have to be outside it.
   void EndSubmissionIfGpuStarved();
   bool FlushPendingEarlySubmitIfSafe();
+  TbdrEarlySubmitInput GetEarlySubmitInput(uint32_t threshold_draws) const;
   uint64_t GetInFlightSubmissionCount() const;
   // Checks if ending a submission right now would not cause potentially more
   // delay than it would reduce - such as when there are unfinished graphics
@@ -2344,11 +2348,8 @@ class VulkanCommandProcessor final : public CommandProcessor {
   bool early_submit_pending_ = false;
   bool is_mali_or_panvk_ = false;
   uint64_t last_mid_frame_submit_ns_ = 0;
-  bool inside_end_submission_ = false;
-  bool inside_submit_barriers_ = false;
-  bool inside_begin_render_pass_ = false;
-  bool inside_issue_copy_ = false;
-  bool inside_issue_draw_ = false;
+  // Whether querying a pending fence waits for it with this driver.
+  bool is_fence_status_query_blocking_ = false;
   // Host TID of the GPU Commands thread registered as pinned in
   // GuestScheduler's ADPF boost session on Android (BUG-16).
   int32_t gpu_commands_adpf_tid_ = 0;

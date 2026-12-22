@@ -652,14 +652,24 @@ void TestSourceContracts(const fs::path& repo_root) {
     const auto poll_pos =
         vk_cp_cc.find("void VulkanCommandProcessor::PollCompletedSubmission()");
     W7_3F_CHECK(poll_pos != std::string::npos);
-    const auto poll_end = vk_cp_cc.find("\n}", poll_pos);
+    const auto unbounded_end = vk_cp_cc.find("\n}", poll_pos);
+    W7_3F_CHECK(unbounded_end != std::string::npos);
+    // Every pending fence, through the bounded poll the early submission uses.
+    W7_3F_CHECK(vk_cp_cc.substr(poll_pos, unbounded_end - poll_pos)
+                    .find("PollCompletedSubmissionUpTo(UINT64_MAX);") !=
+                std::string::npos);
+    const auto bounded_pos = vk_cp_cc.find(
+        "void VulkanCommandProcessor::PollCompletedSubmissionUpTo(");
+    W7_3F_CHECK(bounded_pos != std::string::npos);
+    const auto poll_end = vk_cp_cc.find("\n}", bounded_pos);
     W7_3F_CHECK(poll_end != std::string::npos);
-    const std::string poll_body = vk_cp_cc.substr(poll_pos, poll_end - poll_pos);
-    // Must actually poll fences via UpdateCompletedSubmission(), NEVER
+    const std::string poll_body =
+        vk_cp_cc.substr(bounded_pos, poll_end - bounded_pos);
+    // Must actually poll fences via PollPendingFences(), NEVER
     // AwaitSubmissionAndUpdateCompleted(GetCompletedSubmission()) which
     // early-returns without polling any fence and causes 1000ms kMaxHold stalls.
-    const auto update_pos =
-        poll_body.find("completion_timeline_.UpdateCompletedSubmission();");
+    const auto update_pos = poll_body.find(
+        "completion_timeline_.PollPendingFences(last_submission);");
     const auto lost_pos = poll_body.find("IsLost()");
     const auto drain_pos = poll_body.find(
         "DrainCompletedUmaReadbacks(GetCompletedSubmission());");

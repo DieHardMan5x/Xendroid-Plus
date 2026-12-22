@@ -11,6 +11,7 @@
 #define XENIA_GPU_VULKAN_TBDR_EARLY_SUBMIT_H_
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 
@@ -19,10 +20,11 @@ namespace gpu {
 namespace vulkan {
 
 // TBDR-aware Pass-Boundary Early Submit (49f7b298d + ARMSX2 1d39ca93c + A5).
-// Never splits an active render pass on TBDR GPUs (Adreno/Mali/Xclipse).
-// Instead, arms `early_submit_pending_` and flushes at the next natural pass
-// boundary when the submission queue is not saturated and Mali/PanVK rate caps
-// permit.
+// A submission ended because the GPU is about to run out of work never splits
+// an active render pass on TBDR GPUs (Adreno/Mali/Xclipse). It arms
+// `early_submit_pending_` instead, and the first draw to begin outside a pass
+// ends it. The limits of draws a submission (ShouldSubmitAtDrawLimit) don't wait
+// for that. On Mali and PanVK, both keep to a number of submissions a second.
 static constexpr uint32_t kEarlySubmitMinDraws = 96u;
 static constexpr uint32_t kEarlySubmitMaxDraws = 512u;
 static constexpr uint32_t kEarlySubmitDefaultDraws = 128u;
@@ -35,8 +37,9 @@ static constexpr uint64_t kMaliPanvkMinMidFrameSubmitIntervalNs =
 // Closed-form spacing inspired by ARMSX2 1d39ca93c:
 //   N = clamp(sqrt(D * k_submit_us / w_wait_us), 96, 512)
 // where D is the moving average of draws per frame, k_submit_us is the CPU
-// submit/replay cost per kick in microseconds, and w_wait_us is the average
-// stall wait owed per unfinished draw in microseconds.
+// submit/replay cost per kick in microseconds, and w_wait_us is the stall wait
+// owed to each draw the GPU had not finished when the wait began, in
+// microseconds.
 inline uint32_t ComputeAdaptiveEarlySubmitThreshold(uint32_t frame_draws_avg,
                                                     double k_submit_us,
                                                     double w_wait_us) {
@@ -59,12 +62,10 @@ inline uint32_t ComputeAdaptiveEarlySubmitThreshold(uint32_t frame_draws_avg,
 
 class AdaptiveEarlySubmitPacer {
  public:
-  void Reset() {
-    frame_draws_ema_ = 0u;
-    submit_cost_ema_us_ = 0.0;
-    wait_per_draw_ema_us_ = 0.0;
-    had_wait_in_frame_ = false;
-  }
+  // More submissions than are ever awaited at once.
+  static constexpr uint64_t kSubmissionHistorySize = 256u;
+
+  void Reset() { *this = AdaptiveEarlySubmitPacer(); }
 
   void OnFrameEnd(uint32_t frame_draws) {
     if (frame_draws > 0u) {
@@ -75,10 +76,10 @@ class AdaptiveEarlySubmitPacer {
                                    4u)
                              : frame_draws;
     }
-    if (!had_wait_in_frame_ && wait_per_draw_ema_us_ > 0.0) {
-      wait_per_draw_ema_us_ *= 0.75;
-      if (wait_per_draw_ema_us_ < 0.01) {
-        wait_per_draw_ema_us_ = 0.0;
+    if (!had_wait_in_frame_ && wait_us_ > 0.0) {
+      wait_us_ *= 0.75;
+      if (wait_per_draw_us() < 0.01) {
+        wait_us_ = 0.0;
       }
     }
     had_wait_in_frame_ = false;
@@ -93,33 +94,67 @@ class AdaptiveEarlySubmitPacer {
                               : submit_us;
   }
 
+  // The draws a submission was ended with.
+  void RecordSubmission(uint64_t submission, uint32_t draws) {
+    submission_draws_[submission % kSubmissionHistorySize] = {submission,
+                                                              draws};
+  }
+
+  // The draws of the submissions after `completed`, up to `awaited`. `completed`
+  // as of the last query of the fences is enough: too many draws make a wait
+  // cheaper for each of them, and the submissions further apart.
+  uint32_t UnfinishedDraws(uint64_t completed, uint64_t awaited) const {
+    uint32_t draws = 0u;
+    for (const SubmissionDraws& entry : submission_draws_) {
+      if (entry.submission > completed && entry.submission <= awaited) {
+        draws += entry.draws;
+      }
+    }
+    return draws;
+  }
+
+  // A blocking wait and the draws unfinished when it began. The wait is owed to
+  // the draws only where at least half of the closest spacing of submissions was
+  // unfinished. With fewer, it's for work of its own (a resolve, a copy, the
+  // round trip of the fence), which no earlier submission moves ahead of it: it
+  // adds its draws, and not its time, so it doesn't buy submissions that can't
+  // shorten it (NoteReadbackWait in ARMSX2 1d39ca93c).
   void RecordWaitUs(double wait_us, uint32_t unfinished_draws) {
-    if (wait_us <= 0.0 || unfinished_draws == 0u) {
+    if (wait_us <= 0.0) {
       return;
     }
-    had_wait_in_frame_ = true;
-    const double sample = wait_us / static_cast<double>(unfinished_draws);
-    wait_per_draw_ema_us_ =
-        wait_per_draw_ema_us_ > 0.0
-            ? (wait_per_draw_ema_us_ * 0.875 + sample * 0.125)
-            : sample;
+    const bool is_owed_to_draws = unfinished_draws >= kEarlySubmitMinDraws / 2u;
+    wait_us_ = wait_us_ * 0.875 + (is_owed_to_draws ? wait_us : 0.0);
+    wait_draws_ = wait_draws_ * 0.875 + static_cast<double>(unfinished_draws);
+    had_wait_in_frame_ |= is_owed_to_draws;
   }
 
   uint32_t CurrentThresholdDraws() const {
     return ComputeAdaptiveEarlySubmitThreshold(
-        frame_draws_ema_, submit_cost_ema_us_, wait_per_draw_ema_us_);
+        frame_draws_ema_, submit_cost_ema_us_, wait_per_draw_us());
   }
 
-  bool HasWaitPressure() const { return wait_per_draw_ema_us_ > 0.0; }
+  bool HasWaitPressure() const { return wait_us_ > 0.0; }
   uint32_t frame_draws_ema() const { return frame_draws_ema_; }
   double submit_cost_ema_us() const { return submit_cost_ema_us_; }
-  double wait_per_draw_ema_us() const { return wait_per_draw_ema_us_; }
+  double wait_per_draw_us() const {
+    return wait_draws_ > 0.0 ? wait_us_ / wait_draws_ : 0.0;
+  }
 
  private:
+  struct SubmissionDraws {
+    uint64_t submission = 0u;
+    uint32_t draws = 0u;
+  };
+
   uint32_t frame_draws_ema_ = 0u;
   double submit_cost_ema_us_ = 0.0;
-  double wait_per_draw_ema_us_ = 0.0;
+  // Moving sums over the waits, an eighth to the newest: the time owed to draws,
+  // and the draws.
+  double wait_us_ = 0.0;
+  double wait_draws_ = 0.0;
   bool had_wait_in_frame_ = false;
+  std::array<SubmissionDraws, kSubmissionHistorySize> submission_draws_{};
 };
 
 struct TbdrEarlySubmitInput {
@@ -133,8 +168,6 @@ struct TbdrEarlySubmitInput {
   bool is_mali_or_panvk = false;
   uint64_t now_ns = 0u;
   uint64_t last_mid_frame_submit_ns = 0u;
-  bool check_stride = true;
-  bool in_resolve_coalesce = false;
 };
 
 enum class EarlySubmitDecision {
@@ -152,48 +185,58 @@ inline bool IsMaliPanvkMidFrameSubmitRateCapped(bool is_mali_or_panvk,
   return (now_ns - last_submit_ns) < kMaliPanvkMinMidFrameSubmitIntervalNs;
 }
 
-inline EarlySubmitDecision EvaluateEarlySubmit(const TbdrEarlySubmitInput& in) {
-  if (!in.submission_open || in.scratch_buffer_used ||
-      !in.can_end_immediately || in.in_resolve_coalesce) {
-    return EarlySubmitDecision::kSuppress;
-  }
-  if (in.in_flight_submissions >= kEarlySubmitMaxInFlight) {
-    return EarlySubmitDecision::kSuppress;
-  }
-  if (in.draws_since_submission < in.threshold_draws) {
-    return EarlySubmitDecision::kSuppress;
-  }
-  if (in.check_stride &&
-      (in.draws_since_submission % kEarlySubmitDrawsPerCheck) != 0u) {
-    return EarlySubmitDecision::kSuppress;
-  }
-  if (IsMaliPanvkMidFrameSubmitRateCapped(in.is_mali_or_panvk, in.now_ns,
-                                          in.last_mid_frame_submit_ns)) {
-    return EarlySubmitDecision::kSuppress;
-  }
-  if (in.in_render_pass) {
-    return EarlySubmitDecision::kArmPending;
-  }
-  return EarlySubmitDecision::kSubmitNow;
+// What ending a submission in the middle of a frame needs, whatever for.
+inline bool CanSubmitMidFrame(const TbdrEarlySubmitInput& in) {
+  return in.submission_open && !in.scratch_buffer_used &&
+         in.can_end_immediately &&
+         !IsMaliPanvkMidFrameSubmitRateCapped(in.is_mali_or_panvk, in.now_ns,
+                                              in.last_mid_frame_submit_ns);
 }
 
-inline bool ShouldFlushArmedEarlySubmit(
-    bool early_submit_pending, bool submission_open, bool in_render_pass,
-    bool scratch_buffer_used, bool can_end_immediately,
-    uint64_t in_flight_submissions, bool is_mali_or_panvk, uint64_t now_ns,
-    uint64_t last_mid_frame_submit_ns, bool in_resolve_coalesce = false) {
-  if (!early_submit_pending || !submission_open || in_render_pass ||
-      scratch_buffer_used || !can_end_immediately || in_resolve_coalesce) {
+// Whether the submission has the draws it may have at most (`threshold_draws`,
+// 0 for no limit): vulkan_mid_frame_submission_draws, or, for a few submissions
+// after the GPU was drained, vulkan_drained_submission_draws.
+inline bool ShouldSubmitAtDrawLimit(const TbdrEarlySubmitInput& in) {
+  return in.threshold_draws && in.draws_since_submission >= in.threshold_draws &&
+         CanSubmitMidFrame(in);
+}
+
+// Whether to end the submission because the GPU is about to run out of work.
+inline EarlySubmitDecision EvaluateEarlySubmit(const TbdrEarlySubmitInput& in) {
+  if (in.draws_since_submission < in.threshold_draws ||
+      in.draws_since_submission % kEarlySubmitDrawsPerCheck ||
+      in.in_flight_submissions >= kEarlySubmitMaxInFlight ||
+      !CanSubmitMidFrame(in)) {
+    return EarlySubmitDecision::kSuppress;
+  }
+  return in.in_render_pass ? EarlySubmitDecision::kArmPending
+                           : EarlySubmitDecision::kSubmitNow;
+}
+
+// `in_flight_submissions` is as of the last query of the fences, and nothing
+// makes one between two draws. Whether it alone keeps the submission from being
+// ended, which makes the fences worth a query (PollCompletedSubmission in
+// 49f7b298d).
+inline bool ShouldPollForEarlySubmit(const TbdrEarlySubmitInput& in,
+                                     bool poll_allowed) {
+  if (!poll_allowed || in.in_flight_submissions < kEarlySubmitMaxInFlight) {
     return false;
   }
-  if (in_flight_submissions >= kEarlySubmitMaxInFlight) {
-    return false;
-  }
-  if (IsMaliPanvkMidFrameSubmitRateCapped(is_mali_or_panvk, now_ns,
-                                          last_mid_frame_submit_ns)) {
-    return false;
-  }
-  return true;
+  TbdrEarlySubmitInput starved = in;
+  starved.in_flight_submissions = 0u;
+  return EvaluateEarlySubmit(starved) != EarlySubmitDecision::kSuppress;
+}
+
+// vulkan_early_submit_fence_poll: negative for where the query doesn't block.
+inline bool IsEarlySubmitPollAllowed(int32_t setting, bool fence_query_blocks) {
+  return setting < 0 ? !fence_query_blocks : setting != 0;
+}
+
+// The queue was looked at when arming, and only gets shorter until the
+// submission is ended.
+inline bool ShouldFlushArmedEarlySubmit(bool early_submit_pending,
+                                        const TbdrEarlySubmitInput& in) {
+  return early_submit_pending && !in.in_render_pass && CanSubmitMidFrame(in);
 }
 
 }  // namespace vulkan

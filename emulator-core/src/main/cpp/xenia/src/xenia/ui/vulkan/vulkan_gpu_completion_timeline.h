@@ -209,6 +209,9 @@ class VulkanGPUCompletionTimeline : public GPUCompletionTimeline {
                                  uint64_t* submit_host_ns_out = nullptr);
 
   void UpdateCompletedSubmission() override;
+  // Polls the pending fences in submission order, stopping at the first one
+  // that is not signaled or whose submission is past `last_submission`.
+  void PollPendingFences(uint64_t last_submission);
 
   // debug.xendroid.fence_collect experiment. A status poll of a still-pending
   // fence blocks until it retires on Turnip/kgsl, so an unbounded walk over
@@ -243,10 +246,6 @@ class VulkanGPUCompletionTimeline : public GPUCompletionTimeline {
   void UpdateCompletedSubmissionUpTo(uint64_t awaited_submission) override;
 
  private:
-  // Polls the pending fences in submission order, stopping at the first one
-  // that is not signaled or whose submission is past `last_submission`.
-  void PollPendingFences(uint64_t last_submission);
-
   inline static std::atomic<bool> bounded_collection_{false};
   DriverWaitStats driver_wait_stats_;
 

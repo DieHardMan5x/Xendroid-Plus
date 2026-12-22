@@ -23,6 +23,15 @@ std::string ReadSourceFile(const char* rel_path) {
   return ss.str();
 }
 
+// From the signature to the closing brace in the first column.
+std::string FunctionBody(const std::string& source, const char* signature) {
+  const size_t start = source.find(signature);
+  assert(start != std::string::npos);
+  const size_t end = source.find("\n}\n", start);
+  assert(end != std::string::npos);
+  return source.substr(start, end - start);
+}
+
 void TestAdaptiveThresholdFormula() {
   // Clamped lower bound: small D * k / w -> 96.
   assert(ComputeAdaptiveEarlySubmitThreshold(50u, 100.0, 2000.0) ==
@@ -39,6 +48,131 @@ void TestAdaptiveThresholdFormula() {
   pacer.RecordSubmitCostUs(500.0);
   pacer.RecordWaitUs(2500.0, 100u);  // wait_per_draw = 25 us
   assert(pacer.CurrentThresholdDraws() == 200u);
+}
+
+void TestWaitIsOwedToUnfinishedDraws() {
+  AdaptiveEarlySubmitPacer pacer;
+  pacer.OnFrameEnd(2000u);
+  pacer.RecordSubmitCostUs(500.0);
+  pacer.RecordSubmission(7u, 1200u);
+  pacer.RecordSubmission(8u, 800u);
+  assert(pacer.UnfinishedDraws(6u, 8u) == 2000u);
+  assert(pacer.UnfinishedDraws(7u, 8u) == 800u);
+  assert(pacer.UnfinishedDraws(8u, 8u) == 0u);
+  // Never recorded.
+  assert(pacer.UnfinishedDraws(8u, 9u) == 0u);
+
+  // 50 ms for 2000 draws is 25 us a draw: sqrt(2000 * 500 / 25) = 200.
+  pacer.RecordWaitUs(50000.0, pacer.UnfinishedDraws(6u, 8u));
+  assert(pacer.CurrentThresholdDraws() == 200u);
+
+  // A wait with next to no draws unfinished is for a resolve, a copy or the
+  // fence itself. No spacing of the draws shortens it, so it doesn't ask for
+  // closer submissions.
+  pacer.RecordWaitUs(4000.0, 3u);
+  assert(pacer.CurrentThresholdDraws() == 200u);
+  AdaptiveEarlySubmitPacer only_own_work;
+  only_own_work.OnFrameEnd(2000u);
+  only_own_work.RecordSubmitCostUs(500.0);
+  only_own_work.RecordWaitUs(4000.0, 3u);
+  assert(!only_own_work.HasWaitPressure());
+  assert(only_own_work.CurrentThresholdDraws() == kEarlySubmitMaxDraws);
+
+  // What a submission was recorded with is kept for as many as can be in
+  // flight, and the slot of an old one isn't mistaken for it.
+  const uint64_t later = 7u + AdaptiveEarlySubmitPacer::kSubmissionHistorySize;
+  pacer.RecordSubmission(later, 50u);
+  assert(pacer.UnfinishedDraws(6u, 8u) == 800u);
+  assert(pacer.UnfinishedDraws(later - 1u, later) == 50u);
+
+  // Frames without a wait let the price of one fade.
+  for (uint32_t i = 0; i < 64u; ++i) {
+    pacer.OnFrameEnd(2000u);
+  }
+  assert(!pacer.HasWaitPressure());
+}
+
+TbdrEarlySubmitInput ReadyInput(uint32_t draws, uint32_t threshold_draws) {
+  TbdrEarlySubmitInput in{};
+  in.submission_open = true;
+  in.can_end_immediately = true;
+  in.draws_since_submission = draws;
+  in.threshold_draws = threshold_draws;
+  in.now_ns = 100'000'000ULL;
+  return in;
+}
+
+// vulkan_mid_frame_submission_draws and vulkan_drained_submission_draws bound
+// how much of a frame the GPU gets at once. Neither the queue nor the pass has a
+// say: 11.8 -> 19.6 fps in Need for Speed: Most Wanted after a drain is with the
+// passes split, and 15.3 fps with the submissions 100 draws further apart.
+void TestDrawLimitDependsOnNeitherQueueNorPass() {
+  TbdrEarlySubmitInput in = ReadyInput(1300u, 1300u);
+  in.in_flight_submissions = 5u;
+  in.in_render_pass = true;
+  assert(EvaluateEarlySubmit(in) == EarlySubmitDecision::kSuppress);
+  assert(ShouldSubmitAtDrawLimit(in));
+
+  // Every draw past the limit, not one in 16.
+  in.draws_since_submission = 1301u;
+  assert(ShouldSubmitAtDrawLimit(in));
+  in.draws_since_submission = 1299u;
+  assert(!ShouldSubmitAtDrawLimit(in));
+  // 0 - one submission a frame.
+  in.threshold_draws = 0u;
+  assert(!ShouldSubmitAtDrawLimit(in));
+
+  in = ReadyInput(1300u, 1300u);
+  in.submission_open = false;
+  assert(!ShouldSubmitAtDrawLimit(in));
+  in = ReadyInput(1300u, 1300u);
+  in.scratch_buffer_used = true;
+  assert(!ShouldSubmitAtDrawLimit(in));
+  in = ReadyInput(1300u, 1300u);
+  in.can_end_immediately = false;
+  assert(!ShouldSubmitAtDrawLimit(in));
+
+  // The 30 a second of Mali and PanVK hold for it too.
+  in = ReadyInput(1300u, 1300u);
+  in.is_mali_or_panvk = true;
+  in.last_mid_frame_submit_ns = in.now_ns - 10'000'000ULL;
+  assert(!ShouldSubmitAtDrawLimit(in));
+  in.last_mid_frame_submit_ns = in.now_ns - 40'000'000ULL;
+  assert(ShouldSubmitAtDrawLimit(in));
+}
+
+// The completed submission is only known as of the last query of the fences.
+void TestFencesAreQueriedOnlyWhenTheQueueDecides() {
+  TbdrEarlySubmitInput in = ReadyInput(128u, 96u);
+  in.in_render_pass = true;
+  in.in_flight_submissions = 2u;
+  assert(ShouldPollForEarlySubmit(in, /*poll_allowed=*/true));
+  assert(!ShouldPollForEarlySubmit(in, /*poll_allowed=*/false));
+  // Already known to be starved.
+  in.in_flight_submissions = 1u;
+  assert(!ShouldPollForEarlySubmit(in, true));
+  // Ruled out by something else, so the answer wouldn't matter.
+  in = ReadyInput(129u, 96u);
+  in.in_flight_submissions = 2u;
+  assert(!ShouldPollForEarlySubmit(in, true));
+  in = ReadyInput(80u, 96u);
+  in.in_flight_submissions = 2u;
+  assert(!ShouldPollForEarlySubmit(in, true));
+  in = ReadyInput(128u, 96u);
+  in.in_flight_submissions = 2u;
+  in.can_end_immediately = false;
+  assert(!ShouldPollForEarlySubmit(in, true));
+
+  // Querying a pending fence blocks until it retires with Turnip on kgsl, so
+  // there it's only done when asked for.
+  assert(IsFenceStatusQueryBlocking(kVkDriverIdMesaTurnip));
+  assert(!IsFenceStatusQueryBlocking(kVkDriverIdMesaPanvk));
+  assert(!IsFenceStatusQueryBlocking(8u));  // Qualcomm proprietary.
+  assert(!IsFenceStatusQueryBlocking(9u));  // Arm proprietary.
+  assert(IsEarlySubmitPollAllowed(-1, false));
+  assert(!IsEarlySubmitPollAllowed(-1, true));
+  assert(!IsEarlySubmitPollAllowed(0, false));
+  assert(IsEarlySubmitPollAllowed(1, true));
 }
 
 void TestTbdrPassBoundaryGateAndRateCap() {
@@ -75,19 +209,26 @@ void TestTbdrPassBoundaryGateAndRateCap() {
   in.in_flight_submissions = 1u;
   assert(EvaluateEarlySubmit(in) == EarlySubmitDecision::kSubmitNow);
 
-  // 6) Armed pending flush waits until render pass closes + scratch clear +
-  // safe + queue < 2.
-  assert(!ShouldFlushArmedEarlySubmit(true, true, /*in_rp=*/true, false, true,
-                                      0u, false, 100'000'000ULL, 0u));
-  assert(!ShouldFlushArmedEarlySubmit(true, true, false, /*scratch=*/true, true,
-                                      0u, false, 100'000'000ULL, 0u));
-  assert(!ShouldFlushArmedEarlySubmit(true, true, false, false, /*can=*/false,
-                                      0u, false, 100'000'000ULL, 0u));
-  assert(!ShouldFlushArmedEarlySubmit(true, true, false, false, true,
-                                      /*in_flight=*/2u, false, 100'000'000ULL,
-                                      0u));
-  assert(ShouldFlushArmedEarlySubmit(true, true, false, false, true, 1u, false,
-                                     100'000'000ULL, 0u));
+  // 6) What was armed goes out as soon as the pass is over, the scratch buffer
+  // is free and ending the submission is safe.
+  TbdrEarlySubmitInput armed = ReadyInput(128u, 96u);
+  assert(ShouldFlushArmedEarlySubmit(true, armed));
+  assert(!ShouldFlushArmedEarlySubmit(false, armed));
+  armed.in_render_pass = true;
+  assert(!ShouldFlushArmedEarlySubmit(true, armed));
+  armed = ReadyInput(128u, 96u);
+  armed.scratch_buffer_used = true;
+  assert(!ShouldFlushArmedEarlySubmit(true, armed));
+  armed = ReadyInput(128u, 96u);
+  armed.can_end_immediately = false;
+  assert(!ShouldFlushArmedEarlySubmit(true, armed));
+  armed = ReadyInput(128u, 96u);
+  armed.submission_open = false;
+  assert(!ShouldFlushArmedEarlySubmit(true, armed));
+  armed = ReadyInput(128u, 96u);
+  armed.is_mali_or_panvk = true;
+  armed.last_mid_frame_submit_ns = armed.now_ns - 10'000'000ULL;
+  assert(!ShouldFlushArmedEarlySubmit(true, armed));
 
   // 7) Mali/PanVK mid-frame submit cap <= 30/s (33.33ms interval).
   const uint64_t t0 = 1'000'000'000ULL;
@@ -113,6 +254,10 @@ void TestMaliPanvkQuirksClassification() {
   assert(IsPanvkPreV10OrPreCsf("Mali-G57", "panvk v7", false));
   // Modern PanVK v10+ CSF GPUs (G710, G715, Immortalis, etc.).
   assert(!IsPanvkPreV10OrPreCsf("Mali-G710", "Mesa 25.0 panvk", false));
+  // The G310 and the G510 are v10 as well: GPU_PROD_ID_MAKE(10, 4) and (10, 3)
+  // in drivers/gpu/drm/panthor/panthor_hw.c of Linux.
+  assert(!IsPanvkPreV10OrPreCsf("Mali-G310", "Mesa 25.0 panvk", false));
+  assert(!IsPanvkPreV10OrPreCsf("Mali-G510", "Mesa 25.0 panvk", false));
   assert(!IsPanvkPreV10OrPreCsf("Immortalis-G715", "Mesa panvk CSF", false));
 
   // Pre-v10 PanVK disables push descriptors and normalizes mixed load ops.
@@ -144,16 +289,51 @@ void TestSourceContracts() {
       "vulkan_command_processor.cc");
   assert(cp_h.find("starved_early_submits") != std::string::npos);
   assert(cp_h.find("early_submit_pending_") != std::string::npos);
-  assert(cp_h.find("inside_issue_draw_") != std::string::npos);
   assert(cp_cc.find("EndSubmissionIfGpuStarved") != std::string::npos);
   assert(cp_cc.find("FlushPendingEarlySubmitIfSafe") != std::string::npos);
   assert(cp_cc.find("mali_quirks.allow_push_descriptor") != std::string::npos);
-  assert(cp_cc.find("!inside_issue_draw_") != std::string::npos);
+
+  // Whoever ends a pass goes on recording outside it (clearing the counter of
+  // an occlusion query, the dispatches of a memory export batch), so the end of
+  // a pass must not end the submission. The next draw does, before its setup.
+  const std::string end_render_pass =
+      FunctionBody(cp_cc, "void VulkanCommandProcessor::EndRenderPass() {");
+  assert(end_render_pass.find("in_render_pass_ = false;") != std::string::npos);
+  assert(end_render_pass.find("EarlySubmit") == std::string::npos);
+  assert(end_render_pass.find("EndSubmission") == std::string::npos);
+
+  // The limit of draws ends the submission where it's reached, and the cap on
+  // render passes isn't waited out by a submit armed for the end of the pass.
+  const std::string issue_draw_body =
+      FunctionBody(cp_cc, "bool VulkanCommandProcessor::IssueDraw(");
+  const size_t limit_pos = issue_draw_body.find("ShouldSubmitAtDrawLimit(");
+  assert(limit_pos != std::string::npos);
+  assert(issue_draw_body.find("EndSubmission(false);", limit_pos) !=
+         std::string::npos);
+  assert(issue_draw_body.find("MaybeSplitSubmissionForRenderPasses();") !=
+         std::string::npos);
+  assert(issue_draw_body.find("!early_submit_pending_") == std::string::npos);
+
+  // A wait is owed to the draws it waited for, not to those recorded since.
+  const std::string check_completion = FunctionBody(
+      cp_cc,
+      "void VulkanCommandProcessor::CheckSubmissionCompletionAndDeviceLoss(");
+  assert(check_completion.find("RecordWaitUs(") != std::string::npos);
+  assert(check_completion.find("draws_since_submission_") == std::string::npos);
+
+  // The fences are queried before a full queue rules an early submit out.
+  const std::string starved = FunctionBody(
+      cp_cc, "void VulkanCommandProcessor::EndSubmissionIfGpuStarved() {");
+  const size_t poll_pos = starved.find("PollCompletedSubmissionUpTo(");
+  const size_t evaluate_pos = starved.find("EvaluateEarlySubmit(");
+  assert(poll_pos != std::string::npos);
+  assert(evaluate_pos != std::string::npos);
+  assert(poll_pos < evaluate_pos);
 
   // P1-1: Within IssueDraw, FlushPendingEarlySubmitIfSafe must run only at the
-  // start (outside render pass, before ScopedBoolFlagGuard issue_draw_guard,
-  // UseSampler / render_target_cache_->Update / ConfigureShaderObjects /
-  // ConfigurePipeline) and never after pipeline or shader-object configuration.
+  // start (outside render pass, before UseSampler / render_target_cache_->Update
+  // / ConfigureShaderObjects / ConfigurePipeline) and never after pipeline or
+  // shader-object configuration.
   const size_t issue_draw_start =
       cp_cc.find("bool VulkanCommandProcessor::IssueDraw(");
   assert(issue_draw_start != std::string::npos);
@@ -167,28 +347,22 @@ void TestSourceContracts() {
   const size_t early_guard_pos =
       issue_draw.find("if (early_submit_pending_ && !in_render_pass_)");
   const size_t flush_pos = issue_draw.find("FlushPendingEarlySubmitIfSafe()");
-  const size_t draw_guard_pos =
-      issue_draw.find("ScopedBoolFlagGuard issue_draw_guard(inside_issue_draw_)");
   const size_t use_sampler_pos = issue_draw.find("UseSampler(");
   const size_t rtc_update_pos = issue_draw.find("render_target_cache_->Update(");
   const size_t cfg_so_pos = issue_draw.find("ConfigureShaderObjects(");
   const size_t cfg_pso_pos = issue_draw.find("ConfigurePipeline(");
   assert(early_guard_pos != std::string::npos);
   assert(flush_pos != std::string::npos);
-  assert(draw_guard_pos != std::string::npos);
   assert(use_sampler_pos != std::string::npos);
   assert(rtc_update_pos != std::string::npos);
   assert(cfg_so_pos != std::string::npos);
   assert(cfg_pso_pos != std::string::npos);
   assert(early_guard_pos < flush_pos);
-  assert(flush_pos < draw_guard_pos);
-  assert(draw_guard_pos < use_sampler_pos);
-  assert(draw_guard_pos < rtc_update_pos);
-  assert(draw_guard_pos < cfg_so_pos);
-  assert(draw_guard_pos < cfg_pso_pos);
-  assert(issue_draw.find("FlushPendingEarlySubmitIfSafe", cfg_so_pos) ==
-         std::string::npos);
-  assert(issue_draw.find("FlushPendingEarlySubmitIfSafe", cfg_pso_pos) ==
+  assert(flush_pos < use_sampler_pos);
+  assert(flush_pos < rtc_update_pos);
+  assert(flush_pos < cfg_so_pos);
+  assert(flush_pos < cfg_pso_pos);
+  assert(issue_draw.find("FlushPendingEarlySubmitIfSafe", flush_pos + 1) ==
          std::string::npos);
   assert(issue_draw.find("if (early_submit_pending_)") == std::string::npos);
 }
@@ -197,6 +371,9 @@ void TestSourceContracts() {
 
 int main() {
   TestAdaptiveThresholdFormula();
+  TestWaitIsOwedToUnfinishedDraws();
+  TestDrawLimitDependsOnNeitherQueueNorPass();
+  TestFencesAreQueriedOnlyWhenTheQueueDecides();
   TestTbdrPassBoundaryGateAndRateCap();
   TestMaliPanvkQuirksClassification();
   TestSourceContracts();

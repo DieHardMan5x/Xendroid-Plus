@@ -425,6 +425,15 @@ DEFINE_int32(
     "(debug.xendroid.drained_submit_draws on Android).",
     "GPU");
 
+DEFINE_int32(
+    vulkan_early_submit_fence_poll, -1,
+    "Whether to query the fences before a full queue keeps the submission being "
+    "recorded from being ended early for a GPU about to run out of work: 0 - "
+    "no, only what the waits of the frame tell is known, 1 - yes, -1 - yes "
+    "unless the driver waits for a pending fence when queried, as Turnip does "
+    "on kgsl. Read per draw (debug.xendroid.early_submit_poll on Android).",
+    "GPU");
+
 // A9 (dfdx047/Xenolith 823363049): submission budget & command cap for Qualcomm
 // proprietary drivers (avoids kgsl ~2 s timeout and -12 ringbuffer OOM).
 DEFINE_int32(
@@ -999,6 +1008,20 @@ void PollDebugPropertyOverrides(CommandProcessor& command_processor) {
           draws);
     }
   }
+  // Fence queries for the early submits (-1 = where they don't block), read per
+  // draw.
+  char early_poll_value[PROP_VALUE_MAX] = {};
+  if (__system_property_get("debug.xendroid.early_submit_poll",
+                            early_poll_value) > 0) {
+    const int32_t early_poll = std::clamp(std::atoi(early_poll_value), -1, 1);
+    if (cvars::vulkan_early_submit_fence_poll != early_poll) {
+      cvars::vulkan_early_submit_fence_poll = early_poll;
+      XELOGI(
+          "debug.xendroid.early_submit_poll: vulkan_early_submit_fence_poll = "
+          "{}",
+          early_poll);
+    }
+  }
   // none | uma | fast | all, read per resolve.
   char readback_value[PROP_VALUE_MAX] = {};
   if (__system_property_get("debug.xendroid.readback_resolve",
@@ -1119,13 +1142,6 @@ void PollDebugPropertyOverrides(CommandProcessor& command_processor) {
   }
 #endif
 }
-
-struct ScopedBoolFlagGuard {
-  bool& flag;
-  bool previous;
-  explicit ScopedBoolFlagGuard(bool& f) : flag(f), previous(f) { flag = true; }
-  ~ScopedBoolFlagGuard() { flag = previous; }
-};
 
 inline uint64_t SteadyNowNs() {
   return static_cast<uint64_t>(
@@ -1695,10 +1711,15 @@ void VulkanCommandProcessor::PollCompletedSubmission() {
   // poll (UpdateCompletedSubmission -> PollPendingFences). Await-based helpers
   // early-return when completed >= awaited without probing any fence, which
   // would starve held guest signals until PerformHeldSignals' 1s kMaxHold.
+  PollCompletedSubmissionUpTo(UINT64_MAX);
+}
+
+void VulkanCommandProcessor::PollCompletedSubmissionUpTo(
+    uint64_t last_submission) {
   if (device_lost_) {
     return;
   }
-  completion_timeline_.UpdateCompletedSubmission();
+  completion_timeline_.PollPendingFences(last_submission);
   const ui::vulkan::VulkanDevice* const vulkan_device = GetVulkanDevice();
   if ((vulkan_device && vulkan_device->IsLost()) ||
       completion_timeline_.HasWorkerSubmitError()) {
@@ -2109,6 +2130,8 @@ bool VulkanCommandProcessor::SetupContext() {
       device_properties.maliDriverMajor, device_properties.maliDriverMinor,
       is_job_manager, panvk_pre_v10_or_pre_csf, panvk_safe_quirks);
   is_mali_or_panvk_ = is_proprietary_mali || device_properties.isPanvk;
+  is_fence_status_query_blocking_ =
+      IsFenceStatusQueryBlocking(uint32_t(device_properties.driverID));
   if (device_properties.isPanvk && !mali_quirks.allow_push_descriptor) {
     XELOGI(
         "Vulkan: disabling VK_KHR_push_descriptor on PanVK (pre_v10={}, "
@@ -7086,7 +7109,6 @@ void VulkanCommandProcessor::ClosePrePassSpliceSegment() {
 bool VulkanCommandProcessor::SubmitBarriers(bool force_end_render_pass) {
   void* const barrier_caller = __builtin_return_address(0);
   assert_true(submission_open_);
-  ScopedBoolFlagGuard submit_barriers_guard(inside_submit_barriers_);
   if (memexport_compute_batch_.size && !memexport_batch_flushing_) {
     FlushMemExportBatch();
   }
@@ -7339,7 +7361,6 @@ void VulkanCommandProcessor::SubmitBarriersAndEnterRenderTargetCacheRenderPass(
     const VulkanRenderTargetCache::Framebuffer* framebuffer,
     bool minimal_rasterizer_discard_pass) {
   SCOPE_profile_cpu_f("gpu");
-  ScopedBoolFlagGuard begin_rp_guard(inside_begin_render_pass_);
   SubmitBarriers(false);
 
   const ui::vulkan::VulkanDevice* vulkan_device = GetVulkanDevice();
@@ -7504,7 +7525,6 @@ void VulkanCommandProcessor::SubmitBarriersAndEnterRenderTargetCacheRenderPass(
     const VulkanRenderTargetCache::Framebuffer* framebuffer,
     VkImageView transfer_dest_view, bool transfer_dest_is_depth) {
   SCOPE_profile_cpu_f("gpu");
-  ScopedBoolFlagGuard begin_rp_guard(inside_begin_render_pass_);
   SubmitBarriers(false);
 
   const ui::vulkan::VulkanDevice* vulkan_device = GetVulkanDevice();
@@ -7679,11 +7699,6 @@ void VulkanCommandProcessor::EndRenderPass() {
     texture_cache_->OnRenderPassEnded();
   }
   ClosePassTimestamp();
-  if (!inside_end_submission_ && !inside_submit_barriers_ &&
-      !inside_begin_render_pass_ && !inside_issue_copy_ &&
-      !inside_issue_draw_) {
-    FlushPendingEarlySubmitIfSafe();
-  }
 }
 
 VkDescriptorSet VulkanCommandProcessor::AllocateSingleTransientDescriptor(
@@ -8611,15 +8626,14 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
       !cvars::vulkan_placeholder_pipelines;
   // TBDR Pass-Boundary Gate: flush any armed early submit only before draw
   // setup (samplers, render targets, pipelines) and only when outside a render
-  // pass. If a render pass is still open, keep early_submit_pending_ armed so
-  // the natural EndRenderPass() or the next draw outside a pass flushes safely.
+  // pass. If a render pass is still open, keep early_submit_pending_ armed for
+  // the next draw outside a pass.
   if (early_submit_pending_ && !in_render_pass_) {
     FlushPendingEarlySubmitIfSafe();
     if (!submission_open_ && !BeginSubmission(true)) {
       return false;
     }
   }
-  ScopedBoolFlagGuard issue_draw_guard(inside_issue_draw_);
   for (uint32_t i = 0; i < 2; ++i) {
     if (!BeginSubmission(true)) {
       return false;
@@ -10989,27 +11003,14 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
           GetCurrentSubmission(), cvars::vulkan_mid_frame_submission_draws,
           cvars::vulkan_drained_submission_draws);
   EndSubmissionIfTooLarge();
-  const uint64_t now_ns = SteadyNowNs();
   if (submission_draws && draws_since_submission_ >= submission_draws) {
-    if (!IsMaliPanvkMidFrameSubmitRateCapped(is_mali_or_panvk_, now_ns,
-                                             last_mid_frame_submit_ns_) &&
-        submission_open_ && !scratch_buffer_used_ &&
-        CanEndSubmissionImmediately()) {
-      if (!in_render_pass_) {
-        if (EndSubmission(false)) {
-          last_mid_frame_submit_ns_ = SteadyNowNs();
-        }
-      } else {
-        // TBDR Pass-Boundary Gate: defer split until natural pass end.
-        early_submit_pending_ = true;
-      }
+    if (ShouldSubmitAtDrawLimit(GetEarlySubmitInput(submission_draws))) {
+      EndSubmission(false);
     }
   } else {
     EndSubmissionIfGpuStarved();
   }
-  if (submission_open_ && !early_submit_pending_) {
-    MaybeSplitSubmissionForRenderPasses();
-  }
+  MaybeSplitSubmissionForRenderPasses();
 
   return true;
 }
@@ -11025,49 +11026,67 @@ uint64_t VulkanCommandProcessor::GetInFlightSubmissionCount() const {
   return timeline_queued;
 }
 
-bool VulkanCommandProcessor::FlushPendingEarlySubmitIfSafe() {
-  const uint64_t now_ns = SteadyNowNs();
-  if (!ShouldFlushArmedEarlySubmit(
-          early_submit_pending_, submission_open_, in_render_pass_,
-          scratch_buffer_used_, CanEndSubmissionImmediately(),
-          GetInFlightSubmissionCount(), is_mali_or_panvk_, now_ns,
-          last_mid_frame_submit_ns_, inside_issue_copy_)) {
-    return false;
-  }
-  early_submit_pending_ = false;
-  if (!EndSubmission(false)) {
-    return false;
-  }
-  last_mid_frame_submit_ns_ = SteadyNowNs();
-  ++vk_frame_sync_stats_.starved_early_submits;
-  return true;
-}
-
-void VulkanCommandProcessor::EndSubmissionIfGpuStarved() {
-  const uint64_t now_ns = SteadyNowNs();
+TbdrEarlySubmitInput VulkanCommandProcessor::GetEarlySubmitInput(
+    uint32_t threshold_draws) const {
   TbdrEarlySubmitInput input;
   input.submission_open = submission_open_;
   input.in_render_pass = in_render_pass_;
   input.scratch_buffer_used = scratch_buffer_used_;
   input.can_end_immediately = CanEndSubmissionImmediately();
   input.draws_since_submission = draws_since_submission_;
-  input.threshold_draws = early_submit_pacer_.CurrentThresholdDraws();
+  input.threshold_draws = threshold_draws;
   input.in_flight_submissions = GetInFlightSubmissionCount();
   input.is_mali_or_panvk = is_mali_or_panvk_;
-  input.now_ns = now_ns;
+  input.now_ns = SteadyNowNs();
   input.last_mid_frame_submit_ns = last_mid_frame_submit_ns_;
-  input.check_stride = true;
-  input.in_resolve_coalesce = inside_issue_copy_;
+  return input;
+}
 
-  const EarlySubmitDecision decision = EvaluateEarlySubmit(input);
-  if (decision == EarlySubmitDecision::kArmPending) {
-    early_submit_pending_ = true;
-  } else if (decision == EarlySubmitDecision::kSubmitNow) {
-    early_submit_pending_ = false;
-    if (EndSubmission(false)) {
-      last_mid_frame_submit_ns_ = SteadyNowNs();
-      ++vk_frame_sync_stats_.starved_early_submits;
+bool VulkanCommandProcessor::FlushPendingEarlySubmitIfSafe() {
+  if (!ShouldFlushArmedEarlySubmit(early_submit_pending_,
+                                   GetEarlySubmitInput(0u))) {
+    return false;
+  }
+  if (!EndSubmission(false)) {
+    return false;
+  }
+  ++vk_frame_sync_stats_.starved_early_submits;
+  return true;
+}
+
+void VulkanCommandProcessor::EndSubmissionIfGpuStarved() {
+  // After every draw, so with as little as possible for most of them.
+  if (draws_since_submission_ < kEarlySubmitMinDraws ||
+      draws_since_submission_ % kEarlySubmitDrawsPerCheck) {
+    return;
+  }
+  TbdrEarlySubmitInput input =
+      GetEarlySubmitInput(early_submit_pacer_.CurrentThresholdDraws());
+  if (ShouldPollForEarlySubmit(
+          input,
+          IsEarlySubmitPollAllowed(cvars::vulkan_early_submit_fence_poll,
+                                   is_fence_status_query_blocking_))) {
+    // The GPU starves when only the newest submission may be unfinished. The
+    // newer fences have no say in it, and querying them could wait for the
+    // whole queue.
+    PollCompletedSubmissionUpTo(GetCurrentSubmission() -
+                                kEarlySubmitMaxInFlight);
+    if (device_lost_) {
+      return;
     }
+    input.in_flight_submissions = GetInFlightSubmissionCount();
+  }
+  switch (EvaluateEarlySubmit(input)) {
+    case EarlySubmitDecision::kSuppress:
+      break;
+    case EarlySubmitDecision::kArmPending:
+      early_submit_pending_ = true;
+      break;
+    case EarlySubmitDecision::kSubmitNow:
+      if (EndSubmission(false)) {
+        ++vk_frame_sync_stats_.starved_early_submits;
+      }
+      break;
   }
 }
 
@@ -11576,7 +11595,6 @@ bool VulkanCommandProcessor::IssueCopy() {
 #if XE_GPU_FINE_GRAINED_DRAW_SCOPES
   SCOPE_profile_cpu_f("gpu");
 #endif  // XE_GPU_FINE_GRAINED_DRAW_SCOPES
-  ScopedBoolFlagGuard resolve_coalesce_guard(inside_issue_copy_);
   PassEndReasonScope pass_end_reason_scope(*this, PassEndReason::kResolve);
 
   if (!BeginSubmission(true)) {
@@ -13098,8 +13116,9 @@ void VulkanCommandProcessor::CheckSubmissionCompletionAndDeviceLoss(
     completion_timeline_.AwaitSubmissionAndUpdateCompleted(await_submission);
     const uint64_t t1 = FrameStatsNow();
     if (await_submission > completed_before && t1 > t0) {
-      early_submit_pacer_.RecordWaitUs(double(t1 - t0) * 1e-3,
-                                        std::max(draws_since_submission_, 1u));
+      early_submit_pacer_.RecordWaitUs(
+          double(t1 - t0) * 1e-3, early_submit_pacer_.UnfinishedDraws(
+                                      completed_before, await_submission));
     }
     if (memexport_await_reason_ && memexport_log_left_) {
       --memexport_log_left_;
@@ -13305,8 +13324,9 @@ void VulkanCommandProcessor::CheckSubmissionCompletionAndDeviceLoss(
     if (t0) {
       const uint64_t t1 = SteadyNowNs();
       if (t1 > t0) {
-        early_submit_pacer_.RecordWaitUs(double(t1 - t0) * 1e-3,
-                                          std::max(draws_since_submission_, 1u));
+        early_submit_pacer_.RecordWaitUs(
+            double(t1 - t0) * 1e-3, early_submit_pacer_.UnfinishedDraws(
+                                        completed_before, await_submission));
       }
     }
     if (frame_timestamp_mapping_) {
@@ -14304,7 +14324,6 @@ void VulkanCommandProcessor::ExecuteAndSubmitChunkOnWorker(
 }
 
 bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
-  ScopedBoolFlagGuard end_sub_guard(inside_end_submission_);
   early_submit_pending_ = false;
   const uint64_t submit_begin_ns = SteadyNowNs();
   PassEndReasonScope pass_end_reason_scope(*this, PassEndReason::kSubmission);
@@ -14425,6 +14444,8 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
 
       SubmissionWork submission_work = submission_work_;
       submission_work.draws = draws_since_submission_;
+      early_submit_pacer_.RecordSubmission(submission_index,
+                                           draws_since_submission_);
       submission_work_ = SubmissionWork();
       draws_since_submission_ = 0;
       render_passes_since_submission_ = 0;
@@ -14711,6 +14732,8 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
       current_submission_has_deferred_pipelines_ = false;
       SubmissionWork submission_work = submission_work_;
       submission_work.draws = draws_since_submission_;
+      early_submit_pacer_.RecordSubmission(submission_index,
+                                           draws_since_submission_);
       submission_work_ = SubmissionWork();
       draws_since_submission_ = 0;
       render_passes_since_submission_ = 0;

@@ -507,8 +507,9 @@ inline bool IsPanvkV9OrNewer(const char* device_name, const char* driver_info) {
 }
 
 // Distinguishes pre-v10 / pre-CSF PanVK GPUs (Bifrost v6/v7, Valhall v9 JM such
-// as Mali-G77/G78/G57/G68/G310/G510, or Job-Manager indirect limit <= 1) from
-// PanVK v10+ CSF GPUs (G610/G615/G620/G625/G710/G715/G720/G725/G925/Immortalis).
+// as Mali-G77/G78/G57/G68, or Job-Manager indirect limit <= 1) from PanVK v10+
+// CSF GPUs (G310/G510/G610/G615/G620/G625/G710/G715/G720/G725/G925/Immortalis).
+// The G310 and the G510 are v10 in pan_model.c of Mesa and panthor_hw.c of Linux.
 inline bool IsPanvkPreV10OrPreCsf(const char* device_name,
                                    const char* driver_info,
                                    bool is_job_manager) {
@@ -516,8 +517,8 @@ inline bool IsPanvkPreV10OrPreCsf(const char* device_name,
     return true;
   }
   static constexpr const char* kPreV10Tokens[] = {
-      "bifrost", "g31", "g51", "g52", "g57", "g68", "g71", "g72",
-      "g76",     "g77", "g78", "g310", "g510", "v6", "v7", "v9",
+      "bifrost", "g31", "g51", "g52", "g57", "g68", "g71",
+      "g72",     "g76", "g77", "g78", "v6",  "v7",  "v9",
   };
   for (const char* tok : kPreV10Tokens) {
     if (ContainsTokenCaseInsensitive(device_name, tok) ||
@@ -526,8 +527,8 @@ inline bool IsPanvkPreV10OrPreCsf(const char* device_name,
     }
   }
   static constexpr const char* kV10PlusCsfTokens[] = {
-      "csf",  "immortalis", "g610", "g615", "g620", "g625",
-      "g710", "g715",       "g720", "g725", "g925",
+      "csf",  "immortalis", "g310", "g510", "g610", "g615", "g620",
+      "g625", "g710",       "g715", "g720", "g725", "g925",
   };
   for (const char* tok : kV10PlusCsfTokens) {
     if (ContainsTokenCaseInsensitive(device_name, tok) ||
@@ -537,6 +538,13 @@ inline bool IsPanvkPreV10OrPreCsf(const char* device_name,
   }
   return !(ContainsArchVersionAtLeast(device_name, 10u) ||
            ContainsArchVersionAtLeast(driver_info, 10u));
+}
+
+// Whether vkGetFenceStatus of a pending fence waits for it to retire rather than
+// answering right away, as with Turnip on the kgsl kernel interface (see
+// GPUCompletionTimeline::AwaitSubmissionAndUpdateCompleted).
+inline bool IsFenceStatusQueryBlocking(uint32_t driver_id) {
+  return driver_id == kVkDriverIdMesaTurnip;
 }
 
 // Restricts VK_EXT_descriptor_buffer to Mesa PanVK v9+ (Valhall/5th-Gen).
