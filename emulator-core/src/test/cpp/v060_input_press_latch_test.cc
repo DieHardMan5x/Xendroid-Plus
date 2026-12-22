@@ -134,10 +134,12 @@ void TestIndependentPerButtonTtlAndReservedMask() {
 void TestSourceContracts(const fs::path& cpp_dir) {
   const std::string input_cc =
       ReadText(cpp_dir / "xenia/src/xenia/hid/input_system.cc");
-  V060_INP_CHECK(input_cc.find("DEFINE_bool(\n    input_press_latch, true,") !=
-                     std::string::npos ||
-                 input_cc.find("DEFINE_bool(input_press_latch") !=
-                     std::string::npos);
+  // Outside of the namespaces, as the declaration the driver uses: inside
+  // xe::hid it defines xe::hid::cvars::input_press_latch, and libe.so doesn't
+  // link.
+  const size_t definition = input_cc.find("\n    input_press_latch, true,");
+  V060_INP_CHECK(definition != std::string::npos);
+  V060_INP_CHECK(definition < input_cc.find("\nnamespace xe {"));
 
   const std::string android_drv =
       ReadText(cpp_dir / "xe_android_input_driver.cpp");

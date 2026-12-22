@@ -24,17 +24,18 @@
 #include "xenia/hid/portal/hardware_portal.h"
 #endif  // XE_PLATFORM_WIN32
 
-namespace xe {
-namespace hid {
-
-DEFINE_bool(vibration, true, "Toggle controller vibration.", "HID");
-
+// Declared in the header, so not in xe::hid::cvars as the ones below.
 DEFINE_bool(
     input_press_latch, true,
     "Latch rapid digital button presses between XInputGetState polls for up "
     "to 100 ms (1 guest read) so quick taps at 20-30 FPS are not dropped "
     "without sticking in paused menus.",
     "HID");
+
+namespace xe {
+namespace hid {
+
+DEFINE_bool(vibration, true, "Toggle controller vibration.", "HID");
 
 DEFINE_double(left_stick_deadzone_percentage, 0.0,
               "Defines deadzone level for left stick. Allowed range [0.0-1.0].",
