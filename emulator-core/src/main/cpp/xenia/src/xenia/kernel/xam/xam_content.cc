@@ -254,13 +254,9 @@ dword_result_t XamContentCreateEnumeratorInternal_entry(
     }
   };
 
-  if (!device_info || device_info->device_id == DummyDeviceId::HDD) {
-    append_device_content(DummyDeviceId::HDD);
-  }
-
-  if (cvars::mount_memory_unit &&
-      (!device_info || device_info->device_id == DummyDeviceId::MU)) {
-    append_device_content(DummyDeviceId::MU);
+  for (const DummyDeviceId dev_id : CollectInstalledContentDevices(
+           device_info, cvars::mount_memory_unit)) {
+    append_device_content(dev_id);
   }
 
   if (!device_info || device_info->device_id == DummyDeviceId::ODD) {

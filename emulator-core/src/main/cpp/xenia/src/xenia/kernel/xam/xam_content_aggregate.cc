@@ -7,6 +7,7 @@
  ******************************************************************************
  */
 
+#include "xenia/base/cvar.h"
 #include "xenia/base/logging.h"
 #include "xenia/base/math.h"
 #include "xenia/base/string_util.h"
@@ -14,10 +15,13 @@
 #include "xenia/kernel/user_module.h"
 #include "xenia/kernel/util/shim_utils.h"
 #include "xenia/kernel/xam/xam_content_device.h"
+#include "xenia/kernel/xam/xam_content_device_util.h"
 #include "xenia/kernel/xam/xam_private.h"
 #include "xenia/kernel/xenumerator.h"
 #include "xenia/vfs/file.h"
 #include "xenia/xbox.h"
+
+DECLARE_bool(mount_memory_unit);
 
 namespace xe {
 namespace kernel {
@@ -103,22 +107,22 @@ dword_result_t XamContentAggregateCreateEnumerator_entry(qword_t xuid,
   const XContentType content_type_enum =
       static_cast<XContentType>(content_type.value());
 
-  if (!device_info || device_info->device_type == DeviceType::HDD) {
-    // Fetch any alternate title IDs defined in the XEX header
-    // (used by games to load saves from other titles, etc)
-    std::vector<uint32_t> title_ids{title_id ? title_id.value()
-                                             : kCurrentlyRunningTitleId};
-    auto exe_module = kernel_state()->GetExecutableModule();
-    if (exe_module && exe_module->xex_module()) {
-      const auto& alt_ids = exe_module->xex_module()->opt_alternate_title_ids();
-      std::copy(alt_ids.cbegin(), alt_ids.cend(),
-                std::back_inserter(title_ids));
-    }
+  // Fetch any alternate title IDs defined in the XEX header
+  // (used by games to load saves from other titles, etc)
+  std::vector<uint32_t> title_ids{title_id ? title_id.value()
+                                           : kCurrentlyRunningTitleId};
+  auto exe_module = kernel_state()->GetExecutableModule();
+  if (exe_module && exe_module->xex_module()) {
+    const auto& alt_ids = exe_module->xex_module()->opt_alternate_title_ids();
+    std::copy(alt_ids.cbegin(), alt_ids.cend(), std::back_inserter(title_ids));
+  }
 
+  for (const DummyDeviceId dev_id : CollectInstalledContentDevices(
+           device_info, cvars::mount_memory_unit)) {
     for (const auto& title_id : title_ids) {
       // Get all content data.
       auto content_datas = kernel_state()->content_manager()->ListContent(
-          static_cast<uint32_t>(DummyDeviceId::HDD),
+          static_cast<uint32_t>(dev_id),
           xuid == -1 ? 0 : static_cast<uint64_t>(xuid), title_id,
           content_type_enum);
       for (const auto& content_data : content_datas) {

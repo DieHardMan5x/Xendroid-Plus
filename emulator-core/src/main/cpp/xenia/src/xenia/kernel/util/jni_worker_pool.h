@@ -38,10 +38,7 @@ class NativeWorkerPool {
   NativeWorkerPool(const NativeWorkerPool&) = delete;
   NativeWorkerPool& operator=(const NativeWorkerPool&) = delete;
 
-  bool IsCurrentThreadWorker() const {
-    const auto& active = ActivePoolsForThisThread();
-    return std::find(active.begin(), active.end(), this) != active.end();
-  }
+  bool IsCurrentThreadWorker() const { return CurrentThreadPool() == this; }
 
   template <typename Fn, typename FallbackFn>
   auto RunOrFallback(Fn&& fn, FallbackFn&& fallback)
@@ -134,9 +131,12 @@ class NativeWorkerPool {
   }
 
  private:
-  static std::vector<const NativeWorkerPool*>& ActivePoolsForThisThread() {
-    thread_local std::vector<const NativeWorkerPool*> active_pools;
-    return active_pools;
+  // The pool the current thread is a worker of. Only a pointer, as MinGW (the
+  // unit tests on Windows) destroys a thread's thread_local objects after
+  // freeing them.
+  static const NativeWorkerPool*& CurrentThreadPool() {
+    thread_local const NativeWorkerPool* pool = nullptr;
+    return pool;
   }
 
   void EnsureStartedLocked() {
@@ -150,8 +150,7 @@ class NativeWorkerPool {
   }
 
   void WorkerLoop() {
-    auto& active = ActivePoolsForThisThread();
-    active.push_back(this);
+    CurrentThreadPool() = this;
     if (on_thread_start_) {
       on_thread_start_();
     }
@@ -174,10 +173,6 @@ class NativeWorkerPool {
 
     if (on_thread_exit_) {
       on_thread_exit_();
-    }
-    auto it = std::find(active.begin(), active.end(), this);
-    if (it != active.end()) {
-      active.erase(it);
     }
   }
 

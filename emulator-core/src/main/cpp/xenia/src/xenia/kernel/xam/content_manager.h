@@ -382,6 +382,8 @@ class ContentManager {
   bool IsRootTaken(const std::string_view root_name) const;
   // Whether content is mounted under |root_name| (such as "UPDATE").
   bool IsRootOpen(const std::string_view root_name);
+  // Whether the content mounted under |root_name| is on the Memory Unit.
+  bool IsRootOnMemoryUnit(const std::string_view root_name);
   void CloseOpenedFilesFromContent(const ContentPackage& package);
   void ClosePackagesByTypeForRestore(XContentType content_type);
   void CloseSavedGamePackagesForRestore();

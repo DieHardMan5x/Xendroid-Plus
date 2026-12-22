@@ -79,6 +79,21 @@ inline std::vector<const DummyDeviceInfo*> CollectStorageDevices(
   return devices;
 }
 
+// The devices to list installed content from, in order. A null |device_info|
+// stands for all of them. The disc's content isn't installed.
+inline std::vector<DummyDeviceId> CollectInstalledContentDevices(
+    const DummyDeviceInfo* device_info, bool mount_memory_unit) {
+  std::vector<DummyDeviceId> devices;
+  if (!device_info || device_info->device_type == DeviceType::HDD) {
+    devices.emplace_back(DummyDeviceId::HDD);
+  }
+  if (mount_memory_unit &&
+      (!device_info || device_info->device_type == DeviceType::MU)) {
+    devices.emplace_back(DummyDeviceId::MU);
+  }
+  return devices;
+}
+
 inline bool ResolveContentDeviceRootPath(uint32_t device_id,
                                          bool mount_memory_unit,
                                          std::string_view title_mount_path,

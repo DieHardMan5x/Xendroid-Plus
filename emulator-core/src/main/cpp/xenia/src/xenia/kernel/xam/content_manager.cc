@@ -1284,6 +1284,13 @@ bool ContentManager::IsRootOpen(const std::string_view root_name) {
   return open_packages_.count(string_key_insensitive(root_name)) != 0;
 }
 
+bool ContentManager::IsRootOnMemoryUnit(const std::string_view root_name) {
+  auto global_lock = global_critical_region_.Acquire();
+  const auto it = open_packages_.find(string_key_insensitive(root_name));
+  return it != open_packages_.end() &&
+         IsMemoryUnitDevice(it->second->GetPackageContentData().device_id);
+}
+
 void ContentManager::CloseOpenedFilesFromContent(
     const ContentPackage& package) {
   // TODO(Gliniak): Cleanup this code to care only about handles

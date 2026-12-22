@@ -3,17 +3,15 @@
 // - A9 (#195 Fight Night Champion): Dummy MU (DummyDeviceId::MU = 3,
 //   DeviceType::MU, 512 MiB) + \MU\Content\ and mu0\ routing via production
 //   xam_content_device_util.h when mount_memory_unit is enabled, keeping HDD at
-//   index 0.
-// - A10 (#169 Crackdown): Production FloatingPointSavePool
-//   (fpu_save_pool.h) with bit-exact f[0..31] + FPSCR preservation, thread-exit
-//   slot release, dead-thread reclamation, and session reset.
+//   index 0. Both content enumerators list the same devices.
+// - A10 (#169 Crackdown): KeSaveFloatingPointState and
+//   KeRestoreFloatingPointState take no argument and keep f0 to f31 in the
+//   current guest thread (has207/xenia-edge 80f2b535e).
 
 #include <algorithm>
-#include <array>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
-#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -21,22 +19,17 @@
 #include <vector>
 
 #include "xenia/kernel/xam/xam_content_device_util.h"
-#include "xenia/kernel/xboxkrnl/fpu_save_pool.h"
 
 namespace {
 
 namespace fs = std::filesystem;
+using xe::kernel::xam::CollectInstalledContentDevices;
 using xe::kernel::xam::CollectStorageDevices;
 using xe::kernel::xam::DeviceType;
 using xe::kernel::xam::DummyDeviceId;
 using xe::kernel::xam::ResolveContentDeviceRootPath;
 using xe::kernel::xam::ResolveDeviceVolumePath;
 using xe::kernel::xam::ResolveDummyDeviceInfo;
-using xe::kernel::xboxkrnl::FloatingPointSavePool;
-using xe::kernel::xboxkrnl::GlobalFloatingPointSavePool;
-using xe::kernel::xboxkrnl::kMaxFloatingPointSaveSlots;
-using xe::kernel::xboxkrnl::ReleaseFloatingPointSaveSlotsForThread;
-using xe::kernel::xboxkrnl::ResetFloatingPointSaveSlots;
 
 #define V060_XAM_FPU_CHECK(cond)                                            \
   do {                                                                      \
@@ -124,110 +117,103 @@ void TestMemoryUnitRoutingAndEnumeration() {
   V060_XAM_FPU_CHECK(!ResolveDeviceVolumePath(2u, true, true, &path_out));
 }
 
-void TestFloatingPointSavePoolAndCleanup() {
-  FloatingPointSavePool pool;
-  std::array<double, 32> f = {};
-  uint32_t fpscr = 0x80000003u;  // FX + RN=3
-  const uint64_t neg_zero_bits = 0x8000000000000000ULL;
-  const uint64_t qnan_payload_bits = 0x7FF8000012345678ULL;
-  std::memcpy(&f[0], &neg_zero_bits, sizeof(double));
-  std::memcpy(&f[1], &qnan_payload_bits, sizeof(double));
-  for (size_t i = 2; i < 32; ++i) {
-    f[i] = static_cast<double>(i) * 1.25;
+// A title finds the saves of another one, or its own, on every device it can
+// store them on, whichever enumerator it asks.
+void TestInstalledContentDevices() {
+  using Devices = std::vector<DummyDeviceId>;
+  constexpr DummyDeviceId kHdd = DummyDeviceId::HDD;
+  constexpr DummyDeviceId kMu = DummyDeviceId::MU;
+
+  // No device in particular: the HDD, then the Memory Unit if it's connected.
+  V060_XAM_FPU_CHECK(CollectInstalledContentDevices(nullptr, true) ==
+                     (Devices{kHdd, kMu}));
+  V060_XAM_FPU_CHECK(CollectInstalledContentDevices(nullptr, false) ==
+                     (Devices{kHdd}));
+
+  // Only the one asked for.
+  V060_XAM_FPU_CHECK(CollectInstalledContentDevices(
+                         ResolveDummyDeviceInfo(1u, true), true) ==
+                     (Devices{kHdd}));
+  V060_XAM_FPU_CHECK(CollectInstalledContentDevices(
+                         ResolveDummyDeviceInfo(3u, true), true) ==
+                     (Devices{kMu}));
+
+  // What is on the disc isn't installed.
+  V060_XAM_FPU_CHECK(CollectInstalledContentDevices(
+                         ResolveDummyDeviceInfo(2u, true), true)
+                         .empty());
+}
+
+// The text of a function, from its signature to its closing brace.
+std::string FunctionText(const std::string& source,
+                         const std::string& signature) {
+  const size_t begin = source.find(signature);
+  V060_XAM_FPU_CHECK(begin != std::string::npos);
+  const size_t end = source.find("\n}\n", begin);
+  V060_XAM_FPU_CHECK(end != std::string::npos);
+  return source.substr(begin, end - begin);
+}
+
+// The real exports take no argument: r3 is whatever the caller left there, so
+// treating it as a pointer writes over guest memory.
+void TestFpuExportsUseOnlyTheCurrentThread() {
+  const fs::path kernel =
+      ResolveWorktreeRoot() / "emulator-core/src/main/cpp/xenia/src/xenia/kernel";
+  const std::string misc = ReadText(kernel / "xboxkrnl/xboxkrnl_misc.cc");
+
+  const std::string save = FunctionText(
+      misc, "void KeSaveFloatingPointState_entry(const ppc_context_t& ctx) {");
+  const std::string restore = FunctionText(
+      misc,
+      "void KeRestoreFloatingPointState_entry(const ppc_context_t& ctx) {");
+  for (const std::string& body : {save, restore}) {
+    V060_XAM_FPU_CHECK(body.find("prcb_data.current_thread") !=
+                       std::string::npos);
+    V060_XAM_FPU_CHECK(body.find("r[3]") == std::string::npos);
+  }
+  V060_XAM_FPU_CHECK(save.find("kthread->fpu_context[i] = ctx->f[i];") !=
+                     std::string::npos);
+  V060_XAM_FPU_CHECK(restore.find("ctx->f[i] = kthread->fpu_context[i];") !=
+                     std::string::npos);
+
+  // The save area is where the console's kernel keeps it, and the structure
+  // keeps its size. The compiler checks both in the kernel's own build.
+  const std::string xthread_h = ReadText(kernel / "xthread.h");
+  V060_XAM_FPU_CHECK(
+      xthread_h.find("static_assert(offsetof(X_KTHREAD, fpu_context) == "
+                     "0x988);") != std::string::npos);
+  V060_XAM_FPU_CHECK(xthread_h.find("static_assert_size(X_KTHREAD, 0xAB0);") !=
+                     std::string::npos);
+
+  // No state is left on the host, which a save state wouldn't include.
+  V060_XAM_FPU_CHECK(!fs::exists(kernel / "xboxkrnl/fpu_save_pool.h"));
+  for (const char* file : {"xthread.cc", "kernel_state.cc"}) {
+    V060_XAM_FPU_CHECK(ReadText(kernel / file).find("FloatingPointSave") ==
+                       std::string::npos);
+  }
+}
+
+void TestEveryContentQueryKnowsTheMemoryUnit() {
+  const fs::path xam = ResolveWorktreeRoot() /
+                       "emulator-core/src/main/cpp/xenia/src/xenia/kernel/xam";
+  const std::string own = FunctionText(
+      ReadText(xam / "xam_content.cc"),
+      "dword_result_t XamContentCreateEnumeratorInternal_entry(");
+  const std::string aggregate = FunctionText(
+      ReadText(xam / "xam_content_aggregate.cc"),
+      "dword_result_t XamContentAggregateCreateEnumerator_entry(");
+  for (const std::string& body : {own, aggregate}) {
+    V060_XAM_FPU_CHECK(body.find("CollectInstalledContentDevices(\n") !=
+                           std::string::npos ||
+                       body.find("CollectInstalledContentDevices(device_info") !=
+                           std::string::npos);
+    V060_XAM_FPU_CHECK(body.find("DummyDeviceId::HDD") == std::string::npos);
   }
 
-  // Null guest address rejected cleanly.
-  uint32_t bad_cookie = 0;
-  V060_XAM_FPU_CHECK(!pool.Save(0, 100, fpscr, f.data(), &bad_cookie));
-
-  // Nested save (outer -> inner -> inner restore -> outer restore).
-  uint32_t outer_cookie = 0;
-  V060_XAM_FPU_CHECK(
-      pool.Save(0x82001000u, 100, fpscr, f.data(), &outer_cookie));
-  V060_XAM_FPU_CHECK(pool.ActiveSlotCount() == 1);
-
-  fpscr = 0x00000001u;
-  f[0] = 999.0;
-  f[1] = -42.0;
-
-  uint32_t inner_cookie = 0;
-  V060_XAM_FPU_CHECK(
-      pool.Save(0x82001010u, 100, fpscr, f.data(), &inner_cookie));
-  V060_XAM_FPU_CHECK(pool.ActiveSlotCount() == 2);
-  f[0] = 0.0;
-  f[1] = 0.0;
-  fpscr = 0;
-
-  // Wrong thread / wrong guest addr rejected.
-  V060_XAM_FPU_CHECK(
-      !pool.Restore(0x82001010u, 999, inner_cookie, &fpscr, f.data()));
-  V060_XAM_FPU_CHECK(
-      !pool.Restore(0x82001020u, 100, inner_cookie, &fpscr, f.data()));
-
-  // Restore inner -> restores 999.0, -42.0, fpscr=1.
-  V060_XAM_FPU_CHECK(
-      pool.Restore(0x82001010u, 100, inner_cookie, &fpscr, f.data()));
-  V060_XAM_FPU_CHECK(fpscr == 0x00000001u);
-  V060_XAM_FPU_CHECK(f[0] == 999.0 && f[1] == -42.0);
-  // Double-restore rejected.
-  V060_XAM_FPU_CHECK(
-      !pool.Restore(0x82001010u, 100, inner_cookie, &fpscr, f.data()));
-
-  // Restore outer -> bit-exact -0.0, NaN payload, and f[2..31], fpscr restored.
-  V060_XAM_FPU_CHECK(
-      pool.Restore(0x82001000u, 100, outer_cookie, &fpscr, f.data()));
-  V060_XAM_FPU_CHECK(fpscr == 0x80000003u);
-  V060_XAM_FPU_CHECK(pool.ActiveSlotCount() == 0);
-  uint64_t f0_bits = 0, f1_bits = 0;
-  std::memcpy(&f0_bits, &f[0], sizeof(uint64_t));
-  std::memcpy(&f1_bits, &f[1], sizeof(uint64_t));
-  V060_XAM_FPU_CHECK(f0_bits == neg_zero_bits);
-  V060_XAM_FPU_CHECK(f1_bits == qnan_payload_bits);
-  for (size_t i = 2; i < 32; ++i) {
-    V060_XAM_FPU_CHECK(f[i] == static_cast<double>(i) * 1.25);
-  }
-
-  // Thread-exit release and global ResetFloatingPointSaveSlots().
-  ResetFloatingPointSaveSlots();
-  uint32_t c1 = 0, c2 = 0, c3 = 0;
-  V060_XAM_FPU_CHECK(GlobalFloatingPointSavePool().Save(0x82002000u, 10, 1u,
-                                                        f.data(), &c1));
-  V060_XAM_FPU_CHECK(GlobalFloatingPointSavePool().Save(0x82002004u, 10, 2u,
-                                                        f.data(), &c2));
-  V060_XAM_FPU_CHECK(GlobalFloatingPointSavePool().Save(0x82002008u, 20, 3u,
-                                                        f.data(), &c3));
-  V060_XAM_FPU_CHECK(GlobalFloatingPointSavePool().ActiveSlotCount() == 3);
-  V060_XAM_FPU_CHECK(ReleaseFloatingPointSaveSlotsForThread(10) == 2);
-  V060_XAM_FPU_CHECK(GlobalFloatingPointSavePool().ActiveSlotCount() == 1);
-  V060_XAM_FPU_CHECK(!GlobalFloatingPointSavePool().Restore(
-      0x82002000u, 10, c1, &fpscr, f.data()));
-  V060_XAM_FPU_CHECK(GlobalFloatingPointSavePool().Restore(
-      0x82002008u, 20, c3, &fpscr, f.data()));
-  V060_XAM_FPU_CHECK(GlobalFloatingPointSavePool().ActiveSlotCount() == 0);
-
-  // Dead-thread reclamation when all 256 slots are exhausted.
-  for (uint32_t i = 0; i < static_cast<uint32_t>(kMaxFloatingPointSaveSlots);
-       ++i) {
-    uint32_t c = 0;
-    V060_XAM_FPU_CHECK(GlobalFloatingPointSavePool().Save(
-        0x82010000u + i * 4u, 1000u + i, i, f.data(), &c));
-  }
-  V060_XAM_FPU_CHECK(GlobalFloatingPointSavePool().ActiveSlotCount() ==
-                     kMaxFloatingPointSaveSlots);
-  // All threads alive (and caller 9999 holds none) -> must fail.
-  uint32_t c_full = 0;
-  V060_XAM_FPU_CHECK(!GlobalFloatingPointSavePool().Save(
-      0x82020000u, 9999u, 0u, f.data(), &c_full,
-      [](uint32_t) { return true; }));
-  // Reclaim dead threads (tags < 1010 treated as dead) -> succeeds and frees 10.
-  V060_XAM_FPU_CHECK(GlobalFloatingPointSavePool().Save(
-      0x82020000u, 9999u, 0u, f.data(), &c_full,
-      [](uint32_t tag) { return tag >= 1010u; }));
-  V060_XAM_FPU_CHECK(GlobalFloatingPointSavePool().ActiveSlotCount() ==
-                     kMaxFloatingPointSaveSlots - 9);
-
-  ResetFloatingPointSaveSlots();
-  V060_XAM_FPU_CHECK(GlobalFloatingPointSavePool().ActiveSlotCount() == 0);
+  // The volume of a save on the Memory Unit isn't the HDD's.
+  const std::string app = ReadText(xam / "apps/xam_app.cc");
+  V060_XAM_FPU_CHECK(app.find("IsRootOnMemoryUnit(data->root_name)") !=
+                     std::string::npos);
 }
 
 void TestKernelAndXamSourceContracts() {
@@ -248,16 +234,6 @@ void TestKernelAndXamSourceContracts() {
       root /
       "emulator-core/src/main/cpp/xenia/src/xenia/kernel/xam/"
       "content_manager.cc");
-  const std::string misc_cc = ReadText(
-      root /
-      "emulator-core/src/main/cpp/xenia/src/xenia/kernel/xboxkrnl/"
-      "xboxkrnl_misc.cc");
-  const std::string xthread_cc = ReadText(
-      root /
-      "emulator-core/src/main/cpp/xenia/src/xenia/kernel/xthread.cc");
-  const std::string kstate_cc = ReadText(
-      root /
-      "emulator-core/src/main/cpp/xenia/src/xenia/kernel/kernel_state.cc");
   const std::string tbl_inc = ReadText(
       root /
       "emulator-core/src/main/cpp/xenia/src/xenia/kernel/xboxkrnl/"
@@ -273,27 +249,10 @@ void TestKernelAndXamSourceContracts() {
                      std::string::npos);
   V060_XAM_FPU_CHECK(xam_content.find("ResolveDeviceVolumePath") !=
                      std::string::npos);
-  V060_XAM_FPU_CHECK(xam_content.find("DummyDeviceId::MU") !=
-                     std::string::npos);
   V060_XAM_FPU_CHECK(content_mgr_cc.find("mu_root_path_") != std::string::npos);
   V060_XAM_FPU_CHECK(content_mgr_cc.find("IsMemoryUnitDevice") !=
                      std::string::npos);
 
-  V060_XAM_FPU_CHECK(misc_cc.find("#if 0") == std::string::npos);
-  V060_XAM_FPU_CHECK(misc_cc.find("X_KFLOATING_SAVE") != std::string::npos);
-  V060_XAM_FPU_CHECK(misc_cc.find("GlobalFloatingPointSavePool") !=
-                     std::string::npos);
-  V060_XAM_FPU_CHECK(
-      xthread_cc.find("ReleaseFloatingPointSaveSlotsForThread") !=
-      std::string::npos);
-  V060_XAM_FPU_CHECK(kstate_cc.find("ResetFloatingPointSaveSlots") !=
-                     std::string::npos);
-  V060_XAM_FPU_CHECK(
-      misc_cc.find("DECLARE_XBOXKRNL_EXPORT1(KeSaveFloatingPointState, kNone, "
-                   "kImplemented)") != std::string::npos);
-  V060_XAM_FPU_CHECK(
-      misc_cc.find("DECLARE_XBOXKRNL_EXPORT1(KeRestoreFloatingPointState, "
-                   "kNone, kImplemented)") != std::string::npos);
   V060_XAM_FPU_CHECK(tbl_inc.find("KeSaveFloatingPointState") !=
                      std::string::npos);
   V060_XAM_FPU_CHECK(tbl_inc.find("KeRestoreFloatingPointState") !=
@@ -304,7 +263,9 @@ void TestKernelAndXamSourceContracts() {
 
 int main() {
   TestMemoryUnitRoutingAndEnumeration();
-  TestFloatingPointSavePoolAndCleanup();
+  TestInstalledContentDevices();
+  TestEveryContentQueryKnowsTheMemoryUnit();
+  TestFpuExportsUseOnlyTheCurrentThread();
   TestKernelAndXamSourceContracts();
   std::printf("v060_xam_mu_fpu_state_test: PASS\n");
   return 0;
