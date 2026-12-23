@@ -126,6 +126,7 @@ DECLARE_bool(skip_overwritten_transfers_cutout);
 DECLARE_bool(transfer_cleared_sources_as_clears);
 DECLARE_bool(host_alpha_to_coverage);
 DECLARE_bool(memexport_enable);
+DECLARE_bool(shared_memory_preserve_gpu_writes);
 DECLARE_bool(spirv_texture_sign_specialization);
 DECLARE_bool(spirv_texture_sign_specialization_used);
 DECLARE_bool(spirv_texture_fetch_constants_decoded);
@@ -888,6 +889,13 @@ void PollDebugPropertyOverrides(CommandProcessor& command_processor) {
   PollDebugPropertyOverride("debug.xendroid.memexport_barriers",
                             "vulkan_memexport_barriers_by_range",
                             cvars::vulkan_memexport_barriers_by_range);
+  // A/B switch for shared_memory_preserve_gpu_writes without a title restart
+  // (`adb shell setprop debug.xendroid.preserve_gpu_writes 1|0`). Read per CPU
+  // write to a GPU-written page (fault handler): 1 copies the GPU's bytes to
+  // guest memory before invalidation, 0 lets the CPU write invalidate it.
+  PollDebugPropertyOverride("debug.xendroid.preserve_gpu_writes",
+                            "shared_memory_preserve_gpu_writes",
+                            cvars::shared_memory_preserve_gpu_writes);
   // Read per exporting draw; one read back right away first reads back those
   // still pending.
   PollDebugPropertyOverride("debug.xendroid.memexport_deferred",
