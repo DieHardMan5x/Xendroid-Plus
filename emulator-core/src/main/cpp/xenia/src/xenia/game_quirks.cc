@@ -572,6 +572,18 @@ static const Quirk kQuirks[] = {
     // quantization in the pixel shader to avoid transparent/missing ground.
     {0x4D5307F1, "depth_float24_convert_in_pixel_shader", true,
      "float24 depth quantization prevents transparent terrain"},
+    // Fable II's memexport output (terrain tessellation, and the dog's skinned
+    // fur-shell vertices read by VS 7C5710DEF3EE33C4) is consumed only by
+    // later GPU draws, so with memexport_enable off it is never read back into
+    // guest RAM. The export range shares its first and last 4 KB pages with
+    // neighbouring data the game's CPU writes (each frame or two). Without
+    // preservation such a CPU write invalidates the whole page, and the next
+    // vertex-buffer request for the export range re-uploads the stale guest
+    // RAM over the fresh GPU-written output: the fur shells read corrupted
+    // vertices and stretch giant translucent/dark polygons across the screen
+    // for one frame (white bars at the lake, dark overlays in the cave).
+    {0x4D5307F1, "shared_memory_preserve_gpu_writes", true,
+     "CPU writes keep GPU-written memexport pages in guest memory"},
     // Spider-Man titles: screen-space / post-FX quads outside [0, 1] clip Z
     // require depth clamping rather than near/far clipping.
     {0x4156081C, "vulkan_depth_clamp_without_depth", true,
