@@ -546,7 +546,8 @@ def main() -> None:
 
     ensure_host_packages()
     env, jobs = build_env()
-    gradle_jvm = "-Dorg.gradle.jvmargs=-Xmx2g -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8"
+    # As in the CI: the Kotlin daemon compiles two variants at once in this heap.
+    gradle_jvm = "-Dorg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8"
 
     if args.mode == "sync-cache":
         persist_caches(tools_dir, cache_dir, args.force_refresh_sdk)
