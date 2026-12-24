@@ -199,6 +199,11 @@ class Ajustes2Shots {
         Fixture.settle(20)
         compose.waitForIdle()
         if (query != null) {
+            // By controller the search box only becomes a field once A is pressed on it.
+            if (mode == InputMode.CONTROLLER) {
+                compose.onNodeWithText(Fixture.context.getString(R.string.xd_set_search_in, ""), substring = true).performClick()
+                compose.waitForIdle()
+            }
             compose.onAllNodes(hasSetTextAction()).onFirst().performTextInput(query)
             compose.waitForIdle()
         }

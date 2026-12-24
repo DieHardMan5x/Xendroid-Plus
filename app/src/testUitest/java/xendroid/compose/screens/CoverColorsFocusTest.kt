@@ -59,7 +59,7 @@ class CoverColorsFocusTest {
     @Test fun coloursThatArriveLateKeepTheScreenAndItsFocus() {
         var cover by mutableStateOf<Color?>(null)
         var built = 0
-        compose.app(InputMode.CONTROLLER) {
+        compose.app(InputMode.CONTROLLER, keys = true) {
             val play = remember { FocusRequester() }
             WithCoverColors(cover, cover) {
                 DisposableEffect(Unit) { built++; onDispose { } }
@@ -80,7 +80,7 @@ class CoverColorsFocusTest {
     @Test fun aNewInterfaceSizeKeepsTheScreenAndItsFocus() {
         var scale by mutableStateOf(UiScale.DEFAULT)
         var built = 0
-        compose.app(InputMode.CONTROLLER) {
+        compose.app(InputMode.CONTROLLER, keys = true) {
             val pick = remember { FocusRequester() }
             xendroidTheme(scale = scale) {
                 DisposableEffect(Unit) { built++; onDispose { } }
@@ -119,7 +119,7 @@ class CoverColorsFocusTest {
         val container = AppContainer(Fixture.context)
         val vm = Fixture.library(container)
         val compress = container.gameCompressViewModelFactory().create(GameCompressViewModel::class.java)
-        compose.app(InputMode.CONTROLLER) {
+        compose.app(InputMode.CONTROLLER, keys = true) {
             GameLibraryScreen(vm, {}, {}, {}, {}, {}, { _, _, _, _ -> }, { _, _ -> }, { _, _ -> }, { _, _ -> }, {}, {}, {}, compress)
         }
         Fixture.settle()

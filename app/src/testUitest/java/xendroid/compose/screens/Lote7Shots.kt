@@ -57,7 +57,7 @@ class Lote7Shots {
     }
 
     private fun show(mode: InputMode, content: @Composable () -> Unit) {
-        compose.app(mode, content)
+        compose.app(mode, content = content)
         Fixture.settle(15)
         compose.waitForIdle()
     }

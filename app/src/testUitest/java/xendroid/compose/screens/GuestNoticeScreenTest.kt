@@ -178,6 +178,8 @@ class GuestNoticeScreenTest {
 
         // A second notice with the same words and a new id is shown again.
         compose.runOnIdle { notice = second }
+        // The change reaches the composition through the main looper, before the clock moves.
+        compose.waitForIdle()
         compose.mainClock.advanceTimeBy(500L)
         compose.waitForIdle()
         compose.onNodeWithText(ptTitle).assertIsDisplayed()
