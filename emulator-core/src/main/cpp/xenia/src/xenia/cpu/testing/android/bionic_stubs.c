@@ -55,3 +55,12 @@ int ASharedMemory_create(const char* n, size_t s) {
   }
   return fd;
 }
+
+// Only the frame generation of the Vulkan presenter asks for one.
+int AHardwareBuffer_allocate(const void* desc, void** out) {
+  (void)desc;
+  *out = NULL;
+  return -1;
+}
+
+void AHardwareBuffer_release(void* buffer) { (void)buffer; }
