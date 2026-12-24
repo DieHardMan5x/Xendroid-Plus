@@ -240,8 +240,11 @@ target_include_directories(emu PRIVATE
         xenia
         xenia/src
         xenia/third_party
+        xenia/third_party/Vulkan-Headers/include
         xenia/..
 )
+# As the core's own targets (xe_target_defaults) see vulkan.hpp.
+target_compile_definitions(emu PRIVATE VULKAN_HPP_NO_TO_STRING)
 
 target_link_libraries(emu
         PRIVATE
