@@ -166,8 +166,7 @@ void AchievementManager::ShowAchievementEarnedNotification(
     ui::AudioHelper::Instance().PlayAchievementSound();
 
     // Show notification
-    new ui::AchievementNotificationWindow(imgui_drawer, "Achievement unlocked",
-                                          description, 0, position);
+    ui::ShowAchievementNotification(imgui_drawer, description, 0, position);
   });
 }
 

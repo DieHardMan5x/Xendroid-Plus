@@ -988,11 +988,11 @@ X_RESULT KernelState::ApplyTitleUpdate(
     // prevent random message spam in case of loading/unloading.
     if (!GetExecutableModule()) {
       emulator_->display_window()->app_context().CallInUIThread([&]() {
-        new xe::ui::HostNotificationWindow(
-            emulator_->imgui_drawer(), "Warning!",
+        xe::ui::ShowHostNotification(
+            emulator_->imgui_drawer(),
+            xe::ui::HostNotificationMessage::kTitleUpdateMismatch, "Warning!",
             "Title Update signature doesn't match. This can cause unexpected "
-            "issues or crashes!",
-            0);
+            "issues or crashes!");
       });
     }
   }

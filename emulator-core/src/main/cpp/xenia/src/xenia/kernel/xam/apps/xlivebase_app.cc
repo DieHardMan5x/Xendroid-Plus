@@ -988,14 +988,10 @@ X_HRESULT XLiveBaseApp::XInviteSend(uint32_t buffer_ptr) {
     return deserialize_result;
   }
 
-  if (auto* drawer = kernel_state_->emulator()->imgui_drawer()) {
-    new xe::ui::HostNotificationWindow(
-        drawer, "Invites aren't supported!",
-        xe::to_utf8(unmarshaller.DisplayString()), 0);
-  } else {
-    XELOGW("Invites aren't supported: {}",
-           xe::to_utf8(unmarshaller.DisplayString()));
-  }
+  xe::ui::ShowHostNotification(
+      kernel_state_->emulator()->imgui_drawer(),
+      xe::ui::HostNotificationMessage::kInviteUnsupported,
+      "Invites aren't supported!", xe::to_utf8(unmarshaller.DisplayString()));
 
   return X_E_SUCCESS;
 }
@@ -1630,52 +1626,20 @@ X_HRESULT XLiveBaseApp::XStringVerify(uint32_t buffer_ptr) {
     return deserialize_result;
   }
 
-  // Xbox 360 STRING_VERIFY_RESPONSE uses natural 4-byte alignment (8 bytes
-  // total: uint16_t wNumStrings at +0x00, 2-byte pad at +0x02, uint32_t
-  // pStringResult at +0x04), followed by num_strings big-endian HRESULTs at
-  // +0x08 (has207/xenia-edge dbf239118).
-  struct AlignedStringVerifyResponse {
-    xe::be<uint16_t> num_strings;
-    xe::be<uint16_t> padding;
-    xe::be<uint32_t> string_result_ptr;
-  };
-  static_assert_size(AlignedStringVerifyResponse, 0x8);
-  static_assert(sizeof(AlignedStringVerifyResponse) ==
-                sizeof(xam::StringVerifyResponseRawLayout));
-
   const uint16_t num_strings = unmarshaller.NumStrings();
-  const uint32_t results_size =
-      unmarshaller.GetAsyncTask().GetXLiveAsyncTask()->results_size;
-  const uint32_t required_size =
-      xam::ComputeStringVerifyRequiredBufferSize(num_strings);
-  if (results_size < required_size) {
+  const auto* task = unmarshaller.GetAsyncTask().GetXLiveAsyncTask();
+  if (task->results_size < xam::GetStringVerifyResultsSize(num_strings)) {
     return X_HRESULT_FROM_WIN32(X_ERROR_INSUFFICIENT_BUFFER);
   }
-
-  unmarshaller.ZeroResults();
-
-  auto* responses_ptr = unmarshaller.Results<AlignedStringVerifyResponse>();
 
   for (auto const& string_to_verify : unmarshaller.StringToVerify()) {
     XELOGI("{}: {}", __func__, string_to_verify);
   }
 
-  uint32_t response_result_address = 0;
-  if (num_strings > 0) {
-    response_result_address =
-        memory_->HostToGuestVirtual(std::to_address(responses_ptr + 1));
-
-    auto* response_results_ptr =
-        memory_->TranslateVirtual<xe::be<X_HRESULT>*>(response_result_address);
-
-    for (uint32_t i = 0; i < num_strings; i++) {
-      response_results_ptr[i] = X_E_SUCCESS;
-    }
-  }
-
-  responses_ptr->num_strings = num_strings;
-  responses_ptr->padding = 0;
-  responses_ptr->string_result_ptr = response_result_address;
+  unmarshaller.ZeroResults();
+  xam::WriteStringVerifyResponse(
+      memory_->TranslateVirtual<uint8_t*>(task->results_ptr), task->results_ptr,
+      num_strings);
 
   return X_E_SUCCESS;
 }

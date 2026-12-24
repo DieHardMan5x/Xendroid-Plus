@@ -1552,13 +1552,7 @@ std::optional<xam::GamerPictureKey> UserTracker::GetUserGamerpicSetting(
     return std::nullopt;
   }
 
-  const std::string gamerpic_key_data =
-      xe::to_utf8(std::get<std::u16string>(gamerpic_setting->get_host_data()));
-
-  const xam::GamerPictureKey gamerpic_key =
-      *reinterpret_cast<const xam::GamerPictureKey*>(gamerpic_key_data.c_str());
-
-  return gamerpic_key;
+  return GetGamerPictureKey(*gamerpic_setting);
 }
 
 std::span<const uint8_t> UserTracker::GetIcon(uint64_t xuid, uint32_t title_id,
@@ -1787,19 +1781,13 @@ void UserTracker::PeriodicMaintenance(uint64_t xuid, size_t iteration_count) {
     if (switched && connected_after) {
       auto* drawer = kernel_state()->emulator()->imgui_drawer();
       if (LoggedInToLive()) {
-        if (drawer) {
-          new xe::ui::HostNotificationWindow(
-              drawer, "Connected to Xbox Live", "Xbox Live", 0);
-        } else {
-          XELOGI("Connected to Xbox Live");
-        }
+        xe::ui::ShowHostNotification(
+            drawer, xe::ui::HostNotificationMessage::kLiveConnected,
+            "Connected to Xbox Live", "Xbox Live");
       } else {
-        if (drawer) {
-          new xe::ui::HostNotificationWindow(
-              drawer, "Xbox Live is now available", "Xbox Live", 0);
-        } else {
-          XELOGI("Xbox Live is now available");
-        }
+        xe::ui::ShowHostNotification(
+            drawer, xe::ui::HostNotificationMessage::kLiveAvailable,
+            "Xbox Live is now available", "Xbox Live");
       }
     }
     live_maintenance_.RecordReconnectResult(switched, connected_after);
@@ -1811,19 +1799,13 @@ void UserTracker::PeriodicMaintenance(uint64_t xuid, size_t iteration_count) {
     if (switched) {
       auto* drawer = kernel_state()->emulator()->imgui_drawer();
       if (current_mode == NETWORK_MODE::XBOXLIVE) {
-        if (drawer) {
-          new xe::ui::HostNotificationWindow(
-              drawer, "Disconnected from Xbox Live", "Xbox Live", 0);
-        } else {
-          XELOGI("Disconnected from Xbox Live");
-        }
+        xe::ui::ShowHostNotification(
+            drawer, xe::ui::HostNotificationMessage::kLiveDisconnected,
+            "Disconnected from Xbox Live", "Xbox Live");
       } else {
-        if (drawer) {
-          new xe::ui::HostNotificationWindow(
-              drawer, "Xbox Live is unavailable", "Xbox Live", 0);
-        } else {
-          XELOGI("Xbox Live is unavailable");
-        }
+        xe::ui::ShowHostNotification(
+            drawer, xe::ui::HostNotificationMessage::kLiveUnavailable,
+            "Xbox Live is unavailable", "Xbox Live");
       }
     }
     live_maintenance_.RecordDowngradeResult(

@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- In-game notices (GuestNotice), pt-BR. Same keys as values/strings_notice.xml. -->
+    <string name="notice_achievement">Conquista desbloqueada</string>
+    <string name="notice_live_connected">Conectado ao Xbox Live</string>
+    <string name="notice_live_available">Xbox Live disponível de novo</string>
+    <string name="notice_live_disconnected">Desconectado do Xbox Live</string>
+    <string name="notice_live_unavailable">Xbox Live indisponível</string>
+    <string name="notice_invites_unsupported">Convites de jogo ainda não funcionam</string>
+    <string name="notice_host_player_one">Só o jogador 1 pode criar uma sessão do Xbox Live</string>
+    <string name="notice_title_update_mismatch">Esta atualização é de outra versão do jogo</string>
+    <string name="notice_title_update_mismatch_text">O jogo pode falhar ou fechar.</string>
+</resources>

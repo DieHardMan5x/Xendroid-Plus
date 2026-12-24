@@ -93,6 +93,14 @@ class XNotifyWindow final : ImGuiGuestNotification {
   void OnDraw(ImGuiIO& io) override;
 };
 
+// Shown by the front end if it draws the notifications itself (see
+// host_notification.h), and by the drawer otherwise.
+void ShowAchievementNotification(ImGuiDrawer* imgui_drawer,
+                                 const std::string& description,
+                                 uint8_t user_index, uint8_t position_id);
+void ShowGuestNotification(ImGuiDrawer* imgui_drawer, const std::string& text,
+                           uint8_t user_index, uint8_t position_id);
+
 }  // namespace ui
 }  // namespace xe
 
