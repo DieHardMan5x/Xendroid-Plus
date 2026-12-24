@@ -665,6 +665,7 @@ bool Memory::ClaimUserWindow(uint8_t* user_membase) {
 }
 
 void Memory::Reset() {
+  restored_title_low_ = kKernelPageTableBase;
   heaps_.v00000000.Reset();
   ReserveKernelPageTable();
   heaps_.v40000000.Reset();
@@ -1128,6 +1129,24 @@ uint32_t Memory::SystemHeapAlloc(uint32_t size, uint32_t alignment,
   }
   Zero(address, size);
   return address;
+}
+
+void Memory::FindRestoredTitleReservations() {
+  auto global_lock = global_critical_region_.Acquire();
+  restored_title_low_ = kKernelPageTableBase;
+  uint32_t largest = 0;
+  for (uint32_t address = kSystemHeapBase; address < kKernelPageTableBase;) {
+    HeapAllocationInfo info;
+    if (!heaps_.v00000000.QueryRegionInfo(address, &info) ||
+        !info.region_size) {
+      break;
+    }
+    if (!info.state && info.region_size > largest) {
+      largest = info.region_size;
+      restored_title_low_ = address + info.region_size;
+    }
+    address += info.region_size;
+  }
 }
 
 void Memory::SystemHeapFree(uint32_t address, uint32_t* out_region_size) {
@@ -1985,6 +2004,8 @@ bool Memory::Restore(ByteStream* stream) {
       !heaps_.vE0000000.RestorePageTable(stream)) {
     return false;
   }
+
+  FindRestoredTitleReservations();
 
   const uint32_t saved_user_page_table = stream->Read<uint32_t>();
   user_page_table_ = 0;

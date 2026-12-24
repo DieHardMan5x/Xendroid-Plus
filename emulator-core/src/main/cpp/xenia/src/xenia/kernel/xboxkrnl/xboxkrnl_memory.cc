@@ -96,26 +96,21 @@ static std::vector<std::pair<uint32_t, uint32_t>> UncommittedRuns(
   return runs;
 }
 
-// The title's address spaces as the kernel bounds them, [low, high).
+// The title's address spaces as the kernel bounds them, [low, high). Up to
+// restored_high there may be reservations from a state saved when they were
+// placed anywhere below the kernel page table and the thread stacks.
 struct TitleSpace {
   uint32_t page_size;
   uint32_t low;
   uint32_t high;
+  uint32_t restored_high;
 };
-constexpr TitleSpace kTitleSpaces[] = {{0x1000, 0x00010000, 0x2FFF0000},
-                                       {0x10000, 0x40000000, 0x6FFF0000}};
+constexpr TitleSpace kTitleSpaces[] = {
+    {0x1000, 0x00010000, 0x2FFF0000, 0x3FC00000},
+    {0x10000, 0x40000000, 0x6FFF0000, 0x70000000}};
 
 static const TitleSpace& TitleSpaceFor(uint32_t page_size) {
   return kTitleSpaces[page_size == kTitleSpaces[0].page_size ? 0 : 1];
-}
-
-static const TitleSpace* TitleSpaceOf(uint32_t address) {
-  for (const auto& space : kTitleSpaces) {
-    if (address >= space.low && address < space.high) {
-      return &space;
-    }
-  }
-  return nullptr;
 }
 
 // The base of the reservation holding an address, if one does.
@@ -127,6 +122,29 @@ static std::optional<uint32_t> ReservationOf(BaseHeap* heap, uint32_t address) {
     return std::nullopt;
   }
   return info.allocation_base;
+}
+
+// Whether a range is in the address space its base is in. One that is `reserved`
+// already may also be in a reservation past the end of the space.
+static bool IsInTitleSpace(BaseHeap* heap, uint32_t base, uint32_t size,
+                           bool reserved) {
+  for (const auto& space : kTitleSpaces) {
+    if (base < space.low || base >= space.restored_high) {
+      continue;
+    }
+    if (base < space.high && size <= space.high - base) {
+      return true;
+    }
+    if (!reserved || size > space.restored_high - base ||
+        (heap->heap_base() == 0 &&
+         !kernel_memory()->IsRestoredTitleAddress(base))) {
+      return false;
+    }
+    const auto reservation = ReservationOf(heap, base);
+    return reservation &&
+           (!size || ReservationOf(heap, base + size - 1) == reservation);
+  }
+  return false;
 }
 
 // Zeroes the runs, or fills them.
@@ -239,8 +257,7 @@ dword_result_t NtAllocateVirtualMemory_entry(lpdword_t base_addr_ptr,
     uint32_t adjusted_base = 0;
     if (base) {
       // The range must fit in the address space its base is in.
-      const TitleSpace* space = TitleSpaceOf(base);
-      if (!space || size > space->high - base) {
+      if (!IsInTitleSpace(heap, base, size, !(alloc_type & X_MEM_RESERVE))) {
         return X_STATUS_INVALID_PARAMETER;
       }
       const uint32_t end = xe::round_up(base + size, page_size, false);
@@ -429,11 +446,6 @@ dword_result_t NtFreeVirtualMemory_entry(lpdword_t base_addr_ptr,
   if (free_type != X_MEM_DECOMMIT && free_type != X_MEM_RELEASE) {
     return X_STATUS_INVALID_PARAMETER;
   }
-  // The range must fit in the address space its base is in.
-  const TitleSpace* space = TitleSpaceOf(base_addr_value);
-  if (!space || region_size_value > space->high - base_addr_value) {
-    return X_STATUS_INVALID_PARAMETER;
-  }
 
   auto heap = kernel_state()->memory()->LookupHeap(base_addr_value);
   if (!heap || heap->heap_type() != HeapType::kGuestVirtual) {
@@ -444,6 +456,10 @@ dword_result_t NtFreeVirtualMemory_entry(lpdword_t base_addr_ptr,
     return X_STATUS_INVALID_PARAMETER;
   }
   auto global_lock = global_critical_region::AcquireDirect();
+  // The range must fit in the address space its base is in.
+  if (!IsInTitleSpace(heap, base_addr_value, region_size_value, true)) {
+    return X_STATUS_INVALID_PARAMETER;
+  }
   // Both take the pages that start inside the range so size 0 decommits
   // nothing. A reservation must hold the first page and the range.
   const uint32_t page_size = heap->page_size();

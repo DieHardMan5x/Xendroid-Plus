@@ -398,6 +398,70 @@ static void TestAllocateStatuses() {
   EXPORT_CHECK(Free(after.base, 0, X_MEM_RELEASE).size == 0x1000);
 }
 
+// A state saved when reservations went up to the kernel page table brings them
+// back past the end of the title's space. The title still uses and frees them
+// (Forza 4 commits its heap there), but gets no new one.
+static void TestRestoredReservationsPastTheSpace() {
+  Memory* memory = kernel_memory();
+  BaseHeap* heap = memory->LookupHeap(0x3E7F0000);
+  // The kernel's own allocations share the range and are never the title's.
+  const uint32_t system = memory->SystemHeapAlloc(0x2D8);
+  const auto system_is_out_of_reach = [system]() {
+    EXPORT_CHECK(Allocate(system, 0x1000, X_MEM_COMMIT).status ==
+                 X_STATUS_INVALID_PARAMETER);
+    EXPORT_CHECK(Free(system, 0x1000, X_MEM_DECOMMIT).status ==
+                 X_STATUS_INVALID_PARAMETER);
+    EXPORT_CHECK(Free(system, 0, X_MEM_RELEASE).status ==
+                 X_STATUS_INVALID_PARAMETER);
+    EXPORT_CHECK(RegionOf(system) == system);
+  };
+  EXPORT_CHECK(system >= 0x30000000 && system < 0x3E7F0000);
+  system_is_out_of_reach();
+
+  EXPORT_CHECK(heap->AllocFixed(0x3E7F0000, 0x10000, 0x1000,
+                                kMemoryAllocationReserve, kReadWrite));
+  // Nothing was restored yet.
+  EXPORT_CHECK(Allocate(0x3E7F6000, 0x1000, X_MEM_COMMIT).status ==
+               X_STATUS_INVALID_PARAMETER);
+  memory->FindRestoredTitleReservations();
+  system_is_out_of_reach();
+  Answer commit = Allocate(0x3E7F6000, 0x1000, X_MEM_COMMIT | X_MEM_TOP_DOWN);
+  EXPORT_CHECK(commit.status == X_STATUS_SUCCESS);
+  EXPORT_CHECK(commit.base == 0x3E7F6000 && commit.size == 0x1000);
+  uint32_t state = 0;
+  EXPORT_CHECK(RegionOf(0x3E7F6000, nullptr, &state) == 0x3E7F0000);
+  EXPORT_CHECK(state == kReserveCommit);
+  EXPORT_CHECK(Allocate(0x3E7FF000, 0x2000, X_MEM_COMMIT).status ==
+               X_STATUS_INVALID_PARAMETER);
+  EXPORT_CHECK(Allocate(0x3E800000, 0x1000, X_MEM_COMMIT).status ==
+               X_STATUS_INVALID_PARAMETER);
+  EXPORT_CHECK(Allocate(0x3E800000, 0x1000, X_MEM_RESERVE).status ==
+               X_STATUS_INVALID_PARAMETER);
+  EXPORT_CHECK(Free(0x3E7F6000, 0x1000, X_MEM_DECOMMIT).status ==
+               X_STATUS_SUCCESS);
+  EXPORT_CHECK(Free(0x3E7F0000, 0, X_MEM_RELEASE).size == 0x10000);
+  EXPORT_CHECK(!RegionOf(0x3E7F0000));
+
+  // One across the end of the space.
+  EXPORT_CHECK(heap->AllocFixed(0x2FFE0000, 0x20000, 0x1000,
+                                kMemoryAllocationReserve, kReadWrite));
+  EXPORT_CHECK(Allocate(0x2FFE0000, 0x20000, X_MEM_COMMIT).status ==
+               X_STATUS_SUCCESS);
+  EXPORT_CHECK(Free(0x2FFE0000, 0, X_MEM_RELEASE).size == 0x20000);
+
+  // A restored state with none leaves the whole range to the kernel.
+  memory->FindRestoredTitleReservations();
+  system_is_out_of_reach();
+  EXPORT_CHECK(!memory->IsRestoredTitleAddress(0x3E7F0000));
+  memory->SystemHeapFree(system);
+
+  // The kernel page table stays out of reach.
+  EXPORT_CHECK(Free(0x3FC00000, 0, X_MEM_RELEASE).status ==
+               X_STATUS_INVALID_PARAMETER);
+  EXPORT_CHECK(Allocate(0x3FC00000, 0x1000, X_MEM_COMMIT).status ==
+               X_STATUS_INVALID_PARAMETER);
+}
+
 // MEM_NOZERO finds what the pages held before they were released.
 static void TestReleasedPagesKeepTheirData() {
   constexpr uint32_t kPage = 0x10000;
@@ -457,6 +521,7 @@ int main() {
   TestReleaseOfPartOfAReservation();
   TestFreeStatuses();
   TestAllocateStatuses();
+  TestRestoredReservationsPastTheSpace();
   TestReleasedPagesKeepTheirData();
   TestOldProtectionCanBeRestored();
 

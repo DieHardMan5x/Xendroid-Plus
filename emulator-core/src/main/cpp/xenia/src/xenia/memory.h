@@ -1223,6 +1223,18 @@ class Memory {
   uint32_t SystemHeapAlloc(uint32_t size, uint32_t alignment = 0x20,
                            uint32_t system_heap_flags = kSystemHeapDefault);
 
+  // A restored state may hold title reservations among the system heap's
+  // allocations: titles once got any address below the kernel page table, from
+  // the top down. The system heap grows from the bottom up, so they are the
+  // ones above the largest free run. Restore looks for it.
+  void FindRestoredTitleReservations();
+  // Whether a restored title reservation may be at an address of the 4 KB
+  // virtual heap. Without a restored state none is in the system heap's range.
+  bool IsRestoredTitleAddress(uint32_t address) const {
+    return address < kSystemHeapBase ||
+           (address >= restored_title_low_ && address < kKernelPageTableBase);
+  }
+
   // Frees memory allocated with SystemHeapAlloc.
   void SystemHeapFree(uint32_t address, uint32_t* out_region_size = nullptr);
 
@@ -1441,8 +1453,10 @@ class Memory {
   // page of the address space. Titles read it to build user mode page tables.
   // xenia has no such table so each read builds the entry for its page. Like
   // every MMIO range it only handles 32-bit accesses.
+  static constexpr uint32_t kSystemHeapBase = 0x30000000;
   static constexpr uint32_t kKernelPageTableBase = 0x3FC00000;
   static constexpr uint32_t kKernelPageTableSize = 0x00400000;
+  uint32_t restored_title_low_ = kKernelPageTableBase;
   static constexpr uint32_t kKernelPageTableValid = 0x1;
   // xenia keeps virtual memory outside physical memory. The self-map gives a
   // virtual page a frame this far above its address, which TranslateUserPage
