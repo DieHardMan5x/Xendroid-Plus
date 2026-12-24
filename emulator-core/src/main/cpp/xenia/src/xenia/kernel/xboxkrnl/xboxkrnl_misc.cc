@@ -8,6 +8,7 @@
  */
 
 #include "xenia/base/math.h"
+#include "xenia/cpu/processor.h"
 #include "xenia/kernel/util/shim_utils.h"
 #include "xenia/kernel/xboxkrnl/xboxkrnl_private.h"
 #include "xenia/kernel/xthread.h"
@@ -30,15 +31,27 @@ void KeEnableFpuExceptions_entry(
 }
 DECLARE_XBOXKRNL_EXPORT1(KeEnableFpuExceptions, kNone, kStub);
 
+// The JIT runs the title's code in the host's rounding mode, so the FPSCR alone
+// doesn't change it.
+static void SetFpscr(const ppc_context_t& ctx, uint32_t value) {
+  ctx->fpscr.value = value;
+  ctx->processor->backend()->SetGuestRoundingMode(ctx.value(), value & 7);
+}
+
 // Takes no argument: r3 is whatever the caller left there.
+//
+// The console's kernel also saves the FPSCR, as mffs reads it, and clears it for
+// the caller. Edge leaves that out, its 80f2b535e removed the disassembly.
 void KeSaveFloatingPointState_entry(const ppc_context_t& ctx) {
   // Probably we should use: thread_fpu_related to store/restore state
   X_KTHREAD* kthread = ctx->TranslateVirtual(
       ctx->TranslateVirtualGPR<X_KPCR*>(ctx->r[13])->prcb_data.current_thread);
 
+  xe::store_and_swap<uint64_t>(&kthread->fpscr, ctx->fpscr.value);
   for (size_t i = 0; i < xe::countof(ctx->f); ++i) {
     kthread->fpu_context[i] = ctx->f[i];
   }
+  SetFpscr(ctx, 0);
 }
 DECLARE_XBOXKRNL_EXPORT1(KeSaveFloatingPointState, kNone, kSketchy);
 
@@ -49,6 +62,7 @@ void KeRestoreFloatingPointState_entry(const ppc_context_t& ctx) {
   for (size_t i = 0; i < xe::countof(ctx->f); ++i) {
     ctx->f[i] = kthread->fpu_context[i];
   }
+  SetFpscr(ctx, uint32_t(xe::load_and_swap<uint64_t>(&kthread->fpscr)));
 }
 DECLARE_XBOXKRNL_EXPORT1(KeRestoreFloatingPointState, kNone, kSketchy);
 

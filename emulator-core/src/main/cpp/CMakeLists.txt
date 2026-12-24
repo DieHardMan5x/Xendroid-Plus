@@ -124,6 +124,7 @@ target_sources(emu
         xe_android_hid.cpp
         xe_android_input_driver.cpp
         xe_android_message_box.cpp
+        xe_android_notification.cpp
         xe_android_text_input.cpp
         xe_android_util.cpp
         xe_opensles_audio_driver.cpp

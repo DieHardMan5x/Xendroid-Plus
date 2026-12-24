@@ -5,7 +5,9 @@
 #include "xendroid_emu.h"
 #include "xe_changed_settings_cvars.h"
 #include "xe_android_disc_swap.h"
+#include "xe_android_driver_probe.h"
 #include "xe_android_message_box.h"
+#include "xe_android_notification.h"
 #include "xe_android_text_input.h"
 
 #include <atomic>   // single-xe::Memory-per-process guard in extract_xex_meta
@@ -32,6 +34,7 @@
 #include "xenia/base/android_thermal.h"
 #include "xenia/base/frame_stats.h"
 #include "xenia/ui/presentation_runtime.h"
+#include "xenia/ui/vulkan/vulkan_capability_tier.h"
 #include "xenia/ui/vulkan/vulkan_present_timing.h"
 #include "xenia/ui/vulkan/zerofg_config.h"
 #if defined(__ANDROID__)
@@ -65,12 +68,10 @@
 #include "xenia/kernel/xam/profile_standalone.h"       // CreateStandaloneProfile / ListStandaloneProfiles / RenameStandaloneProfile
 
 #include <cstdio>
-#include <dlfcn.h>
 
 #include "cpuinfo.h"
 #include "vkapi.h"
 #include "vkutil.h"
-#include "third_party/libadrenotools/include/adrenotools/driver.h"
 
 //#include "cpptoml/include/cpptoml.h"
 
@@ -1318,9 +1319,14 @@ static jlongArray j_shader_compile_stats(JNIEnv* env, jobject thiz) {
 }
 // "key=value;..." identity of the Vulkan driver in use; empty before the presenter starts.
 static jstring j_active_driver_identity(JNIEnv* env, jobject thiz) {
-    auto& runtime = xe::ui::RuntimePresentation();
-    std::lock_guard<std::mutex> lock(runtime.configuration_mutex);
-    return env->NewStringUTF(runtime.driver_identity.c_str());
+    std::string identity;
+    {
+        auto& runtime = xe::ui::RuntimePresentation();
+        std::lock_guard<std::mutex> lock(runtime.configuration_mutex);
+        identity = runtime.driver_identity;
+    }
+    return env->NewStringUTF(
+        xe::ui::vulkan::DriverIdentityWithTier(std::move(identity), ae::vulkan_tier()).c_str());
 }
 static jlongArray j_presenter_work(JNIEnv* env, jobject thiz) {
     const auto& runtime = xe::ui::RuntimePresentation();
@@ -2143,6 +2149,42 @@ static jobject j_msgbox_request(JNIEnv* env, jobject self) {
 #endif
 }
 
+// The oldest notice of the core not shown yet, taken off its queue.
+static jobject j_notification_take(JNIEnv* env, jobject self) {
+#if XE_PLATFORM_xendroid
+    xendroid::PendingNotification notice;
+    if (!xendroid::TakeNotification(notice)) return nullptr;
+
+    jclass cls = env->FindClass("xendroid/compose/Emulator$GuestNotification");
+    if (!cls) return nullptr;
+    jobject o = env->NewObject(cls, env->GetMethodID(cls, "<init>", "()V"));
+    if (!o) return nullptr;
+
+    // May have the name of another player, as the server sent it.
+    auto set_string = [&](const char* field, const std::string& utf8) {
+        std::u16string u16 = xe::to_utf16_lossy(utf8);
+        jstring v = env->NewString(reinterpret_cast<const jchar*>(u16.data()),
+                                   (jsize)u16.size());
+        env->SetObjectField(o, env->GetFieldID(cls, field, "Ljava/lang/String;"), v);
+        env->DeleteLocalRef(v);
+    };
+    auto set_int = [&](const char* field, uint32_t value) {
+        env->SetIntField(o, env->GetFieldID(cls, field, "I"), (jint)value);
+    };
+
+    env->SetLongField(o, env->GetFieldID(cls, "id", "J"), (jlong)notice.id);
+    set_int("kind", notice.kind);
+    set_int("message", notice.message);
+    set_string("title", notice.title);
+    set_string("text", notice.text);
+    set_int("userIndex", notice.user_index);
+    set_int("position", notice.position);
+    return o;
+#else
+    return nullptr;
+#endif
+}
+
 static void j_msgbox_submit(JNIEnv* env, jobject self, jlong id, jint button) {
 #if XE_PLATFORM_xendroid
     xendroid::SubmitMessageBox((uint64_t)id, (uint32_t)button);
@@ -2247,224 +2289,6 @@ static void j_disc_set_known(JNIEnv* env, jobject self, jobjectArray labels,
     };
     xendroid::SetKnownDiscs(read(labels), read(paths));
 #endif
-}
-
-// Isolated `:driver_probe` process probe: opens a custom Vulkan ICD via
-// libadrenotools (on Adreno KGSL / namespace-isolated loaders) with fallback
-// to direct dlopen (for Arm Mali PanVK and Samsung Xclipse ICDs), and exercises
-// vkCreateInstance -> vkEnumeratePhysicalDevices -> vkCreateDevice -> teardown.
-extern "C" JNIEXPORT jstring JNICALL
-Java_xendroid_compose_driver_DriverProbeActivity_nativeProbeVulkanDriver(
-    JNIEnv* env, jclass /*cls*/, jstring j_driver_path,
-    jstring j_native_lib_dir) {
-    if (!j_driver_path) {
-        return env->NewStringUTF("ERR|Missing driver library path");
-    }
-    const char* raw_chars = env->GetStringUTFChars(j_driver_path, nullptr);
-    if (!raw_chars) {
-        return env->NewStringUTF("ERR|Out of memory reading driver path");
-    }
-    std::string custom_path(raw_chars);
-    env->ReleaseStringUTFChars(j_driver_path, raw_chars);
-
-    std::string passed_native_dir;
-    if (j_native_lib_dir) {
-        if (const char* nd = env->GetStringUTFChars(j_native_lib_dir, nullptr)) {
-            passed_native_dir = nd;
-            env->ReleaseStringUTFChars(j_native_lib_dir, nd);
-        }
-    }
-
-    if (custom_path.empty() || !std::filesystem::exists(custom_path)) {
-        return env->NewStringUTF("ERR|Driver shared library does not exist");
-    }
-
-    const size_t slash = custom_path.find_last_of('/');
-    if (slash == std::string::npos) {
-        return env->NewStringUTF("ERR|Invalid driver path");
-    }
-    std::string custom_dir = custom_path.substr(0, slash + 1);
-    std::string custom_name = custom_path.substr(slash + 1);
-    const std::string& resolved_native_dir =
-        !passed_native_dir.empty() ? passed_native_dir : g_native_lib_dir;
-    std::string hook_dir = resolved_native_dir.empty()
-                               ? custom_dir
-                               : (resolved_native_dir.back() == '/'
-                                      ? resolved_native_dir
-                                      : (resolved_native_dir + '/'));
-
-    const bool has_kgsl = std::filesystem::exists("/dev/kgsl-3d0");
-    int driver_flags = ADRENOTOOLS_DRIVER_CUSTOM;
-    if (has_kgsl) {
-        driver_flags |= ADRENOTOOLS_DRIVER_CONTEXT_PRIORITY;
-    }
-
-    // Attempt libadrenotools namespace-bridged loading first across all mobile
-    // GPU vendors (Adreno Turnip, Mali PanVK, Samsung Xclipse), matching
-    // VulkanInstance::Create, then fall back to direct dlopen.
-    void* handle = adrenotools_open_libvulkan(
-        RTLD_NOW, driver_flags, nullptr, hook_dir.c_str(),
-        custom_dir.c_str(), custom_name.c_str(), nullptr, nullptr);
-    if (!handle) {
-        handle = dlopen(custom_path.c_str(), RTLD_NOW | RTLD_LOCAL);
-    }
-    if (!handle) {
-        const char* err = dlerror();
-        std::string msg = std::string("ERR|dlopen failed: ") + (err ? err : "unknown error");
-        return env->NewStringUTF(msg.c_str());
-    }
-
-    auto close_handle = [&]() {
-        if (handle) {
-            dlclose(handle);
-            handle = nullptr;
-        }
-    };
-
-    auto get_inst_proc = reinterpret_cast<PFN_vkGetInstanceProcAddr>(
-        dlsym(handle, "vkGetInstanceProcAddr"));
-    if (!get_inst_proc) {
-        get_inst_proc = reinterpret_cast<PFN_vkGetInstanceProcAddr>(
-            dlsym(handle, "vk_icdGetInstanceProcAddr"));
-    }
-    auto create_inst = get_inst_proc
-        ? reinterpret_cast<PFN_vkCreateInstance>(get_inst_proc(VK_NULL_HANDLE, "vkCreateInstance"))
-        : nullptr;
-    if (!create_inst) {
-        create_inst = reinterpret_cast<PFN_vkCreateInstance>(dlsym(handle, "vkCreateInstance"));
-    }
-    if (!create_inst || !get_inst_proc) {
-        close_handle();
-        return env->NewStringUTF("ERR|Missing vkGetInstanceProcAddr / vkCreateInstance entry point");
-    }
-
-    VkApplicationInfo app_info = {};
-    app_info.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
-    app_info.pApplicationName = "xendroid-driver-probe";
-    app_info.applicationVersion = VK_MAKE_VERSION(1, 0, 0);
-    app_info.pEngineName = "xendroid";
-    app_info.engineVersion = VK_MAKE_VERSION(1, 0, 0);
-    app_info.apiVersion = VK_API_VERSION_1_0;
-
-    VkInstanceCreateInfo inst_ci = {};
-    inst_ci.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
-    inst_ci.pApplicationInfo = &app_info;
-
-    VkInstance instance = VK_NULL_HANDLE;
-    VkResult res = create_inst(&inst_ci, nullptr, &instance);
-    if (res != VK_SUCCESS || instance == VK_NULL_HANDLE) {
-        close_handle();
-        std::string msg = "ERR|vkCreateInstance failed (VkResult " + std::to_string(int(res)) + ")";
-        return env->NewStringUTF(msg.c_str());
-    }
-
-    auto destroy_inst = reinterpret_cast<PFN_vkDestroyInstance>(
-        get_inst_proc(instance, "vkDestroyInstance"));
-    auto enum_pdevs = reinterpret_cast<PFN_vkEnumeratePhysicalDevices>(
-        get_inst_proc(instance, "vkEnumeratePhysicalDevices"));
-    auto get_props = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties>(
-        get_inst_proc(instance, "vkGetPhysicalDeviceProperties"));
-    auto get_qprops = reinterpret_cast<PFN_vkGetPhysicalDeviceQueueFamilyProperties>(
-        get_inst_proc(instance, "vkGetPhysicalDeviceQueueFamilyProperties"));
-    auto create_dev = reinterpret_cast<PFN_vkCreateDevice>(
-        get_inst_proc(instance, "vkCreateDevice"));
-    auto get_dev_proc = reinterpret_cast<PFN_vkGetDeviceProcAddr>(
-        get_inst_proc(instance, "vkGetDeviceProcAddr"));
-
-    if (!enum_pdevs || !get_props || !get_qprops || !create_dev) {
-        if (destroy_inst) destroy_inst(instance, nullptr);
-        close_handle();
-        return env->NewStringUTF("ERR|Incomplete Vulkan 1.0 instance dispatch table");
-    }
-
-    uint32_t pdev_count = 0;
-    if (enum_pdevs(instance, &pdev_count, nullptr) != VK_SUCCESS || pdev_count == 0) {
-        if (destroy_inst) destroy_inst(instance, nullptr);
-        close_handle();
-        return env->NewStringUTF("ERR|No compatible Vulkan physical device reported by driver");
-    }
-    std::vector<VkPhysicalDevice> pdevs(pdev_count);
-    if (enum_pdevs(instance, &pdev_count, pdevs.data()) != VK_SUCCESS || pdevs.empty()) {
-        if (destroy_inst) destroy_inst(instance, nullptr);
-        close_handle();
-        return env->NewStringUTF("ERR|vkEnumeratePhysicalDevices failed");
-    }
-
-    VkPhysicalDevice pdev = pdevs[0];
-    VkPhysicalDeviceProperties props = {};
-    get_props(pdev, &props);
-
-    uint32_t qcount = 0;
-    get_qprops(pdev, &qcount, nullptr);
-    if (qcount == 0) {
-        if (destroy_inst) destroy_inst(instance, nullptr);
-        close_handle();
-        return env->NewStringUTF("ERR|Driver reported zero Vulkan queue families");
-    }
-    std::vector<VkQueueFamilyProperties> qprops(qcount);
-    get_qprops(pdev, &qcount, qprops.data());
-
-    uint32_t chosen_q = 0;
-    for (uint32_t i = 0; i < qcount; ++i) {
-        if ((qprops[i].queueFlags & (VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT)) ==
-                (VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT) &&
-            qprops[i].queueCount > 0) {
-            chosen_q = i;
-            break;
-        }
-    }
-
-    const float qprio = 1.0f;
-    VkDeviceQueueCreateInfo qci = {};
-    qci.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
-    qci.queueFamilyIndex = chosen_q;
-    qci.queueCount = 1;
-    qci.pQueuePriorities = &qprio;
-
-    VkDeviceCreateInfo dev_ci = {};
-    dev_ci.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
-    dev_ci.queueCreateInfoCount = 1;
-    dev_ci.pQueueCreateInfos = &qci;
-
-    VkDevice device = VK_NULL_HANDLE;
-    VkResult dev_res = create_dev(pdev, &dev_ci, nullptr, &device);
-    if (dev_res != VK_SUCCESS || device == VK_NULL_HANDLE) {
-        if (destroy_inst) destroy_inst(instance, nullptr);
-        close_handle();
-        std::string msg = "ERR|vkCreateDevice failed (VkResult " + std::to_string(int(dev_res)) + ")";
-        return env->NewStringUTF(msg.c_str());
-    }
-
-    PFN_vkDestroyDevice destroy_dev = nullptr;
-    if (get_dev_proc) {
-        destroy_dev = reinterpret_cast<PFN_vkDestroyDevice>(
-            get_dev_proc(device, "vkDestroyDevice"));
-    }
-    if (!destroy_dev) {
-        destroy_dev = reinterpret_cast<PFN_vkDestroyDevice>(
-            get_inst_proc(instance, "vkDestroyDevice"));
-    }
-    if (destroy_dev) {
-        destroy_dev(device, nullptr);
-    }
-    if (destroy_inst) {
-        destroy_inst(instance, nullptr);
-    }
-    close_handle();
-
-    std::string device_name(props.deviceName);
-    for (char& ch : device_name) {
-        if (ch == '|' || ch == '\n' || ch == '\r') ch = ' ';
-    }
-    if (!is_well_formed_utf8(device_name)) {
-        device_name = "Vulkan GPU";
-    }
-    std::ostringstream ver;
-    ver << VK_VERSION_MAJOR(props.apiVersion) << "."
-        << VK_VERSION_MINOR(props.apiVersion) << "."
-        << VK_VERSION_PATCH(props.apiVersion);
-    std::string reply = "OK|" + device_name + "|" + ver.str();
-    return env->NewStringUTF(reply.c_str());
 }
 
 static jclass g_class_XsavInfo = nullptr;
@@ -2656,6 +2480,25 @@ std::string jstring_to_std_string(JNIEnv* env, jstring s) {
     return out;
 }
 }  // namespace
+
+// The driver check of DriverProbeActivity, in its own process: a broken driver
+// may take the process down.
+extern "C" JNIEXPORT jstring JNICALL
+Java_xendroid_compose_driver_DriverProbeActivity_nativeProbeVulkanDriver(
+    JNIEnv* env, jclass /*cls*/, jstring j_driver_path,
+    jstring j_native_lib_dir) {
+    const std::string driver_path = jstring_to_std_string(env, j_driver_path);
+    std::error_code error;
+    if (driver_path.empty() || !std::filesystem::exists(driver_path, error)) {
+        return env->NewStringUTF("ERR|the driver library does not exist");
+    }
+    const std::string native_lib_dir =
+        jstring_to_std_string(env, j_native_lib_dir);
+    if (!native_lib_dir.empty()) {
+        g_native_lib_dir = native_lib_dir;
+    }
+    return env->NewStringUTF(xendroid::ProbeVulkanDriver(driver_path).c_str());
+}
 
 static jstring j_p2p_nat_probe(JNIEnv* env, jobject thiz) {
     const std::string json =
@@ -2892,6 +2735,7 @@ int register_xendroid_Emulator(JNIEnv* env){
             ,{"msgbox_request", "()Lxendroid/compose/Emulator$MessageBoxRequest;", (void *) j_msgbox_request}
             ,{"msgbox_submit", "(JI)V", (void *) j_msgbox_submit}
             ,{"msgbox_cancel_all", "()V", (void *) j_msgbox_cancel_all}
+            ,{"notification_take", "()Lxendroid/compose/Emulator$GuestNotification;", (void *) j_notification_take}
             ,{"disc_request", "()Lxendroid/compose/Emulator$DiscSwapRequest;", (void *) j_disc_request}
             ,{"disc_submit", "(JZLjava/lang/String;)V", (void *) j_disc_submit}
             ,{"disc_cancel_all", "()V", (void *) j_disc_cancel_all}

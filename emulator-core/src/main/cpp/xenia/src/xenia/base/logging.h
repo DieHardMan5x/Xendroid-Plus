@@ -12,6 +12,8 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
+#include <chrono>
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
@@ -20,6 +22,8 @@
 #include <mutex>
 #include <string>
 #include <string_view>
+#include <thread>
+#include <utility>
 
 #if defined(_WIN32)
 #include <io.h>
@@ -61,6 +65,25 @@ enum : uint32_t {
   Gpu = 8,
   Network = 16
 };
+}
+
+// Writes to the descriptor, past stdio. Async-signal-safe.
+inline void WriteLogToFd(int fd, const char* data, size_t size) noexcept {
+  while (size) {
+#if defined(_WIN32)
+    const int written = ::_write(fd, data, static_cast<unsigned int>(size));
+#else
+    const ssize_t written = ::write(fd, data, size);
+    if (written < 0 && errno == EINTR) {
+      continue;
+    }
+#endif
+    if (written <= 0) {
+      break;
+    }
+    data += written;
+    size -= static_cast<size_t>(written);
+  }
 }
 
 // Lock-free-I/O 16 KiB double-buffered log batcher.
@@ -176,34 +199,29 @@ class BatchedLogDoubleBuffer {
     if (fd < 0) {
       return;
     }
-    auto write_all = [fd](const char* ptr, size_t len) noexcept {
-      size_t off = 0;
-      while (off < len) {
-#if defined(_WIN32)
-        const int rc = ::_write(fd, ptr + off, static_cast<unsigned int>(len - off));
-#else
-        const ssize_t rc = ::write(fd, ptr + off, len - off);
-#endif
-        if (rc <= 0) {
-          break;
-        }
-        off += static_cast<size_t>(rc);
-      }
-    };
+    const int saved_errno = errno;
+    // Another thread may be writing flush_buf_ right now, and its lines would be
+    // written twice. Not for long: it may also be this thread, or a stuck one.
+    for (int ms = 0; ms < kEmergencyIoWaitMs &&
+                     crash_flush_len_.load(std::memory_order_acquire);
+         ++ms) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
 
     const size_t flush_len = std::min(
         crash_flush_len_.exchange(0, std::memory_order_acq_rel), kBatchSize);
     const char* fbuf = crash_flush_buf_.load(std::memory_order_acquire);
     if (fbuf && flush_len > 0) {
-      write_all(fbuf, flush_len);
+      WriteLogToFd(fd, fbuf, flush_len);
     }
 
     const size_t act_len = std::min(
         active_len_.exchange(0, std::memory_order_acq_rel), kBatchSize);
     const char* abuf = crash_active_buf_.load(std::memory_order_acquire);
     if (abuf && act_len > 0) {
-      write_all(abuf, act_len);
+      WriteLogToFd(fd, abuf, act_len);
     }
+    errno = saved_errno;
   }
 
   size_t buffered_bytes() const noexcept {
@@ -211,6 +229,8 @@ class BatchedLogDoubleBuffer {
   }
 
  private:
+  static constexpr int kEmergencyIoWaitMs = 50;
+
   void TryDrainNonBlocking() {
     if (!io_mutex_.try_lock()) {
       return;
@@ -266,7 +286,7 @@ class BatchedLogDoubleBuffer {
   FlushCallback flush_cb_;
 };
 
-// Consecutive duplicate line suppressor for AndroidLogSink / logcat.
+// Consecutive duplicate line suppressor for LogcatLineWriter.
 // Collapses identical back-to-back lines (ignoring the dynamic "f:0000000 TID"
 // prefix) into "... (repeated N times)".
 class LogLineDeduplicator {
@@ -347,6 +367,124 @@ class LogLineDeduplicator {
   std::string last_key_;
 };
 
+// Turns the text of the log into Logcat messages: one per line, with the
+// priority of its level and consecutive repeats collapsed. Not synchronized,
+// only the log's writer thread uses it.
+class LogcatLineWriter {
+ public:
+  // As in android_LogPriority.
+  enum Priority : int {
+    kDebug = 3,
+    kInfo = 4,
+    kWarning = 5,
+    kError = 6,
+    kFatal = 7,
+  };
+
+  using EmitCallback =
+      std::function<void(int priority, std::string_view text)>;
+
+  // "Log message text may be truncated to less than an implementation-specific
+  // limit (1023 bytes)" - android/log.h.
+  static constexpr size_t kMaxTextLength = 1023;
+
+  // max_level is a LogLevel: the lines above it are left out.
+  LogcatLineWriter(int max_level, EmitCallback emit)
+      : min_priority_(std::clamp(kError - max_level, int(kDebug), int(kError))),
+        emit_(std::move(emit)) {}
+
+  ~LogcatLineWriter() {
+    if (text_length_) {
+      EmitText();
+    }
+    dedup_.FlushPending(emit_);
+  }
+
+  LogcatLineWriter(const LogcatLineWriter&) = delete;
+  LogcatLineWriter& operator=(const LogcatLineWriter&) = delete;
+
+  void Write(const char* data, size_t size) {
+    while (size) {
+      const void* newline = std::memchr(data, '\n', size);
+      size_t line_remaining =
+          newline ? size_t(static_cast<const char*>(newline) - data) : size;
+      size -= line_remaining;
+      while (line_remaining) {
+        const size_t count =
+            std::min(line_remaining, kMaxTextLength - text_length_);
+        std::memcpy(text_ + text_length_, data, count);
+        data += count;
+        line_remaining -= count;
+        text_length_ += count;
+        if (text_length_ >= kMaxTextLength) {
+          EmitText();
+          // The next message belongs to the same line.
+          is_line_continuation_ = true;
+        }
+      }
+      if (newline) {
+        // A line that ended exactly at the limit is already out. A blank one,
+        // as a separator, is not to be lost.
+        if (text_length_ || !is_line_continuation_) {
+          EmitText();
+        }
+        is_line_continuation_ = false;
+        ++data;
+        --size;
+      }
+    }
+  }
+
+ private:
+  static int GetPriority(char prefix_char) {
+    switch (prefix_char) {
+      case 'd':
+      case 'A':
+      case 'G':
+        return kDebug;
+      case 'w':
+        return kWarning;
+      case '!':
+        return kError;
+      case 'x':
+        return kFatal;
+      default:
+        return kInfo;
+    }
+  }
+
+  void EmitText() {
+    // Only the first line of a message has the prefix, the others go with it.
+    if (!is_line_continuation_ && text_length_ >= 3 && text_[1] == '>' &&
+        text_[2] == ' ') {
+      priority_ = GetPriority(text_[0]);
+    }
+    if (priority_ >= min_priority_) {
+      // Logcat skips messages with no text.
+      if (!text_length_) {
+        text_[text_length_++] = ' ';
+      }
+      const std::string_view text(text_, text_length_);
+      if (is_line_continuation_) {
+        dedup_.FlushPending(emit_);
+        dedup_.Reset();
+        emit_(priority_, text);
+      } else {
+        dedup_.Submit(priority_, text, emit_);
+      }
+    }
+    text_length_ = 0;
+  }
+
+  const int min_priority_;
+  const EmitCallback emit_;
+  LogLineDeduplicator dedup_;
+  int priority_ = kInfo;
+  bool is_line_continuation_ = false;
+  size_t text_length_ = 0;
+  char text_[kMaxTextLength];
+};
+
 #if !defined(XENIA_BASE_LOGGING_PURE_SINK_LOGIC_ONLY)
 
 class LogSink {
@@ -395,13 +533,13 @@ class DebugPrintLogSink final : public LogSink {
 void InitializeLogging(const std::string_view app_name);
 void ShutdownLogging();
 
-// Flushes all log sinks immediately.
+// Writes everything logged so far to all the sinks, and flushes them.
 // Useful before quick_exit() to ensure logs are written.
 void FlushLog();
 
-// Async-signal-safe / crash-safe flush of all registered FileLogSink buffers
-// directly to their underlying OS file descriptors (no mutexes, no malloc).
-// Safe to call from signal handlers or immediately before std::abort().
+// The same for the log files only, straight to their descriptors, with no mutex
+// and no malloc: safe to call from signal handlers or immediately before
+// std::abort(). Takes a fraction of a second when the writer thread is stuck.
 void FlushAllLogsBeforeAbort() noexcept;
 
 namespace logging {

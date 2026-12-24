@@ -31,6 +31,15 @@ void expect(bool ok, const char* what) {
   }
 }
 
+void test_to_utf16_lossy() {
+  expect(xe::to_utf16_lossy("Mass Effect \xC3\xA7") == u"Mass Effect \u00E7",
+         "valid UTF-8 altered by to_utf16_lossy");
+  expect(xe::to_utf16_lossy("A\xFF" "B") == u"A\uFFFD" u"B",
+         "invalid byte did not become U+FFFD");
+  expect(xe::to_utf16_lossy("cut\xE3\x81") == u"cut\uFFFD",
+         "sequence cut at the end did not become U+FFFD");
+}
+
 void test_to_utf8_lossy() {
   expect(xe::to_utf8_lossy(u"Mass Effect") == "Mass Effect",
          "ASCII to_utf8_lossy mismatch");
@@ -250,6 +259,7 @@ int main(int argc, char** argv) {
     return 2;
   }
   test_to_utf8_lossy();
+  test_to_utf16_lossy();
   test_ends_with_case();
   test_keyboard_copy_text_utf8_boundary();
   test_a64_lse_source_guard(argv[1]);

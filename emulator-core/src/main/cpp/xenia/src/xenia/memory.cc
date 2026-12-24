@@ -2623,7 +2623,7 @@ bool BaseHeap::AllocFixed(uint32_t base_address, uint32_t size,
   uint32_t start_page_number = (base_address - heap_base_) / page_size_;
   uint32_t end_page_number = start_page_number + page_count - 1;
   if (start_page_number >= page_table_.size() ||
-      end_page_number > page_table_.size()) {
+      end_page_number >= page_table_.size()) {
     XELOGE("BaseHeap::AllocFixed passed out of range address range");
     return false;
   }
@@ -2938,10 +2938,16 @@ bool BaseHeap::Decommit(uint32_t address, uint32_t size) {
 bool BaseHeap::Release(uint32_t base_address, uint32_t* out_region_size) {
   auto global_lock = global_critical_region_.Acquire();
 
-  // Given address must be a region base address.
+  // Given address must be a region base address. One below the heap wraps
+  // around to a page past the table.
   uint32_t base_page_number = (base_address - heap_base_) / page_size_;
+  if (base_page_number >= page_table_.size()) {
+    XELOGE("BaseHeap::Release: address {:08X} out of range", base_address);
+    return false;
+  }
   auto base_page_entry = page_table_[base_page_number];
-  if (base_page_entry.base_address != base_page_number) {
+  if (!base_page_entry.state ||
+      base_page_entry.base_address != base_page_number) {
     XELOGE("BaseHeap::Release failed because address is not a region start");
     return false;
   }
@@ -2955,47 +2961,40 @@ bool BaseHeap::Release(uint32_t base_address, uint32_t* out_region_size) {
     *out_region_size = (base_page_entry.region_page_count * page_size_);
   }
 
-  // Release from host not needed as mapping reserves the range for us.
-  // TODO(benvanik): protect with NOACCESS?
-  /*BOOL result = VirtualFree(
-      TranslateRelative(base_page_number * page_size_), 0, MEM_RELEASE);
-  if (!result) {
-    PLOGE("BaseHeap::Release failed due to host VirtualFree failure");
+  ReleasePages(base_page_number, base_page_entry.region_page_count);
+  return true;
+}
+
+bool BaseHeap::ReleaseRange(uint32_t address, uint32_t size) {
+  auto global_lock = global_critical_region_.Acquire();
+
+  uint32_t start_page_number = (address - heap_base_) >> page_size_shift_;
+  uint32_t page_count = get_page_count(size, page_size_);
+  if (address < heap_base_ || start_page_number >= page_table_.size() ||
+      !page_count || page_count > page_table_.size() - start_page_number) {
     return false;
-  }*/
-  // Instead, we just protect it, if we can.
-  if (page_size_ == xe::memory::page_size() ||
-      ((base_page_entry.region_page_count * page_size_) %
-               xe::memory::page_size() ==
-           0 &&
-       ((base_page_number * page_size_) % xe::memory::page_size() == 0))) {
-    // TODO(benvanik): figure out why games are using memory after releasing
-    // it. It's possible this is some virtual/physical stuff where the GPU
-    // still can access it.
-    if (cvars::protect_on_release && !skip_host_protect_) {
-      if (!xe::memory::Protect(TranslateRelative(base_page_number * page_size_),
-                               base_page_entry.region_page_count * page_size_,
-                               xe::memory::PageAccess::kNoAccess, nullptr)) {
-        XELOGW("BaseHeap::Release failed due to host VirtualProtect failure");
-      }
-    }
+  }
+  auto start_page_entry = page_table_[start_page_number];
+  uint32_t region_start = start_page_entry.base_address;
+  uint32_t region_end = region_start + start_page_entry.region_page_count;
+  uint32_t end_page_number = start_page_number + page_count;
+  if (!start_page_entry.state || end_page_number > region_end) {
+    return false;
   }
 
-  // Perform table change.
-  uint32_t end_page_number =
-      base_page_number + base_page_entry.region_page_count - 1;
-  for (uint32_t page_number = base_page_number; page_number <= end_page_number;
+  // The pages either side become regions of their own.
+  for (uint32_t page_number = region_start; page_number < start_page_number;
        ++page_number) {
-    auto& page_entry = page_table_[page_number];
-    const uint32_t initialized = page_entry.initialized;
-    page_entry.qword = 0;
-    page_entry.initialized = initialized;
-    unreserved_page_count_++;
+    page_table_[page_number].region_page_count =
+        start_page_number - region_start;
+  }
+  for (uint32_t page_number = end_page_number; page_number < region_end;
+       ++page_number) {
+    page_table_[page_number].base_address = end_page_number;
+    page_table_[page_number].region_page_count = region_end - end_page_number;
   }
 
-  // Insert freed block into tracker with coalescing.
-  InsertFreeBlock(base_page_number, base_page_entry.region_page_count);
-
+  ReleasePages(start_page_number, page_count);
   return true;
 }
 
@@ -3026,6 +3025,46 @@ std::vector<std::pair<uint32_t, uint32_t>> BaseHeap::TakeUninitializedRuns(
     }
   }
   return runs;
+}
+
+void BaseHeap::ReleasePages(uint32_t start_page_number, uint32_t page_count) {
+  // Release from host not needed as mapping reserves the range for us.
+  // TODO(benvanik): protect with NOACCESS?
+  /*BOOL result = VirtualFree(
+      TranslateRelative(start_page_number * page_size_), 0, MEM_RELEASE);
+  if (!result) {
+    PLOGE("BaseHeap::Release failed due to host VirtualFree failure");
+    return false;
+  }*/
+  // Instead, we just protect it, if we can.
+  if (page_size_ == xe::memory::page_size() ||
+      ((page_count * page_size_) % xe::memory::page_size() == 0 &&
+       ((start_page_number * page_size_) % xe::memory::page_size() == 0))) {
+    // TODO(benvanik): figure out why games are using memory after releasing
+    // it. It's possible this is some virtual/physical stuff where the GPU
+    // still can access it.
+    if (cvars::protect_on_release && !skip_host_protect_) {
+      if (!xe::memory::Protect(
+              TranslateRelative(start_page_number * page_size_),
+              page_count * page_size_, xe::memory::PageAccess::kNoAccess,
+              nullptr)) {
+        XELOGW("BaseHeap::Release failed due to host VirtualProtect failure");
+      }
+    }
+  }
+
+  // Perform table change.
+  for (uint32_t page_number = start_page_number;
+       page_number < start_page_number + page_count; ++page_number) {
+    auto& page_entry = page_table_[page_number];
+    const uint32_t initialized = page_entry.initialized;
+    page_entry.qword = 0;
+    page_entry.initialized = initialized;
+    unreserved_page_count_++;
+  }
+
+  // Insert freed block into tracker with coalescing.
+  InsertFreeBlock(start_page_number, page_count);
 }
 
 bool BaseHeap::Protect(uint32_t address, uint32_t size, uint32_t protect,
@@ -3247,7 +3286,7 @@ bool BaseHeap::QueryRegionInfoUpTo(uint32_t base_address, uint32_t max_size,
 bool BaseHeap::QueryRegionInfo(uint32_t base_address,
                                HeapAllocationInfo* out_info) {
   uint32_t start_page_number = (base_address - heap_base_) >> page_size_shift_;
-  if (start_page_number > page_table_.size()) {
+  if (start_page_number >= page_table_.size()) {
     XELOGE("BaseHeap::QueryRegionInfo base page out of range");
     return false;
   }
@@ -3258,6 +3297,7 @@ bool BaseHeap::QueryRegionInfo(uint32_t base_address,
   out_info->base_address = base_address;
   out_info->allocation_base = 0;
   out_info->allocation_protect = 0;
+  out_info->allocation_size = 0;
   out_info->region_size = 0;
   out_info->state = 0;
   out_info->protect = 0;
@@ -3303,7 +3343,7 @@ bool BaseHeap::QueryRegionInfo(uint32_t base_address,
 
 bool BaseHeap::QuerySize(uint32_t address, uint32_t* out_size) {
   uint32_t page_number = (address - heap_base_) >> page_size_shift_;
-  if (page_number > page_table_.size()) {
+  if (page_number >= page_table_.size()) {
     XELOGE("BaseHeap::QuerySize base page out of range");
     *out_size = 0;
     return false;
@@ -3316,7 +3356,7 @@ bool BaseHeap::QuerySize(uint32_t address, uint32_t* out_size) {
 
 bool BaseHeap::QueryBaseAndSize(uint32_t* in_out_address, uint32_t* out_size) {
   uint32_t page_number = (*in_out_address - heap_base_) >> page_size_shift_;
-  if (page_number > page_table_.size()) {
+  if (page_number >= page_table_.size()) {
     XELOGE("BaseHeap::QuerySize base page out of range");
     *out_size = 0;
     return false;
@@ -3330,7 +3370,7 @@ bool BaseHeap::QueryBaseAndSize(uint32_t* in_out_address, uint32_t* out_size) {
 
 bool BaseHeap::QueryProtect(uint32_t address, uint32_t* out_protect) {
   uint32_t page_number = (address - heap_base_) >> page_size_shift_;
-  if (page_number > page_table_.size()) {
+  if (page_number >= page_table_.size()) {
     XELOGE("BaseHeap::QueryProtect base page out of range");
     *out_protect = 0;
     return false;

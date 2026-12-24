@@ -25,6 +25,9 @@ std::string to_utf8(const std::u16string_view source);
 // to_utf8 throw, becomes U+FFFD.
 std::string to_utf8_lossy(const std::u16string_view source);
 std::u16string to_utf16(const std::string_view source);
+// For text of the disc or the network. What isn't UTF-8, which makes to_utf16
+// throw, becomes U+FFFD.
+std::u16string to_utf16_lossy(const std::string_view source);
 std::string utf8_to_win1252(const std::string_view source);
 std::string win1252_to_utf8(const std::string_view source);
 

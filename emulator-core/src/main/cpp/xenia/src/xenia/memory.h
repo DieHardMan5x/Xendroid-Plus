@@ -625,6 +625,10 @@ class BaseHeap {
   // Partial overlapping pages will also be released.
   virtual bool Release(uint32_t address, uint32_t* out_region_size = nullptr);
 
+  // Releases whole pages inside one region. The pages before and after them
+  // become regions of their own.
+  bool ReleaseRange(uint32_t address, uint32_t size);
+
   // The runs of the range whose pages no commit has initialized since the heap
   // was reset. Marks the whole range initialized.
   std::vector<std::pair<uint32_t, uint32_t>> TakeUninitializedRuns(
@@ -719,6 +723,9 @@ class BaseHeap {
   void RebuildFreeBlocks();
   void ReapplyHostProtectForGuestRange(uint32_t start_page,
                                        uint32_t page_count);
+
+  // Frees the page range in page_table_ and the free block tracker.
+  void ReleasePages(uint32_t start_page_number, uint32_t page_count);
 
   // Removes (or splits) the free block covering the given page range.
   void RemoveFreeBlock(uint32_t start_page, uint32_t page_count);

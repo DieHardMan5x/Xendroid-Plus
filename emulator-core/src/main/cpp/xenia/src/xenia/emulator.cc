@@ -1337,8 +1337,9 @@ X_STATUS Emulator::DataMigration(const uint64_t xuid) {
     migration_status_message.append(
         " For more information check xenia.log file.");
   }
-  new xe::ui::HostNotificationWindow(imgui_drawer_, "Migration Status",
-                                     migration_status_message, 0);
+  xe::ui::ShowHostNotification(
+      imgui_drawer_, xe::ui::HostNotificationMessage::kMigrationFinished,
+      "Migration Status", migration_status_message);
   return X_STATUS_SUCCESS;
 }
 
@@ -3877,12 +3878,15 @@ bool Emulator::ExceptionCallback(Exception* ex) {
       "Xenia has now paused itself.\n\n"
       "{}",
       crash_msg);
-  // Display a dialog telling the user the guest has crashed.
+  // Display a dialog telling the user the guest has crashed. Not waited for: the
+  // UI thread may be waiting for this one, as for a plugin that crashes while
+  // the title launches.
   if (display_window_ && imgui_drawer_) {
-    display_window_->app_context().CallInUIThreadSynchronous([this,
-                                                              &crash_dlg]() {
-      xe::ui::ImGuiDialog::ShowMessageBox(imgui_drawer_, "Uh-oh!", crash_dlg);
-    });
+    display_window_->app_context().CallInUIThread(
+        [imgui_drawer = imgui_drawer_, crash_dlg = std::move(crash_dlg)]() {
+          xe::ui::ImGuiDialog::ShowMessageBox(imgui_drawer, "Uh-oh!",
+                                              crash_dlg);
+        });
   }
 
   // Parking only the faulted thread starves its dependents and reads as a

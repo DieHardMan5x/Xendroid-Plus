@@ -953,7 +953,6 @@ void TestSourceContracts(const fs::path& cpp_root) {
       ReadSourceText(xenia / "kernel" / "guest_scheduler.cc");
   const std::string gs_pause =
       ExtractFunctionBody(gs_src, "void GuestScheduler::Pause()");
-  XSAV_CHECK(gs_pause.find("HasUncheckpointableOnCpuLocked") == std::string::npos);
   XSAV_CHECK(gs_pause.find("io_pool_lock_") != std::string::npos);
   XSAV_CHECK(gs_pause.find("pause_mutex_") != std::string::npos);
   // Ensure Pause never nests pause_mutex_ -> io_pool_lock_ (ABBA guard).

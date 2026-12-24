@@ -63,6 +63,12 @@ inline bool ShouldQueryAndCacheXctdHeader(bool has_read_access,
   return has_read_access && !is_directory && file_size >= sizeof(kXctdMagic);
 }
 
+// Whether a root directory field names an open directory. 0 and 0xFFFFFFFD
+// (ObDosDevices) do not: the name that comes with them is a full path.
+inline constexpr bool IsRootDirectoryHandle(uint32_t root_directory) noexcept {
+  return root_directory != 0 && root_directory != 0xFFFFFFFDu;
+}
+
 struct RenameRelativeParts {
   bool from_device_root = false;
   std::string_view rel_target;

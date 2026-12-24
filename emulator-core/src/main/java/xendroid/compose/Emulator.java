@@ -169,6 +169,9 @@ public class Emulator extends xendroid.emulator.Emulator{
     public native void msgbox_submit(long id, int button);
     public native void msgbox_cancel_all();
 
+    /** The oldest notice of the core not taken yet, or null. */
+    public native GuestNotification notification_take();
+
     public native DiscSwapRequest disc_request();
     public native void disc_submit(long id, boolean accepted, String path);
     public native void disc_cancel_all();
@@ -341,6 +344,17 @@ public class Emulator extends xendroid.emulator.Emulator{
         public String[] buttons;  // the guest's own labels, at least one
         public int activeButton;  // index the guest pre-focused
         public int flags;         // raw guest flags
+    }
+
+    /** A notice of the core for the player: an achievement, the game's own text or the emulator's. */
+    public static class GuestNotification {
+        public long id;
+        public int kind;       // xe::ui::HostNotificationKind
+        public int message;    // xe::ui::HostNotificationMessage, 0 when only the texts say what it is
+        public String title;
+        public String text;
+        public int userIndex;
+        public int position;   // where on the screen, 0..10 as the console numbers it
     }
 
     /** A pending guest disc-swap prompt. */

@@ -42,6 +42,12 @@ void TestHalo3RenameAndDispositionSemantics() {
   assert(FindGuestPathLeaf("\\autosave\\").empty());
   assert(SplitRenameRelativeGuestPath("\\autosave\\").leaf.empty());
 
+  // Mass Effect renames its save temp files by full path with 0xFFFFFFFD
+  // (ObDosDevices) as the root directory, which is not a handle to look up.
+  assert(!IsRootDirectoryHandle(0));
+  assert(!IsRootDirectoryHandle(0xFFFFFFFDu));
+  assert(IsRootDirectoryHandle(0xF8000010u));
+
   // Disposition semantics exercised directly via shared production helper.
   assert(ValidateDeleteOnCloseDisposition(true, false, false, false) ==
          kIoStatusSuccess);
@@ -102,6 +108,8 @@ void TestSourceContracts(const std::string& cpp_root) {
   assert(io_info_cc.find("FindGuestPathLeaf(target_name)") !=
          std::string::npos);
   assert(io_info_cc.find("SplitRenameRelativeGuestPath(target_name)") !=
+         std::string::npos);
+  assert(io_info_cc.find("IsRootDirectoryHandle(info->root_dir_handle)") !=
          std::string::npos);
   assert(io_info_cc.find("ShouldQueryAndCacheXctdHeader(") !=
          std::string::npos);

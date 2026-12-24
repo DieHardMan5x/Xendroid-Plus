@@ -3,7 +3,7 @@
 // - a31f5419e: DelayedDispatchQueue (kernel/delayed_dispatch_queue.h)
 // - e3f15839f: SortGdfxEntriesByOrdinal (vfs/gdfx_ordinal_sort.h)
 // - b9ef15107: XNetBlockTracker (kernel/xam/xnet_block_tracker.h)
-// - dbf239118: StringVerifyResponseRawLayout (kernel/xam/xstring_verify_layout.h)
+// - dbf239118: WriteStringVerifyResponse (kernel/xam/xstring_verify_layout.h)
 // - af2b62c23: SessionHeartbeatScheduler (kernel/net/session_heartbeat_scheduler.h)
 
 #include "xenia/kernel/delayed_dispatch_queue.h"
@@ -17,6 +17,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <fstream>
 #include <list>
 #include <sstream>
@@ -123,19 +124,22 @@ void TestUnifiedXNetBlockTracking() {
   assert(!tracker.IsTracked(0x4000u, XNetBlockKind::kDns));
 }
 
-// 4. XStringVerify 8-byte aligned layout (dbf239118).
-void TestXStringVerifyLayout() {
-  using xe::kernel::xam::ComputeStringVerifyRequiredBufferSize;
-  using xe::kernel::xam::ComputeStringVerifyResultArrayOffset;
-  using xe::kernel::xam::StringVerifyResponseRawLayout;
+// 4. XStringVerify response: 6 bytes, without padding, then the results
+// (dbf239118).
+void TestXStringVerifyResponse() {
+  using xe::kernel::xam::GetStringVerifyResultsSize;
+  using xe::kernel::xam::WriteStringVerifyResponse;
 
-  static_assert(sizeof(StringVerifyResponseRawLayout) == 8);
-  static_assert(offsetof(StringVerifyResponseRawLayout, num_strings) == 0);
-  static_assert(offsetof(StringVerifyResponseRawLayout, string_result_ptr) ==
-                4);
-  assert(ComputeStringVerifyResultArrayOffset() == 8u);
-  assert(ComputeStringVerifyRequiredBufferSize(0) == 8u);
-  assert(ComputeStringVerifyRequiredBufferSize(3) == 20u);
+  assert(GetStringVerifyResultsSize(0) == 6u);
+  assert(GetStringVerifyResultsSize(3) == 18u);
+
+  uint8_t results[20];
+  std::memset(results, 0xCD, sizeof(results));
+  WriteStringVerifyResponse(results, 0x40001000u, 3);
+  const uint8_t expected[20] = {0x00, 0x03, 0x40, 0x00, 0x10, 0x06, 0,
+                                0,    0,    0,    0,    0,    0,    0,
+                                0,    0,    0,    0,    0xCD, 0xCD};
+  assert(std::memcmp(results, expected, sizeof(results)) == 0);
 }
 
 // 5. Pause-aware SessionHeartbeatScheduler with 5 min cadence & backoff (af2b62c23).
@@ -241,15 +245,15 @@ void TestSourceContracts(const std::string& cpp_root) {
   assert(xam_net_cc.find("if (!settings || settings->SizeOfStruct != kXAuthSettingsSize)") !=
          std::string::npos);
 
-  // dbf239118: XStringVerify 8-byte aligned layout.
-  assert(xlb_cc.find("AlignedStringVerifyResponse") != std::string::npos);
-  assert(xlb_cc.find("ComputeStringVerifyRequiredBufferSize(") !=
+  // dbf239118: XStringVerify packed response.
+  assert(xlb_cc.find("xam::GetStringVerifyResultsSize(num_strings)") !=
          std::string::npos);
+  assert(xlb_cc.find("xam::WriteStringVerifyResponse(") != std::string::npos);
 
   // 5eede7b21: XCustom* exports.
   assert(xam_info_cc.find("DECLARE_XAM_EXPORT1(XCustomUnregisterDynamicActions") !=
          std::string::npos);
-  assert(xam_info_cc.find("DECLARE_XAM_EXPORT1(XCustomSetDynamicActions") !=
+  assert(xam_info_cc.find("DECLARE_XAM_EXPORT2(XCustomSetDynamicActions") !=
          std::string::npos);
   assert(xam_info_cc.find("DECLARE_XAM_EXPORT1(XCustomGetLastActionPressEx") !=
          std::string::npos);
@@ -274,7 +278,7 @@ int main(int argc, char** argv) {
   TestNonBlockingOverlappedMinHeap();
   TestGdfxDirectoryTableOrder();
   TestUnifiedXNetBlockTracking();
-  TestXStringVerifyLayout();
+  TestXStringVerifyResponse();
   TestSessionHeartbeatScheduler();
   if (argc > 1) {
     TestSourceContracts(argv[1]);

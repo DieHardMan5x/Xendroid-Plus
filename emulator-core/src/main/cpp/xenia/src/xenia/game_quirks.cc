@@ -514,6 +514,13 @@ static const Quirk kQuirks[] = {
      "its CPU reads what the GPU writes with memory export"},
     {0x53510823, "memexport_await_fences", true,
      "the output is in guest memory when the GPU signals"},
+    // Battlefield 3 loads with its CPU waiting for what the GPU exports. The
+    // same Adreno 740 with Turnip: without the output in guest memory its job
+    // threads (JobManager1-4) looped and the loading screen never ended (log
+    // stopped at frame 1083, #214); with it the level loaded and ran (frame
+    // 2394, #268, 2026-12-19).
+    {0x45410950, "memexport_enable", true,
+     "its loading waits for what the GPU writes with memory export"},
     // Forza Motorsport 4 resolves its car shadow's 16-bit fixed depth moments
     // as signed integers with an exponent bias of +10 and samples them as
     // integers times 2^-15 (num_format integer, exponent adjust -15). Packed
@@ -585,19 +592,27 @@ static const Quirk kQuirks[] = {
     {0x4D5307F1, "shared_memory_preserve_gpu_writes", true,
      "CPU writes keep GPU-written memexport pages in guest memory"},
     // Spider-Man titles: screen-space / post-FX quads outside [0, 1] clip Z
-    // require depth clamping rather than near/far clipping.
-    {0x4156081C, "vulkan_depth_clamp_without_depth", true,
+    // require depth clamping rather than near/far clipping. Near plane clipping
+    // drops the alpha some passes of Shattered Dimensions rely on (Xenia Edge
+    // 25597a546). (4156081C is Call of Duty: World at War, which clips as
+    // usual.)
+    {0x41560815, "vulkan_depth_clamp_without_depth", true,
      "Spider-Man: Web of Shadows screen-space draws outside depth range"},
-    {0x4156081C, "force_depth_clamp", true,
+    {0x41560815, "force_depth_clamp", true,
      "Spider-Man: Web of Shadows depth clamp"},
-    {0x41560878, "vulkan_depth_clamp_without_depth", true,
+    {0x41560881, "vulkan_depth_clamp_without_depth", true,
      "Spider-Man: Shattered Dimensions screen-space draws outside depth range"},
-    {0x41560878, "force_depth_clamp", true,
+    {0x41560881, "force_depth_clamp", true,
      "Spider-Man: Shattered Dimensions depth clamp"},
-    {0x415608B1, "vulkan_depth_clamp_without_depth", true,
+    {0x415608B2, "vulkan_depth_clamp_without_depth", true,
      "Spider-Man: Edge of Time screen-space draws outside depth range"},
-    {0x415608B1, "force_depth_clamp", true,
+    {0x415608B2, "force_depth_clamp", true,
      "Spider-Man: Edge of Time depth clamp"},
+    // The Chronicles of Riddick: Assault on Dark Athena: near and far plane
+    // clipping drops the setup draws its lighting passes read (Xenia Edge
+    // 25597a546, whose force_depth_clamp is for this game).
+    {0x494707EE, "force_depth_clamp", true,
+     "its lighting reads draws outside the depth range"},
     // Mass Effect: the fast occlusion query estimate makes the Earth seen
     // through the Normandy window (and other objects) vanish for single
     // frames, so wait for the real sample counts instead. UE3's decals also
