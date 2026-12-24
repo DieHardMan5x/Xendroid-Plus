@@ -2,7 +2,9 @@ package xendroid.compose.settings
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
+import xendroid.compose.core.GpuLiveOption
 
 class InGameChangesTest {
     /** The game's own values and the global ones, as the TOML files and preferences would hold them. */
@@ -15,6 +17,20 @@ class InGameChangesTest {
             values.forEach { (k, v) -> if (v == null) game.remove(k) else game[k] = v }
         }
         override fun writeGlobal(values: Map<String, String>) { global.putAll(values) }
+    }
+
+    /** The GPU live options have no schema entry; writing one used to throw from byKey.getValue. */
+    @Test fun aLiveOptionOutsideTheSchemaIsWrittenVerbatim() {
+        val typed = mutableListOf<Pair<String, String>>()
+        val verbatim = mutableListOf<Triple<String, String, String>>()
+        val live = GpuLiveOption.entries.map { it.key }.filter { it !in SettingsSchema.byKey }
+        assertTrue(live.isNotEmpty())
+        live.forEach { writeInGameCvar(it, "1", { s, raw -> typed += s.key to raw }) { s, n, raw ->
+            verbatim += Triple(s, n, raw) } }
+        writeInGameCvar("GPU|framerate_limit", "60", { s, raw -> typed += s.key to raw }) { s, n, raw -> verbatim += Triple(s, n, raw) }
+        assertEquals(listOf("GPU|framerate_limit" to "60"), typed)
+        assertEquals(live, verbatim.map { "${it.first}|${it.second}" })
+        assertEquals(setOf("1"), verbatim.map { it.third }.toSet())
     }
 
     @Test fun aChangeIsKeptForTheGameAtOnce() {

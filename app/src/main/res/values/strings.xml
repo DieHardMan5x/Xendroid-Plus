@@ -765,6 +765,7 @@
     <string name="host_core_failed">The emulator core did not start: %1$s</string>
     <string name="host_core_failed_graphics_system">The phone\'s GPU driver did not start Vulkan, so the game has nothing to draw with.</string>
     <string name="host_core_failed_graphics">The GPU driver did not start Vulkan, so the game has nothing to draw with. A custom driver may not support this phone\'s GPU.</string>
+    <string name="host_game_file_failed">The game\'s file did not open. It may be incomplete or damaged, or of a kind the emulator does not read. (%1$s)</string>
     <string name="host_wait_config_save">Wait for the configuration save to finish</string>
     <string name="host_phone_wait">Phone controllers can be turned on once the game is running</string>
     <string name="host_cache_not_removed">Could not remove the shader cache</string>

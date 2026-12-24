@@ -15,7 +15,8 @@
     <string name="menu_hud_preset_minimal">Minimal</string>
     <string name="menu_hud_preset_compact">Compact</string>
     <string name="menu_hud_preset_full">Full</string>
-    <string name="menu_hud_preset_custom_note">Custom metrics or layout active — tap a preset above to reset.</string>
+    <string name="menu_hud_preset_custom">Custom</string>
+    <string name="menu_hud_preset_custom_note">Custom HUD active. Presets keep it: pick Custom to get it back.</string>
     <string name="menu_opt_frametime">Frametime (ms)</string>
     <string name="menu_opt_fps">FPS</string>
     <string name="menu_chip_p2p_ping">P2P ping</string>

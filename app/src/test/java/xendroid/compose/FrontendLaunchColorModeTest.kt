@@ -12,7 +12,6 @@ class FrontendLaunchColorModeTest {
     @Test
     fun colorModeDefaultIsZeroAndGammaPrecedenceIsDeterministic() {
         assertEquals(0, FrontendLaunch.WINDOW_COLOR_MODE_DEFAULT)
-        assertEquals(2, FrontendLaunch.DEFAULT_KERNEL_DISPLAY_GAMMA_TYPE)
 
         // Per-game override wins over global.
         val perGame = FrontendLaunch.resolveLaunchDisplayConfig(
@@ -33,19 +32,31 @@ class FrontendLaunchColorModeTest {
         )
         assertEquals(1, globalFallback.kernelDisplayGammaType)
 
-        // Both invalid or null fall back to BT.709 (2).
-        val defaultFallback = FrontendLaunch.resolveLaunchDisplayConfig(
-            globalGammaType = null,
-            perGameGammaType = -1,
-            fromExternalFrontend = true,
-        )
-        assertEquals(2, defaultFallback.kernelDisplayGammaType)
-
         // Does not duplicate if caller already supplied --kernel_display_gamma_type=...
         assertEquals(
             emptyList<String>(),
-            defaultFallback.toLaunchArgs(listOf("--kernel_display_gamma_type=0")),
+            perGame.toLaunchArgs(listOf("--kernel_display_gamma_type=0")),
         )
+    }
+
+    @Test
+    fun unreadGammaPassesNothingSoTheCoreDefaultStands() {
+        for ((global, perGame) in listOf(null to null, null to -1, 99 to null)) {
+            val config = FrontendLaunch.resolveLaunchDisplayConfig(
+                globalGammaType = global,
+                perGameGammaType = perGame,
+                fromExternalFrontend = true,
+            )
+            assertEquals(null, config.kernelDisplayGammaType)
+            assertEquals(emptyList<String>(), config.toLaunchArgs())
+        }
+        assertEquals(emptyList<String>(), FrontendLaunch.LaunchDisplayConfig().toLaunchArgs())
+    }
+
+    @Test
+    fun shortcutMimeDoesNotMakeAndroidAppendAnExtension() {
+        // text/plain made the document picker save "Game.xendroid.txt".
+        assertEquals("application/octet-stream", FrontendLaunch.SHORTCUT_MIME)
     }
 
     @Test

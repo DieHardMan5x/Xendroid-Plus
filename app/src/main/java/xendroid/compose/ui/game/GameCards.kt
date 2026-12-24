@@ -307,7 +307,7 @@ class GameCards(
         val toast = LocalXdToast.current
         val scope = rememberCoroutineScope()
         val custom = remember(game.identityKey, art) { !art.smart || library.hasCustomCover(game) }
-        val exportXendroidLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
+        val exportXendroidLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(FrontendLaunch.SHORTCUT_MIME)) { uri ->
             if (uri == null) return@rememberLauncherForActivityResult
             scope.launch {
                 val ok = withContext(Dispatchers.IO) {

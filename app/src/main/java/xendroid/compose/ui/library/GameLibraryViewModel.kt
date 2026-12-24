@@ -32,6 +32,7 @@ import xendroid.compose.data.GameLibraryRepository
 import xendroid.compose.data.IconCache
 import xendroid.compose.data.MissingTitle
 import xendroid.compose.data.OrphanArtifactCleaner
+import xendroid.compose.data.OrphanCleanupQueue
 import xendroid.compose.data.OrphanCleanupReport
 import xendroid.compose.data.PreferencesStore
 import kotlinx.coroutines.CancellationException
@@ -63,6 +64,9 @@ const val EXTRA_TITLE_ID = "title_id"
 /** Minimum time the pull-to-refresh indicator stays up, so a fast warm-cache rescan
  *  doesn't outrun its reveal animation and leave it visually stuck. */
 private const val MIN_REFRESH_INDICATOR_MS = 500L
+
+/** When the server of the sessions doesn't answer. */
+private const val LIVE_STATS_RETRY_MS = 30_000L
 
 /** Which long-press action triggered title-id resolution (both need the id, then branch). */
 enum class GameAction { PER_GAME_SETTINGS, GAME_PATCHES, MANAGE_CONTENT, SAVES, DIAGNOSTICS }
@@ -165,13 +169,15 @@ class GameLibraryViewModel(
     fun refreshLiveStats(force: Boolean = false) {
         val now = android.os.SystemClock.elapsedRealtime()
         if (!force && lastLiveStatsFetchMs >= 0L &&
-            now - lastLiveStatsFetchMs < xendroid.compose.core.XeniaWebServicesClient.DEFAULT_CACHE_TTL_MS
+            now - lastLiveStatsFetchMs < xendroid.compose.core.XeniaWebServicesClient.LIBRARY_STATS_INTERVAL_MS
         ) return
         lastLiveStatsFetchMs = now
         viewModelScope.launch(Dispatchers.IO) {
             val cm = appContext.getSystemService(android.net.ConnectivityManager::class.java)
             val caps = cm?.activeNetwork?.let { cm.getNetworkCapabilities(it) }
             if (cm != null && (caps == null || !caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET))) {
+                // Nothing was asked: the next visit to the library, maybe online again, asks.
+                lastLiveStatsFetchMs = -1L
                 return@launch
             }
             val apiAddress = runCatching {
@@ -190,6 +196,7 @@ class GameLibraryViewModel(
                 val stats = webServicesClient.fetchTitleStats(apiAddress, forceRefresh = force)
                 _liveStats.value = stats
             }.onFailure {
+                lastLiveStatsFetchMs = now - xendroid.compose.core.XeniaWebServicesClient.LIBRARY_STATS_INTERVAL_MS + LIVE_STATS_RETRY_MS
                 Log.d("GameLibrary", "Live lobby stats unavailable: ${it.message}")
             }
         }
@@ -574,6 +581,8 @@ class GameLibraryViewModel(
             }
         }
         val startMs = SystemClock.elapsedRealtime()
+        // The folders this scan covers, for the orphan cleanup that waits for it.
+        val rootsScanned = repo.gameDirPaths()
         val next = try {
             // ensureLoaded() can sleep + System.loadLibrary on delay-load devices
             // (Adreno 5xx/6xx) -> never on the main thread.
@@ -605,6 +614,7 @@ class GameLibraryViewModel(
             }.onFailure { Log.w("GameLibrary", "Updating patch copies failed", it) }
         }
         _state.value = next
+        if (next is LibraryUiState.Loaded || next is LibraryUiState.NoFolder) scannedFolders = rootsScanned
         // A warm-cache rescan finishes faster than the PullToRefreshBox reveal animation,
         // which leaves the indicator visually stuck; hold it to a floor so it settles before
         // retracting (pull-to-refresh only -- the cold load shows the full-screen spinner).
@@ -622,10 +632,16 @@ class GameLibraryViewModel(
     data class OrphanCleanupNotice(val report: OrphanCleanupReport, val id: Long = SystemClock.uptimeMillis())
     private val _orphanCleanupNotice = MutableStateFlow<OrphanCleanupNotice?>(null)
     val orphanCleanupNotice: StateFlow<OrphanCleanupNotice?> = _orphanCleanupNotice.asStateFlow()
-    private var pendingOrphanCleanupJob: Job? = null
+    private val cleanupQueue = OrphanCleanupQueue()
+    private var cleanupJob: Job? = null
+    private var scannedFolders: List<String>? = null
+    private var unannouncedCleanup = OrphanCleanupReport.EMPTY
 
-    fun consumeOrphanCleanupNotice(id: Long) {
-        if (_orphanCleanupNotice.value?.id == id) _orphanCleanupNotice.value = null
+    /** True for the one screen that gets to show this notice. */
+    fun consumeOrphanCleanupNotice(id: Long): Boolean {
+        if (_orphanCleanupNotice.value?.id != id) return false
+        _orphanCleanupNotice.value = null
+        return true
     }
 
     fun loadFolders() {
@@ -635,10 +651,10 @@ class GameLibraryViewModel(
     /** Real-path (All Files Access) folder chosen in the built-in browser: added to the
      *  library's folders (a readable directory only) + rescan. */
     fun onRealPathFolderPicked(path: String) {
-        pendingOrphanCleanupJob?.cancel()
         viewModelScope.launch {
             repo.addGameDirPath(path)
             _folders.value = repo.gameDirPaths()
+            cleanupQueue.restored(_folders.value)
             refresh()
         }
     }
@@ -653,40 +669,36 @@ class GameLibraryViewModel(
 
     /** Replaces [oldPath] in place with [newPath] (readable directories only) + rescan. */
     fun replaceFolder(oldPath: String, newPath: String, onReplaced: (() -> Unit)? = null) {
-        pendingOrphanCleanupJob?.cancel()
+        val candidateTitles = titlesUnder(oldPath)
         viewModelScope.launch {
             if (repo.replaceGameDirPath(oldPath, newPath)) {
                 _folders.value = repo.gameDirPaths()
+                cleanupQueue.restored(_folders.value)
                 onReplaced?.invoke()
                 refresh()
+                // The replacement has an Undo too, so the old folder waits like a removed one.
+                if (oldPath != newPath) scheduleOrphanCleanup(oldPath, candidateTitles)
             }
         }
     }
 
     /**
-     * Stops scanning [path] (its game files stay untouched), triggers a rescan, and schedules
-     * safe orphan cache cleanup AFTER the Undo window expires (cancelled if [restoreFolders] runs).
+     * Stops scanning [path] (its game files stay untouched), triggers a rescan, and queues
+     * safe orphan cache cleanup for AFTER the Undo window (dropped if the folder comes back).
      */
     fun removeFolder(path: String) {
-        pendingOrphanCleanupJob?.cancel()
-        val removedPrefix = path.replace('\\', '/').trim().trimEnd('/') + "/"
-        val candidateTitlesFromUi = (_state.value as? LibraryUiState.Loaded)?.games.orEmpty()
-            .filter { it.launchUri.replace('\\', '/').startsWith(removedPrefix) }
-            .mapNotNull { OrphanArtifactCleaner.normalizeTitleId(it.titleId) }
-            .toSet()
+        val candidateTitles = titlesUnder(path)
         viewModelScope.launch {
             repo.removeGameDirPath(path)
-            val remaining = repo.gameDirPaths()
-            _folders.value = remaining
+            _folders.value = repo.gameDirPaths()
             refresh()
-            scheduleOrphanCleanupAfterUndo(removedRoot = path, candidateTitleIds = candidateTitlesFromUi)
+            scheduleOrphanCleanup(path, candidateTitles)
         }
     }
 
-    /** Lote 6: Undo of [removeFolder]: cancels pending orphan cleanup and restores [before]. */
+    /** Lote 6: Undo of [removeFolder]: restores [before]; what came back is not swept. */
     fun restoreFolders(before: List<String>) {
-        pendingOrphanCleanupJob?.cancel()
-        pendingOrphanCleanupJob = null
+        cleanupQueue.restored(before)
         viewModelScope.launch {
             repo.setGameDirPaths(before)
             _folders.value = repo.gameDirPaths()
@@ -694,20 +706,40 @@ class GameLibraryViewModel(
         }
     }
 
-    private fun scheduleOrphanCleanupAfterUndo(removedRoot: String, candidateTitleIds: Set<String>) {
-        pendingOrphanCleanupJob?.cancel()
-        pendingOrphanCleanupJob = viewModelScope.launch {
-            delay(OrphanArtifactCleaner.UNDO_GRACE_DELAY_MS)
-            val remainingRoots = repo.gameDirPaths()
-            val normalizedRemoved = removedRoot.replace('\\', '/').trim().trimEnd('/')
-            if (remainingRoots.any { it.replace('\\', '/').trim().trimEnd('/') == normalizedRemoved }) {
-                return@launch
+    private fun titlesUnder(folder: String): Set<String> {
+        val prefix = folder.replace('\\', '/').trim().trimEnd('/') + "/"
+        return (_state.value as? LibraryUiState.Loaded)?.games.orEmpty()
+            .filter { it.launchUri.replace('\\', '/').startsWith(prefix) }
+            .mapNotNull { OrphanArtifactCleaner.normalizeTitleId(it.titleId) }
+            .toSet()
+    }
+
+    private fun scheduleOrphanCleanup(removedRoot: String, candidateTitleIds: Set<String>) {
+        cleanupQueue.add(removedRoot, candidateTitleIds, SystemClock.elapsedRealtime())
+        if (cleanupJob?.isActive == true) return
+        cleanupJob = viewModelScope.launch {
+            while (true) {
+                val due = cleanupQueue.nextDueAt() ?: break
+                val wait = due - SystemClock.elapsedRealtime()
+                // Short naps: a new entry can be due before the one being waited for.
+                if (wait > 0) delay(minOf(wait, 1_000L)) else sweepDueFolders()
+                announceCleanup()
             }
-            val remainingTitles = (_state.value as? LibraryUiState.Loaded)?.games.orEmpty()
-                .mapNotNull { OrphanArtifactCleaner.normalizeTitleId(it.titleId) }
-                .toSet()
-            val report = withContext(Dispatchers.IO) {
-                try {
+            announceCleanup()
+        }
+    }
+
+    private suspend fun sweepDueFolders() {
+        // The live Title IDs are only known once the scan in progress ends.
+        refreshJob?.join()
+        val remainingRoots = repo.gameDirPaths()
+        try {
+            val report = cleanupQueue.runDue(SystemClock.elapsedRealtime(), remainingRoots, scannedFolders) { removed, titles ->
+                val remainingTitles = (_state.value as? LibraryUiState.Loaded)?.games.orEmpty()
+                    .mapNotNull { OrphanArtifactCleaner.normalizeTitleId(it.titleId) }
+                    .toSet()
+                withContext(Dispatchers.IO) {
+                    // Throws ContentBusyException while a game runs: the queue tries again later.
                     xendroid.compose.core.StorageAccess.acquire().use {
                         OrphanArtifactCleaner.cleanOrphans(
                             remainingRoots = remainingRoots,
@@ -716,23 +748,23 @@ class GameLibraryViewModel(
                             shaderCacheRoot = shaderCacheRoot(),
                             coversDir = File(appContext.filesDir, "covers"),
                             activeTitleId = null,
-                            removedRoots = listOf(removedRoot),
-                            explicitCandidateTitleIds = candidateTitleIds,
+                            removedRoots = removed,
+                            explicitCandidateTitleIds = titles,
                         )
                     }
-                } catch (_: xendroid.compose.archive.ContentBusyException) {
-                    // A game is actively running in :emu: never touch caches while running.
-                    null
-                } catch (e: Exception) {
-                    if (e is CancellationException) throw e
-                    Log.w("GameLibrary", "Post-Undo orphan cleanup failed", e)
-                    null
                 }
             }
-            if (report != null && report.hasChanges) {
-                _orphanCleanupNotice.value = OrphanCleanupNotice(report)
-            }
+            if (report != null) unannouncedCleanup += report
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            Log.w("GameLibrary", "Post-Undo orphan cleanup failed", e)
         }
+    }
+
+    private fun announceCleanup() {
+        if (!unannouncedCleanup.hasChanges || cleanupQueue.undoWindowOpen(SystemClock.elapsedRealtime())) return
+        _orphanCleanupNotice.value = OrphanCleanupNotice(unannouncedCleanup)
+        unannouncedCleanup = OrphanCleanupReport.EMPTY
     }
 
     fun requestPerGameSettings(game: Game) = request(game, GameAction.PER_GAME_SETTINGS)

@@ -31,7 +31,7 @@ data class SettingMeta(
 
 data class Dependency(val key: String, val value: String)
 
-enum class Warning { NEEDS_BARYCENTRICS, NO_EFFECT_ON_TURNIP, NEEDS_MAX_CLOCKS }
+enum class Warning { NEEDS_BARYCENTRICS, NEEDS_MAX_CLOCKS }
 
 object SettingCatalog {
     private val E = SettingLevel.ESSENTIAL
@@ -151,7 +151,7 @@ object SettingCatalog {
             e("GPU|precise_interpolation", A, isNew = true, warning = Warning.NEEDS_BARYCENTRICS),
             e("GPU|depth_bias_shader_offset", A, isNew = true),
             e("GPU|readback_resolve", X),
-            e("GPU|memexport_enable", X, isNew = true, warning = Warning.NO_EFFECT_ON_TURNIP),
+            e("GPU|memexport_enable", X, isNew = true),
             e("Vulkan|vulkan_allow_reverse_z", X, isNew = true),
             e("Kernel|stack_size_multiplier_hack", X, isNew = true),
             e("CPU|collapse_memory_delay_spins", X),
@@ -195,7 +195,6 @@ object SettingCatalog {
             e("Vulkan|vulkan_dynamic_rendering", X, isNew = true),
             e("Vulkan|vulkan_avoid_geometry_shaders", X, isNew = true),
             e("Vulkan|vulkan_depth_unorm24", X, isNew = true),
-            e("Vulkan|vulkan_depth_unorm24_auto_aliasing_fallback", X),
             e("Vulkan|vulkan_force_api_1_1", X),
             e("Vulkan|vulkan_sparse_shared_memory", X),
             e("Vulkan|vulkan_dynamic_pipeline_state", X),
@@ -241,7 +240,6 @@ object SettingCatalog {
             e("Live|api_address", A),
             e("Live|api_list", X),
             e("Live|upnp", A),
-            e("Live|xhttp", A),
             e("Live|log_mask_ips", X),
             e("Live|bind_interface", X),
             e("Live|xstorage_backend", X),

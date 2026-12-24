@@ -20,7 +20,8 @@ data class SaveFileRecord(val path: String, val bytes: Long, val sha256: String)
 @Serializable
 data class SaveManifest(val version: Int = 1, val titleId: String, val xuids: List<String>,
                         val scopes: List<String>, val directories: List<String>, val files: List<SaveFileRecord>)
-data class SaveProfile(val xuid: String, val saveFiles: Int, val bytes: Long, val hasProfile: Boolean)
+data class SaveProfile(val xuid: String, val saveFiles: Int, val bytes: Long, val hasProfile: Boolean,
+                       val inMemoryUnit: Boolean = false)
 data class PreparedSaveRestore(val directory: File, val manifest: SaveManifest, val conflicts: List<String>)
 
 /** One interrupted restore that could not be rolled back. Its directory is kept intact:
@@ -46,13 +47,21 @@ private data class SaveSwap(val scope: String, val hadOriginal: Boolean)
 private data class SaveJournal(val version: Int = 1, val committed: Boolean = false, val swaps: List<SaveSwap>)
 
 /** Xbox content layout is preserved verbatim: save data AND Headers/00000001,
- * optional dashboard profile, original XUID. No DLC/TU/installed game roots. */
+ * optional dashboard profile, original XUID. No DLC/TU/installed game roots.
+ *
+ * [muRoot] is the Memory Unit's content tree. Its paths carry a "mu/" prefix in a backup
+ * (never a XUID), so each save goes back where it came from; a path without it is the hard
+ * drive's, which is what every backup made before the Memory Unit holds. */
 class SaveBackupStore(private val contentRoot: File, private val leaseRoot: File = contentRoot,
                       private val limits: ArchiveLimits = ArchiveLimits(),
                       private val clock: () -> Long = System::currentTimeMillis,
                       /** Test hook: throwing here simulates a process death inside a rollback. */
-                      private val rollbackCheckpoint: (String) -> Unit = {}) {
-    private companion object { const val STALE_STAGE_MS = 24L * 60 * 60 * 1000 }
+                      private val rollbackCheckpoint: (String) -> Unit = {},
+                      private val muRoot: File? = null) {
+    private companion object {
+        const val STALE_STAGE_MS = 24L * 60 * 60 * 1000
+        const val MU_PREFIX = "mu/"
+    }
     private val json = Json { prettyPrint = true }
     private val titlePattern = Regex("[0-9A-F]{8}")
     private val xuidPattern = Regex("[0-9A-F]{16}")
@@ -67,15 +76,41 @@ class SaveBackupStore(private val contentRoot: File, private val leaseRoot: File
         require(xuidPattern.matches(it)) { "Invalid XUID" }
     }
 
+    /** The live folder of a manifest scope. */
+    private fun live(scope: String): File =
+        if (scope.startsWith(MU_PREFIX)) ArchiveFiles.resolve(requireNotNull(muRoot) { "No Memory Unit here" }, scope.removePrefix(MU_PREFIX))
+        else ArchiveFiles.resolve(contentRoot, scope)
+
+    /** [file]'s path in a backup: relative to its root, "mu/" first for the Memory Unit. */
+    private fun archivePath(file: File, memoryUnit: Boolean): String =
+        if (memoryUnit) MU_PREFIX + file.relativeTo(muRoot!!).invariantSeparatorsPath
+        else file.relativeTo(contentRoot).invariantSeparatorsPath
+
+    /** What may be backed up for one profile, hard drive first. */
+    private fun scopesOf(id: String, tid: String, includeProfiles: Boolean): List<String> {
+        val saves = listOf("$id/$tid/$saveType", "$id/$tid/Headers/$saveType")
+        return saves + (if (includeProfiles) listOf("$id/$dashboard/$profileType/$id") else emptyList()) +
+            (if (muRoot != null) saves.map { MU_PREFIX + it } else emptyList())
+    }
+
     fun profiles(rawTitle: String): List<SaveProfile> {
         val tid = title(rawTitle)
-        if (!contentRoot.isDirectory) return emptyList()
-        return contentRoot.listFiles().orEmpty().filter { xuidPattern.matches(it.name) && it.isDirectory }
-            .mapNotNull { root ->
-                val files = regularFiles(ArchiveFiles.resolve(contentRoot, "${root.name}/$tid/$saveType"))
-                if (files.isEmpty()) null else SaveProfile(root.name, files.size, files.sumOf { it.length() },
-                    ArchiveFiles.resolve(contentRoot, "${root.name}/$dashboard/$profileType/${root.name}").isDirectory)
-            }.sortedBy { it.xuid }
+        val found = sortedMapOf<String, Pair<MutableList<File>, Boolean>>()
+        for ((root, memoryUnit) in listOfNotNull(contentRoot to false, muRoot?.let { it to true })) {
+            root.listFiles().orEmpty().filter { xuidPattern.matches(it.name) && it.isDirectory }.forEach { owner ->
+                val files = regularFiles(ArchiveFiles.resolve(root, "${owner.name}/$tid/$saveType"))
+                if (files.isNotEmpty()) {
+                    val known = found[owner.name]
+                    found[owner.name] = (known?.first ?: mutableListOf<File>()).apply { addAll(files) } to
+                        (memoryUnit || known?.second == true)
+                }
+            }
+        }
+        return found.map { (id, saves) ->
+            SaveProfile(id, saves.first.size, saves.first.sumOf { it.length() },
+                contentRoot.isDirectory && ArchiveFiles.resolve(contentRoot, "$id/$dashboard/$profileType/$id").isDirectory,
+                saves.second)
+        }
     }
 
     /**
@@ -87,11 +122,11 @@ class SaveBackupStore(private val contentRoot: File, private val leaseRoot: File
         val tid = title(rawTitle)
         val digest = MessageDigest.getInstance("SHA-256")
         profiles(tid).map { it.xuid }.forEach { id ->
-            val scopes = listOf("$id/$tid/$saveType", "$id/$tid/Headers/$saveType") +
-                if (includeProfiles) listOf("$id/$dashboard/$profileType/$id") else emptyList()
-            scopes.map { ArchiveFiles.resolve(contentRoot, it) }.filter { it.isDirectory }.forEach { scope ->
-                regularFiles(scope).sortedBy { it.path }.forEach { f ->
-                    digest.update("${f.relativeTo(contentRoot).invariantSeparatorsPath}\u0000${f.length()}\u0000${f.lastModified()}\n".toByteArray())
+            scopesOf(id, tid, includeProfiles).forEach { scope ->
+                val dir = live(scope)
+                if (dir.isDirectory) regularFiles(dir).sortedBy { it.path }.forEach { f ->
+                    val path = archivePath(f, scope.startsWith(MU_PREFIX))
+                    digest.update("$path\u0000${f.length()}\u0000${f.lastModified()}\n".toByteArray())
                 }
             }
         }
@@ -105,37 +140,34 @@ class SaveBackupStore(private val contentRoot: File, private val leaseRoot: File
         require(ids.isNotEmpty()) { "Select a profile with saves" }
         ContentLease.acquire(leaseRoot).use {
             requireRecovered()
-            val scopes = ids.flatMap { id ->
-                listOf("$id/$tid/$saveType", "$id/$tid/Headers/$saveType") +
-                    if (includeProfiles) listOf("$id/$dashboard/$profileType/$id") else emptyList()
-            }.filter { ArchiveFiles.resolve(contentRoot, it).isDirectory }
+            val scopes = ids.flatMap { scopesOf(it, tid, includeProfiles) }.filter { live(it).isDirectory }
             require(scopes.any { it.endsWith("/$saveType") && !it.contains("/Headers/") }) { "No saved games found" }
             val directories = mutableListOf<String>()
-            val sources = mutableListOf<File>()
+            val sources = mutableListOf<Pair<File, String>>()
             for (scope in scopes) {
-                Files.walk(ArchiveFiles.resolve(contentRoot, scope).toPath()).use { walk ->
+                val memoryUnit = scope.startsWith(MU_PREFIX)
+                Files.walk(live(scope).toPath()).use { walk ->
                     walk.forEach { path ->
                         checkCancelled()
                         require(!Files.isSymbolicLink(path)) { "Save contains symbolic link" }
-                        if (Files.isDirectory(path)) directories.add(path.toFile().relativeTo(contentRoot).invariantSeparatorsPath)
+                        if (Files.isDirectory(path)) directories.add(archivePath(path.toFile(), memoryUnit))
                         else {
                             require(Files.isRegularFile(path)) { "Unsupported save file" }
-                            sources.add(path.toFile())
+                            sources.add(path.toFile() to archivePath(path.toFile(), memoryUnit))
                         }
                         require(sources.size + directories.size <= limits.entries) { "Too many save entries" }
                     }
                 }
             }
-            require(sources.sumOf { it.length() } <= limits.totalBytes && sources.all { it.length() <= limits.entryBytes }) { "Saves exceed backup limits" }
+            require(sources.sumOf { it.first.length() } <= limits.totalBytes && sources.all { it.first.length() <= limits.entryBytes }) { "Saves exceed backup limits" }
             output.parentFile!!.mkdirs()
             val temp = File.createTempFile(".save-export-", ".zip", output.parentFile)
             try {
                 val records = mutableListOf<SaveFileRecord>()
                 var totalBytes = 0L
                 ZipOutputStream(temp.outputStream().buffered()).use { zip ->
-                    sources.sortedBy { it.path }.forEach { source ->
+                    sources.sortedBy { it.first.path }.forEach { (source, path) ->
                         checkCancelled()
-                        val path = source.relativeTo(contentRoot).invariantSeparatorsPath
                         val digest = MessageDigest.getInstance("SHA-256")
                         var bytes = 0L
                         zip.putNextEntry(ZipEntry("payload/$path").apply { time = 0 })
@@ -155,7 +187,9 @@ class SaveBackupStore(private val contentRoot: File, private val leaseRoot: File
                         records.add(SaveFileRecord(path, bytes, digest.digest().joinToString("") { "%02x".format(it) }))
                     }
                     zip.putNextEntry(ZipEntry("manifest.json").apply { time = 0 })
-                    val manifestBytes = json.encodeToString(SaveManifest(titleId = tid, xuids = ids,
+                    // Version 2 only when needed: earlier builds refuse it rather than misplace a save.
+                    val version = if (scopes.any { it.startsWith(MU_PREFIX) }) 2 else 1
+                    val manifestBytes = json.encodeToString(SaveManifest(version = version, titleId = tid, xuids = ids,
                         scopes = scopes.sorted(), directories = directories.sorted(), files = records)).toByteArray()
                     require(manifestBytes.size <= 4 * 1024 * 1024) { "Save manifest exceeds backup limits" }
                     zip.write(manifestBytes)
@@ -193,7 +227,7 @@ class SaveBackupStore(private val contentRoot: File, private val leaseRoot: File
                     require(file.isFile && file.length() == record.bytes && ArchiveFiles.sha256(file) == record.sha256) { "Save integrity check failed" }
                 }
                 manifest.scopes.forEach { require(ArchiveFiles.resolve(data, it).isDirectory) { "Missing save scope" } }
-                val conflicts = manifest.scopes.filter { ArchiveFiles.resolve(contentRoot, it).exists() }
+                val conflicts = manifest.scopes.filter { live(it).exists() }
                 return PreparedSaveRestore(stage, manifest, conflicts)
             } catch (e: Exception) { ArchiveFiles.deleteTree(stage); throw e }
         }
@@ -214,17 +248,17 @@ class SaveBackupStore(private val contentRoot: File, private val leaseRoot: File
                 require(f.isFile && f.length() == it.bytes && ArchiveFiles.sha256(f) == it.sha256) { "Staged save changed" }
             }
             val scopes = prepared.manifest.scopes.filterNot { scope ->
-                isProfileScope(scope) && !overwriteProfiles && ArchiveFiles.resolve(contentRoot, scope).exists()
+                isProfileScope(scope) && !overwriteProfiles && live(scope).exists()
             }
-            if (!overwrite) require(scopes.none { ArchiveFiles.resolve(contentRoot, it).exists() }) { "Save conflicts require confirmation" }
-            val journal = SaveJournal(swaps = scopes.map { SaveSwap(it, ArchiveFiles.resolve(contentRoot, it).exists()) })
+            if (!overwrite) require(scopes.none { live(it).exists() }) { "Save conflicts require confirmation" }
+            val journal = SaveJournal(swaps = scopes.map { SaveSwap(it, live(it).exists()) })
             val journalFile = File(prepared.directory, "journal.json")
             require(!journalFile.exists()) { "Restore already attempted; prepare a fresh preview" }
             ArchiveFiles.atomicText(journalFile, json.encodeToString(journal))
             try {
                 journal.swaps.forEachIndexed { index, swap ->
                     checkpoint("before:$index")
-                    val target = ArchiveFiles.resolve(contentRoot, swap.scope)
+                    val target = live(swap.scope)
                     val backup = ArchiveFiles.resolve(File(prepared.directory, "original"), swap.scope)
                     if (swap.hadOriginal) {
                         backup.parentFile!!.mkdirs()
@@ -285,7 +319,10 @@ class SaveBackupStore(private val contentRoot: File, private val leaseRoot: File
                     require(file.isFile && file.length() <= 1024 * 1024) { "Restore journal unreadable or too large" }
                     val journal = json.decodeFromString<SaveJournal>(file.readText())
                     require(journal.version == 1 && journal.swaps.size <= 128) { "Unsupported restore journal" }
-                    journal.swaps.forEach { validateScope(it.scope, it.scope.split('/')[1], listOf(it.scope.split('/')[0])) }
+                    journal.swaps.forEach {
+                        val parts = it.scope.removePrefix(MU_PREFIX).split('/')
+                        validateScope(it.scope, parts[1], listOf(parts[0]))
+                    }
                     if (!journal.committed) { rollback(dir, journal); rolledBack.add(dir.name) }
                 } catch (e: Exception) {
                     failures.add(RecoveryFailure(dir.name, e.message ?: e.javaClass.simpleName))
@@ -297,7 +334,7 @@ class SaveBackupStore(private val contentRoot: File, private val leaseRoot: File
     private fun rollback(dir: File, journal: SaveJournal) {
         journal.swaps.asReversed().forEachIndexed { index, swap ->
             rollbackCheckpoint("rollback:$index")
-            val target = ArchiveFiles.resolve(contentRoot, swap.scope)
+            val target = live(swap.scope)
             val original = ArchiveFiles.resolve(File(dir, "original"), swap.scope)
             val incoming = ArchiveFiles.resolve(File(dir, "unpacked/payload"), swap.scope)
             if (original.exists()) {
@@ -313,7 +350,8 @@ class SaveBackupStore(private val contentRoot: File, private val leaseRoot: File
     }
 
     private fun validateManifest(m: SaveManifest, expected: String) {
-        require(m.version == 1 && m.titleId == expected && title(m.titleId) == m.titleId) { "Wrong game or unsupported backup version" }
+        val version = if (m.scopes.any { it.startsWith(MU_PREFIX) }) 2 else 1
+        require(m.version == version && m.titleId == expected && title(m.titleId) == m.titleId) { "Wrong game or unsupported backup version" }
         require(m.xuids.isNotEmpty() && m.xuids.size <= 32 && m.xuids.distinct().size == m.xuids.size)
         m.xuids.forEach { require(xuid(it) == it) }
         require(m.scopes.isNotEmpty() && m.scopes.size <= 128 && m.scopes.distinct().size == m.scopes.size)
@@ -333,11 +371,12 @@ class SaveBackupStore(private val contentRoot: File, private val leaseRoot: File
 
     private fun validateScope(path: String, tid: String, ids: List<String>) {
         require(titlePattern.matches(tid) && tid != "00000000") { "Invalid Title ID in scope" }
-        val parts = ArchiveFiles.relative(path).split('/')
+        val memoryUnit = path.startsWith(MU_PREFIX)
+        val parts = ArchiveFiles.relative(path.removePrefix(MU_PREFIX)).split('/')
         require(parts.first() in ids && xuidPattern.matches(parts.first()))
         val valid = (parts.size == 3 && parts[1] == tid && parts[2] == saveType) ||
             (parts.size == 4 && parts[1] == tid && parts[2] == "Headers" && parts[3] == saveType) ||
-            (parts.size == 4 && parts[1] == dashboard && parts[2] == profileType && parts[3] == parts[0])
+            (!memoryUnit && parts.size == 4 && parts[1] == dashboard && parts[2] == profileType && parts[3] == parts[0])
         require(valid) { "Backup contains non-save content" }
     }
 

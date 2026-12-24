@@ -31,12 +31,13 @@ typealias ShortcutTarget = FrontendLaunch.ShortcutTarget
 object FrontendLaunch {
     private const val TAG = "FrontendLaunch"
     const val SHORTCUT_EXTENSION = ".xendroid"
+    /** For the "create document" picker: Android appends ".txt" to a text/plain document whose
+     *  name has another extension, which left "Game.xendroid.txt". */
+    const val SHORTCUT_MIME = "application/octet-stream"
     const val MAX_SHORTCUT_BYTES = 8 * 1024
     private const val MAX_SHORTCUT_DEPTH = 1
     /** C4 (`DC-WASHED`): sRGB/default window color mode enforced before creating `SurfaceView`. */
     const val WINDOW_COLOR_MODE_DEFAULT: Int = ActivityInfo.COLOR_MODE_DEFAULT
-    /** Matches `SettingsSchema` default for `Kernel|kernel_display_gamma_type` (`2` = BT.709 HDTV). */
-    const val DEFAULT_KERNEL_DISPLAY_GAMMA_TYPE: Int = 2
     private val VALID_GAMMA_RANGE = 0..3
 
     /**
@@ -46,20 +47,22 @@ object FrontendLaunch {
      */
     data class LaunchDisplayConfig(
         val windowColorMode: Int = WINDOW_COLOR_MODE_DEFAULT,
-        val kernelDisplayGammaType: Int = DEFAULT_KERNEL_DISPLAY_GAMMA_TYPE,
+        /** Null when no config value was read: nothing is passed and the core's default stands. */
+        val kernelDisplayGammaType: Int? = null,
         val fromExternalFrontend: Boolean = false,
     ) {
         fun toLaunchArgs(existingArgs: List<String> = emptyList()): List<String> {
             val alreadySet = existingArgs.any { arg ->
                 arg.startsWith("--kernel_display_gamma_type=", ignoreCase = true)
             }
-            return if (alreadySet) emptyList() else listOf("--kernel_display_gamma_type=$kernelDisplayGammaType")
+            val gamma = kernelDisplayGammaType ?: return emptyList()
+            return if (alreadySet) emptyList() else listOf("--kernel_display_gamma_type=$gamma")
         }
     }
 
     /**
      * Resolves deterministic display config: per-game `kernel_display_gamma_type` takes priority
-     * over global config, falling back to [DEFAULT_KERNEL_DISPLAY_GAMMA_TYPE] (`2` = BT.709).
+     * over global config; with neither read, none is forced on the core.
      */
     fun resolveLaunchDisplayConfig(
         globalGammaType: Int?,
@@ -68,7 +71,6 @@ object FrontendLaunch {
     ): LaunchDisplayConfig {
         val gamma = perGameGammaType?.takeIf { it in VALID_GAMMA_RANGE }
             ?: globalGammaType?.takeIf { it in VALID_GAMMA_RANGE }
-            ?: DEFAULT_KERNEL_DISPLAY_GAMMA_TYPE
         return LaunchDisplayConfig(
             windowColorMode = WINDOW_COLOR_MODE_DEFAULT,
             kernelDisplayGammaType = gamma,

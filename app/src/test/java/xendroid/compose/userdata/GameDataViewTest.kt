@@ -45,6 +45,20 @@ class GameDataViewTest {
             entries.filter { it.kind == Kind.PATCH }.map { it.file.name })
     }
 
+    @Test fun theMemoryUnitIsGatheredToo() {
+        file("content/E03000002B7C4D1A/4D5309C9/00000001/save.dat")
+        val mu = file("mu/Content/E03000002B7C4D1A/4D5309C9/00000001/card.dat")
+        file("mu/Content/E03000002B7C4D1A/58410889/00000001/card.dat")
+        val view = view()
+        assertEquals(listOf("4D5309C9", "58410889"), view.titles())
+        val entries = view.entries("4D5309C9")
+        assertEquals(listOf(false, true), entries.map { it.memoryUnit })
+        assertEquals(File(folder.root, "mu/Content/E03000002B7C4D1A/4D5309C9"), entries.last().file)
+        assertEquals(Kind.PROFILE_DATA, entries.last().kind)
+        assertEquals("4D5309C9", view.titleOf(mu))
+        assertNull(view.titleOf(file("mu/elsewhere/E03000002B7C4D1A/4D5309C9/x")))
+    }
+
     @Test fun eachRealFileKnowsTheGameItBelongsTo() {
         val save = file("content/E03000002B7C4D1A/4D5309C9/00000001/save.dat")
         val config = file("config/4D5309C9.config.toml")

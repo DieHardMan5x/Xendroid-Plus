@@ -107,6 +107,7 @@ internal fun SaveStatesGuide(
     onConfirm: () -> Unit,
     onClose: () -> Unit,
     onColumnsChanged: (Int) -> Unit,
+    onUndo: () -> Unit,
 ) {
     BoxWithConstraints(
         Modifier
@@ -214,7 +215,7 @@ internal fun SaveStatesGuide(
                 }
                 state.busy?.let { busy -> SaveGuideBusy(m, busy.kind) }
             }
-            SaveGuideFoot(m, state, controller, confirming, onSave, onLoad, onSection, onAskDelete, onClose)
+            SaveGuideFoot(m, state, controller, confirming, onSave, onLoad, onSection, onAskDelete, onUndo, onClose)
         }
     }
 }
@@ -420,6 +421,7 @@ private fun SaveGuideFoot(
     onLoad: () -> Unit,
     onSection: (SaveStatesSection) -> Unit,
     onAskDelete: () -> Unit,
+    onUndo: () -> Unit,
     onClose: () -> Unit,
 ) {
     val swap = LocalSwapConfirm.current
@@ -437,6 +439,7 @@ private fun SaveGuideFoot(
         } else if (controller) {
             if (loading) {
                 if (state.canLoadSelected) TapHint(m, confirm, stringResource(R.string.savestate_hint_load), onLoad)
+                if (state.canUndoLoad) TapHint(m, "Y", stringResource(R.string.savestate_action_undo), onUndo)
             } else {
                 if (state.canSaveSelected) TapHint(m, confirm, stringResource(R.string.savestate_hint_save), onSave)
                 if (state.canDeleteSelected) TapHint(m, "X", stringResource(R.string.savestate_hint_delete), onAskDelete)
@@ -446,6 +449,7 @@ private fun SaveGuideFoot(
         } else {
             if (loading) {
                 if (state.canLoadSelected) GuideAction(m, XdIcons.play, X360Colors.green, stringResource(R.string.savestate_action_load), onLoad)
+                if (state.canUndoLoad) GuideAction(m, XdIcons.reset, Color(0xFF8A8F8D), stringResource(R.string.savestate_action_undo), onUndo)
             } else {
                 if (state.canSaveSelected) GuideAction(m, XdIcons.save, X360Colors.green, stringResource(R.string.savestate_action_save), onSave)
                 if (state.canDeleteSelected) GuideAction(m, XdIcons.trash, GuideDanger, stringResource(R.string.savestate_action_delete), onAskDelete)

@@ -159,6 +159,7 @@
         <item quantity="one">%1$d saved change</item>
         <item quantity="other">%1$d saved changes</item>
     </plurals>
+    <string name="host_vulkan11_mode">Vulkan 1.1 compatibility mode: ZeroFG is off and speed may drop.</string>
     <string name="menu_group_gpu">GPU performance</string>
     <string name="menu_t_smooth_shaders">Shaders without stutter</string>
     <string name="menu_smooth_shaders_note">New shaders never hold a frame: a brief pop-in the first time something appears instead of a stall</string>
@@ -196,7 +197,7 @@
     <string name="savestate_action_load">Load</string>
     <string name="savestate_action_delete">Delete</string>
     <string name="savestate_action_replace">Replace</string>
-    <string name="savestate_action_undo">Undo Last Load</string>
+    <string name="savestate_action_undo">Undo load</string>
     <string name="savestate_badge_cold_ok">v%1$d · Cold-start</string>
     <string name="savestate_badge_session_only">v%1$d · Session</string>
     <string name="savestate_badge_corrupt">Corrupt</string>

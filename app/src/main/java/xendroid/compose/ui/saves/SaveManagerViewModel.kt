@@ -55,7 +55,8 @@ class SaveManagerViewModel(context: Context, val titleId: String) : ViewModel() 
                 _profiles.value = list
                 _saves.value = withContext(Dispatchers.IO) {
                     val root = ContentPaths.contentRoot()
-                    list.associate { it.xuid to runCatching { SaveHeaders.list(root, it.xuid, titleId) }.getOrDefault(emptyList()) }
+                    val card = ContentPaths.memoryUnitRoot()
+                    list.associate { it.xuid to runCatching { SaveHeaders.list(root, card, it.xuid, titleId) }.getOrDefault(emptyList()) }
                 }
                 _owners.value = withContext(Dispatchers.IO) { runCatching { owners() }.getOrDefault(emptyMap()) }
             }.onFailure { error(it) }

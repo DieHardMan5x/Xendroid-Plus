@@ -60,6 +60,7 @@ import kotlin.math.roundToInt
 import xendroid.compose.core.BatteryReadout
 import xendroid.compose.core.BatteryTimeEstimate
 import xendroid.compose.core.EmulatorSession
+import xendroid.compose.core.FrameTimeWorst
 import xendroid.compose.core.FrametimeGraphMath
 import xendroid.compose.core.GpuLoad
 import xendroid.compose.core.GpuLoadReader
@@ -412,6 +413,7 @@ fun FpsOverlay(
     var fpsHistory by remember { mutableStateOf(emptyList<Float>()) }
     var frametimeHistory by remember { mutableStateOf(emptyList<Float>()) }
     val keepHistory by rememberUpdatedState(style.graph)
+    val graphMode by rememberUpdatedState(style.graphMode)
     val currentLook by rememberUpdatedState(look)
 
     var containerSize by remember { mutableStateOf(IntSize.Zero) }
@@ -444,14 +446,22 @@ fun FpsOverlay(
         var currentFgFps = sample.fgFps
         var currentZeroFg = sample.zeroFg
         var currentP2pPingMs = sample.p2pPingMs
+        var frameWorst = FrameTimeWorst()
 
         while (true) {
             val currentFps = session.averageFps()
             val currentFrameMs = session.lastFrameTimeMs()
 
-            if (keepHistory) {
-                fpsHistory = (fpsHistory + currentFps.toFloat()).takeLast(HISTORY)
-                frametimeHistory = (frametimeHistory + currentFrameMs.toFloat()).takeLast(HISTORY)
+            if (keepHistory) fpsHistory = (fpsHistory + currentFps.toFloat()).takeLast(HISTORY)
+            // The histogram is copied only while the frame-time graph is on screen.
+            if (keepHistory && graphMode == HudGraphMode.FRAMETIME) {
+                frameWorst.sample(session.guestFrameTimeHistogram(), SystemClock.elapsedRealtime())?.let {
+                    frametimeHistory = (frametimeHistory + it).takeLast(HISTORY)
+                }
+            } else if (frametimeHistory.isNotEmpty()) {
+                frametimeHistory = emptyList()
+                // Or the first point next time would be the worst frame of all the time without the graph.
+                frameWorst = FrameTimeWorst()
             }
             // Frame generation, once a second: the game's frames plus the generated ones, what the
             // arrow after the FPS shows; null while it is off or warming up.

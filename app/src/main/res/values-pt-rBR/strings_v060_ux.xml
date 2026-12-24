@@ -15,7 +15,8 @@
     <string name="menu_hud_preset_minimal">Mínimo</string>
     <string name="menu_hud_preset_compact">Compacto</string>
     <string name="menu_hud_preset_full">Completo</string>
-    <string name="menu_hud_preset_custom_note">Métricas ou layout personalizados ativos — toque em um preset acima para redefinir.</string>
+    <string name="menu_hud_preset_custom">Personalizado</string>
+    <string name="menu_hud_preset_custom_note">HUD personalizado ativo. Os presets o guardam: escolha Personalizado para voltar.</string>
     <string name="menu_opt_frametime">Frametime (ms)</string>
     <string name="menu_opt_fps">FPS</string>
     <string name="menu_chip_p2p_ping">Ping P2P</string>

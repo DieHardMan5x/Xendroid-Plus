@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -244,7 +245,9 @@ fun LibraryController(
                                         onIndex = { onFocusedId(games[it].stableId) },
                                         onPlay = onPlay, onOpen = onOpen, modifier = Modifier.fillMaxWidth())
                                     if (game != null) GameInfo(game, data, lastSession(game), patches(game), portrait, preparing, onPlay, onOpen,
-                                        modifier = Modifier.onSizeChanged { infoHeightPx = it.height })
+                                        // Its natural height, not what the carousel leaves this pass.
+                                        modifier = Modifier.wrapContentHeight(Alignment.Top, unbounded = true)
+                                            .onSizeChanged { infoHeightPx = it.height })
                                 }
                             }
                         }

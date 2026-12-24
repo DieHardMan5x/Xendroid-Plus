@@ -283,6 +283,10 @@ fun smart30FpsLock(): Boolean =
         if (booted) core.msgbox_cancel_all()
     }
 
+    /** The oldest notice of the core not taken yet, or null. Nobody waits for it. */
+    fun takeNotification(): Emulator.GuestNotification? =
+        if (booted) core.notification_take() else null
+
     /** Blocks a guest thread until [discSubmit] answers it. */
     fun discRequest(): Emulator.DiscSwapRequest? =
         if (booted) core.disc_request() else null

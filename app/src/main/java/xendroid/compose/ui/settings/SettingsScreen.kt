@@ -306,7 +306,7 @@ private fun Summary(
                                     if (before != null) {
                                         toast.show(context.getString(R.string.xd_set_summary_reset_done, gameName),
                                             context.getString(R.string.xd_undo)) {
-                                            scope.launch { runCatching { vm.restoreGameOverrides(title, before) } }
+                                            vm.undoClearGameOverrides(title, before)
                                         }
                                     }
                                 }.onFailure { toast.show(context.getString(R.string.xd_set_summary_reset_failed, gameName)) }

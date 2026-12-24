@@ -564,12 +564,18 @@ fun XdPanel(modifier: Modifier = Modifier, content: @Composable BoxScope.() -> U
 /**
  * Re-provides the tokens tinted by a cover (controller mode); touch mode keeps its set, and so
  * does the Xbox 360 Experience, whose green stays the same on every screen.
+ *
+ * [content] is always composed at the same place, tinted or not: the colours of a cover not seen
+ * yet arrive after the screen is up, and a second call site rebuilt everything under it, which
+ * dropped the controller's focus at each new cover (#280).
  */
 @Composable
 fun WithCoverColors(dyn: Color?, accent: Color?, content: @Composable () -> Unit) {
     val base = LocalXd.current
-    if (XdSkin.x360 || !base.controller || dyn == null || accent == null) { content(); return }
-    val tinted = remember(base, dyn, accent) { base.withCover(dyn, accent) }
+    val plain = XdSkin.x360 || !base.controller
+    val tinted = remember(base, plain, dyn, accent) {
+        if (plain || dyn == null || accent == null) base else base.withCover(dyn, accent)
+    }
     val scheme = remember(tinted) { scheme(tinted) }
     CompositionLocalProvider(LocalXd provides tinted) {
         MaterialTheme(colorScheme = scheme, typography = currentTypography, content = content)

@@ -159,6 +159,7 @@
         <item quantity="one">%1$d mudança salva</item>
         <item quantity="other">%1$d mudanças salvas</item>
     </plurals>
+    <string name="host_vulkan11_mode">Modo de compatibilidade Vulkan 1.1: sem ZeroFG e com possível perda de desempenho.</string>
     <string name="menu_group_gpu">Desempenho da GPU</string>
     <string name="menu_t_smooth_shaders">Shaders sem travadas</string>
     <string name="menu_smooth_shaders_note">Nenhum quadro espera um shader novo: na primeira vez que algo aparece, um breve pop-in em vez de uma travada</string>
@@ -196,7 +197,7 @@
     <string name="savestate_action_load">Carregar</string>
     <string name="savestate_action_delete">Apagar</string>
     <string name="savestate_action_replace">Substituir</string>
-    <string name="savestate_action_undo">Desfazer último carregamento</string>
+    <string name="savestate_action_undo">Desfazer carregamento</string>
     <string name="savestate_badge_cold_ok">v%1$d · Reinício</string>
     <string name="savestate_badge_session_only">v%1$d · Sessão</string>
     <string name="savestate_badge_corrupt">Corrompido</string>

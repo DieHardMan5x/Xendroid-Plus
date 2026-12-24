@@ -125,7 +125,7 @@ internal fun X360GameDetail(
     val toast = LocalXdToast.current
     val sound = LocalX360Sound.current
     val scope = rememberCoroutineScope()
-    val exportShortcutLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
+    val exportShortcutLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(FrontendLaunch.SHORTCUT_MIME)) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
             val ok = withContext(Dispatchers.IO) {

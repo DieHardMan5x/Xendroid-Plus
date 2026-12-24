@@ -66,7 +66,6 @@ object SettingsSchema {
             b("Vulkan", "vulkan_graphics_pipeline_library", "Graphics pipeline library (VK_EXT_GPL)", true),
             l("Vulkan", "vulkan_android_present_divisor", "Swapchain size divisor", "0",
                 "0" to "Auto", "1" to "Native panel", "2" to "Half (÷2)", "3" to "Third (÷3)"),
-            b("Vulkan", "vulkan_depth_unorm24_auto_aliasing_fallback", "Auto-fallback D24S8 aliasing to F32S8", true),
             b("Vulkan", "vulkan_force_api_1_1", "Force Vulkan 1.1 compatibility profile", false),
         )),
 
@@ -154,7 +153,6 @@ object SettingsSchema {
             t("Live", "api_address", "Xbox Live API server", "https://xenia-netplay-2a0298c0e3f4.herokuapp.com/", "https://xenia-netplay-2a0298c0e3f4.herokuapp.com/"),
             t("Live", "api_list", "Saved API servers list", "https://xenia-netplay-2a0298c0e3f4.herokuapp.com/,", "https://xenia-netplay-2a0298c0e3f4.herokuapp.com/,"),
             b("Live", "upnp", "UPnP port forwarding (Xbox Live)", false),
-            b("Live", "xhttp", "Enable XHTTP", false),
             b("Live", "log_mask_ips", "Mask peer IPs in logs", true),
             b("Live", "bind_interface", "Bind tunnel/VPN interface", false),
             b("Live", "xstorage_backend", "XStorage backend content", true),

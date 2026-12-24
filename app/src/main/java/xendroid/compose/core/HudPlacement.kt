@@ -119,6 +119,15 @@ enum class HudPreset(val key: String) {
     }
 }
 
+/** The HUD settings a 1-tap preset overwrites. */
+data class HudSetup(
+    val detail: HudDetail,
+    val layout: HudLayout,
+    val metrics: Set<HudMetric>,
+    val graph: Boolean,
+    val graphMode: HudGraphMode,
+)
+
 /** Pure preset definitions and frametime/ping helpers shared by the HUD and JVM tests. */
 object HudPresets {
     data class Spec(
@@ -176,6 +185,57 @@ object HudPresets {
         HudPreset.CUSTOM -> null
     }
 
+    private val FIXED = listOf(HudPreset.OFF, HudPreset.MINIMAL, HudPreset.COMPACT, HudPreset.FULL)
+
+    fun setupOf(preset: HudPreset): HudSetup? =
+        specOf(preset)?.let { HudSetup(it.detail, it.layout, it.metrics, it.graph, it.graphMode) }
+
+    fun detect(enabled: Boolean, setup: HudSetup): HudPreset =
+        detect(enabled, setup.detail, setup.layout, setup.metrics, setup.graph, setup.graphMode)
+
+    /** Worth keeping before a preset overwrites it: no preset gives it back. That includes metrics
+     *  picked by hand and only hidden by "FPS only", which [detect] reports as Minimal. */
+    private fun isPersonal(setup: HudSetup): Boolean = when (detect(true, setup)) {
+        HudPreset.CUSTOM -> true
+        HudPreset.MINIMAL -> setup.metrics.isNotEmpty() && setup.metrics != FULL_METRICS && setup.metrics != COMPACT_METRICS
+        else -> false
+    }
+
+    /** The presets row: Custom only when there is a custom HUD, in use or saved. */
+    fun choices(current: HudSetup, saved: HudSetup?): List<HudPreset> =
+        if (saved != null || detect(true, current) == HudPreset.CUSTOM) FIXED + HudPreset.CUSTOM else FIXED
+
+    /** What choosing a preset writes: [keep] is saved as the custom HUD first, then [apply] (if any). */
+    data class Change(val enabled: Boolean, val apply: HudSetup? = null, val keep: HudSetup? = null)
+
+    fun choose(preset: HudPreset, current: HudSetup, saved: HudSetup?): Change = when (preset) {
+        // Off only hides the HUD, so turning it on again shows the same one.
+        HudPreset.OFF -> Change(enabled = false)
+        // A custom HUD in use is already the one asked for: an older saved one must not replace it.
+        HudPreset.CUSTOM -> Change(enabled = true, apply = saved.takeIf { detect(true, current) != HudPreset.CUSTOM })
+        else -> Change(enabled = true, apply = setupOf(preset), keep = current.takeIf(::isPersonal))
+    }
+
+    fun readCustom(store: HudPlacements.Store): HudSetup? {
+        val detail = HudDetail.entries.firstOrNull { it.key == store.string("custom_detail") } ?: return null
+        val metrics = store.string("custom_metrics").orEmpty().split(',')
+        return HudSetup(
+            detail = detail,
+            layout = HudLayout.parse(store.string("custom_layout")),
+            metrics = HudMetric.entries.filter { it.name in metrics }.toSet(),
+            graph = store.string("custom_graph") != "off",
+            graphMode = HudGraphMode.parse(store.string("custom_graph_mode")),
+        )
+    }
+
+    fun writeCustom(store: HudPlacements.Store, setup: HudSetup) = store.put(mapOf(
+        "custom_detail" to setup.detail.key,
+        "custom_layout" to setup.layout.key,
+        "custom_metrics" to setup.metrics.joinToString(",") { it.name },
+        "custom_graph" to if (setup.graph) "on" else "off",
+        "custom_graph_mode" to setup.graphMode.key,
+    ))
+
     /** Infers which 1-tap preset matches the current HUD settings (or [HudPreset.CUSTOM]). */
     fun detect(
         enabled: Boolean,
@@ -204,6 +264,34 @@ object HudPresets {
             return HudPreset.FULL
         }
         return HudPreset.CUSTOM
+    }
+}
+
+/**
+ * The frame-time graph's samples, from the core's cumulative 1 ms frame-time counts: the slowest
+ * frame since the last reading, so a hitch shows even when the HUD reads a few times a second.
+ */
+class FrameTimeWorst {
+    private var previous: LongArray? = null
+    private var lastFrameAtMs = -1L
+
+    /** [counts] as read at [nowMs]; the ms to plot (the time since the last frame when there is no
+     *  new one), or null while there is nothing to compare with. */
+    fun sample(counts: LongArray?, nowMs: Long): Float? {
+        if (counts == null || counts.isEmpty()) return null
+        val before = previous
+        previous = counts.copyOf()
+        // The first reading, or counts that started again with the game.
+        if (before == null || before.size != counts.size || counts.indices.any { counts[it] < before[it] }) {
+            lastFrameAtMs = if (before == null && counts.any { it > 0 }) nowMs else -1L
+            return null
+        }
+        val worst = counts.indices.lastOrNull { counts[it] > before[it] }
+        if (worst != null) {
+            lastFrameAtMs = nowMs
+            return worst.toFloat()
+        }
+        return if (lastFrameAtMs < 0) null else (nowMs - lastFrameAtMs).toFloat()
     }
 }
 

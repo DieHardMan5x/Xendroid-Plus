@@ -4,7 +4,9 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import xendroid.compose.core.EmulatorRuntime
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -55,8 +57,17 @@ class SettingsViewModel(
         }
     }
 
+    /** For the Undo toast, which stays up after the screen that offered it is gone: a
+     *  composition's (or this model's) scope would be cancelled and the file never restored. */
+    fun undoClearGameOverrides(titleId: String, previous: String?) {
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+            runCatching { restoreGameOverrides(titleId, previous) }
+                .onFailure { Log.w("SettingsViewModel", "Restoring the game's settings failed", it) }
+        }
+    }
+
     /** Undoes [clearGameOverrides]: writes the previous file text back and refreshes the summary. */
-    suspend fun restoreGameOverrides(titleId: String, previous: String?) {
+    private suspend fun restoreGameOverrides(titleId: String, previous: String?) {
         val index = gameIndex ?: return
         withContext(Dispatchers.IO) {
             EmulatorRuntime.ensureLoaded()

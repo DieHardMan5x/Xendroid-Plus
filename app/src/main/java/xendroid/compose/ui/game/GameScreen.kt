@@ -150,7 +150,7 @@ fun GameScreen(
     val toast = LocalXdToast.current
     val scope = rememberCoroutineScope()
     val exportShortcutLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("text/plain"),
+        ActivityResultContracts.CreateDocument(FrontendLaunch.SHORTCUT_MIME),
     ) { uri ->
         if (uri != null) {
             scope.launch {

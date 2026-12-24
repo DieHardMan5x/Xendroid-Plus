@@ -6,6 +6,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import xendroid.compose.core.FrameTimeWorst
 import xendroid.compose.core.FrametimeGraphMath
 import xendroid.compose.core.HudDetail
 import xendroid.compose.core.HudGraphMode
@@ -14,6 +15,7 @@ import xendroid.compose.core.HudMetric
 import xendroid.compose.core.HudPlacements
 import xendroid.compose.core.HudPreset
 import xendroid.compose.core.HudPresets
+import xendroid.compose.core.HudSetup
 import xendroid.compose.core.HudStyle
 
 class HudPresetAndFrametimeTest {
@@ -108,6 +110,136 @@ class HudPresetAndFrametimeTest {
         assertEquals(1, FrametimeGraphMath.pingSeverity(60))
         assertEquals(1, FrametimeGraphMath.pingSeverity(120))
         assertEquals(2, FrametimeGraphMath.pingSeverity(121))
+    }
+
+    private val personal = HudSetup(
+        detail = HudDetail.PANEL,
+        layout = HudLayout.HORIZONTAL,
+        metrics = setOf(HudMetric.CPU, HudMetric.RAM),
+        graph = true,
+        graphMode = HudGraphMode.FPS,
+    )
+    private val fixed = listOf(HudPreset.OFF, HudPreset.MINIMAL, HudPreset.COMPACT, HudPreset.FULL)
+
+    /** The activity's use of [HudPresets.choose]: keep first, then apply. */
+    private class Hud(var enabled: Boolean, var setup: HudSetup, val store: HudPlacements.Store) {
+        fun saved() = HudPresets.readCustom(store)
+        fun selected() = HudPresets.detect(enabled, setup)
+        fun choose(preset: HudPreset) {
+            val change = HudPresets.choose(preset, setup, saved())
+            change.keep?.let { HudPresets.writeCustom(store, it) }
+            change.apply?.let { setup = it }
+            enabled = change.enabled
+        }
+        fun step(delta: Int) {
+            val list = HudPresets.choices(setup, saved())
+            choose(list[(list.indexOf(selected()) + delta).coerceIn(0, list.lastIndex)])
+        }
+    }
+
+    @Test
+    fun offOnlyTurnsTheHudOff() {
+        val hud = Hud(true, personal, MemoryStore())
+        hud.choose(HudPreset.OFF)
+        assertFalse(hud.enabled)
+        assertEquals(personal, hud.setup)
+        assertNull(hud.saved())
+        assertEquals(HudPreset.OFF, hud.selected())
+    }
+
+    @Test
+    fun presetOverAPersonalHudKeepsItAndCustomBringsItBack() {
+        for (preset in listOf(HudPreset.MINIMAL, HudPreset.COMPACT, HudPreset.FULL)) {
+            val hud = Hud(true, personal, MemoryStore())
+            hud.choose(preset)
+            assertEquals(preset, hud.selected())
+            assertEquals(personal, hud.saved())
+            assertEquals(fixed + HudPreset.CUSTOM, HudPresets.choices(hud.setup, hud.saved()))
+            hud.choose(HudPreset.CUSTOM)
+            assertTrue(hud.enabled)
+            assertEquals(personal, hud.setup)
+        }
+    }
+
+    @Test
+    fun customIsOfferedOnlyWhenThereIsOne() {
+        val full = HudPresets.setupOf(HudPreset.FULL)!!
+        assertEquals(fixed, HudPresets.choices(full, null))
+        assertEquals(fixed + HudPreset.CUSTOM, HudPresets.choices(personal, null))
+        val hud = Hud(true, full, MemoryStore())
+        hud.choose(HudPreset.MINIMAL)
+        assertNull(hud.saved())
+    }
+
+    @Test
+    fun steppingThroughThePresetsLosesNothing() {
+        val hud = Hud(true, personal, MemoryStore())
+        repeat(5) { hud.step(-1) }
+        assertFalse(hud.enabled)
+        repeat(5) { hud.step(1) }
+        assertEquals(HudPreset.CUSTOM, hud.selected())
+        assertEquals(personal, hud.setup)
+    }
+
+    @Test
+    fun aCustomHudInUseIsNotReplacedByAnOlderSavedOne() {
+        val store = MemoryStore()
+        HudPresets.writeCustom(store, personal.copy(metrics = setOf(HudMetric.GPU)))
+        val hud = Hud(false, personal, store)
+        hud.choose(HudPreset.CUSTOM)
+        assertTrue(hud.enabled)
+        assertEquals(personal, hud.setup)
+    }
+
+    @Test
+    fun handPickedMetricsHiddenByFpsOnlyAreKeptToo() {
+        val hidden = personal.copy(detail = HudDetail.COMPACT, graph = false)
+        val hud = Hud(true, hidden, MemoryStore())
+        hud.choose(HudPreset.FULL)
+        assertEquals(hidden, hud.saved())
+    }
+
+    @Test
+    fun savedCustomWithNoMetricsRoundTrips() {
+        val store = MemoryStore()
+        assertNull(HudPresets.readCustom(store))
+        val none = personal.copy(metrics = emptySet(), graph = false)
+        HudPresets.writeCustom(store, none)
+        assertEquals(none, HudPresets.readCustom(store))
+    }
+
+    private fun histogram(vararg frames: Int) = LongArray(251).also { h -> frames.forEach { h[it]++ } }
+    private fun LongArray.plus(vararg frames: Int) = copyOf().also { h -> frames.forEach { h[it]++ } }
+
+    @Test
+    fun oneSlowFrameAmongFastOnesIsTheSample() {
+        val worst = FrameTimeWorst()
+        val start = histogram(33)
+        assertNull(worst.sample(start, 1000))
+        val next = start.plus(33, 33, 33, 80, 33, 33, 33, 33)
+        assertEquals(80f, worst.sample(next, 1250)!!, 0f)
+        assertEquals(33f, worst.sample(next.plus(33), 1500)!!, 0f)
+    }
+
+    @Test
+    fun withoutANewFrameTheSampleIsTheTimeSinceTheLastOne() {
+        val worst = FrameTimeWorst()
+        val start = histogram(16)
+        worst.sample(start, 1000)
+        val next = start.plus(16)
+        worst.sample(next, 1250)
+        assertEquals(250f, worst.sample(next, 1500)!!, 0f)
+        assertEquals(2000f, worst.sample(next, 3250)!!, 0f)
+    }
+
+    @Test
+    fun aCounterThatStartsAgainIsANewBaseline() {
+        val worst = FrameTimeWorst()
+        worst.sample(histogram(100, 100), 1000)
+        assertNull(worst.sample(LongArray(251), 1250))
+        assertNull(worst.sample(LongArray(251), 1500))
+        assertEquals(20f, worst.sample(histogram(20), 1750)!!, 0f)
+        assertNull(worst.sample(null, 2000))
     }
 
     @Test

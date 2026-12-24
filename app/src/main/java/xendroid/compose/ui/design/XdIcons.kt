@@ -184,6 +184,7 @@ object XdIcons {
     val keyboard get() = icon("keyboard", """<rect x="2.5" y="6" width="19" height="12" rx="2"/><path d="M6 9.5h.01M9 9.5h.01M12 9.5h.01M15 9.5h.01M18 9.5h.01M6 12.5h.01M9 12.5h.01M12 12.5h.01M15 12.5h.01M18 12.5h.01M8 15.5h8"/>""")
     val message get() = icon("message", """<path d="M4 5.5h16a1 1 0 0 1 1 1v9.5a1 1 0 0 1-1 1H9.5L5 20.5V17H4a1 1 0 0 1-1-1V6.5a1 1 0 0 1 1-1z"/><path d="M7.5 10h9M7.5 13h6"/>""")
     val menu get() = icon("menu", """<path d="M4 7h16M4 12h16M4 17h16"/>""")
+    val trophy get() = icon("trophy", """<path d="M7 4h10v6a5 5 0 0 1 -10 0Z"/><path d="M7 6H5.5a2 2 0 0 0 0 4H7M17 6h1.5a2 2 0 0 1 0 4H17"/><path d="M12 15v5M8 20h8"/>""")
     /**
      * The console's d-pad, as the button glyphs draw it: a dome (the ring), the cross with its
      * inside corners rounded, and the triangle of the arm that is meant cut out of it.

@@ -218,6 +218,8 @@ fun SaveManagerScreen(vm: SaveManagerViewModel, gameName: String, onBack: () -> 
                         style = XdText.body, color = Xd.colors.fg)
                     Text(pluralStringResource(R.plurals.sv_restore_conflicts, op.backup.conflicts.size, op.backup.conflicts.size),
                         style = XdText.body, color = Xd.colors.fg2)
+                    if (manifest.scopes.any { it.startsWith("mu/") })
+                        Text(stringResource(R.string.xd_sv_restore_memory_unit), style = XdText.body, color = Xd.colors.fg2)
                 }
                 XdSheetOption(stringResource(R.string.sv_replace_profiles)) { XdSwitch(overwriteProfiles, { overwriteProfiles = it }) }
             }
@@ -253,6 +255,7 @@ private fun SaveOwnerRow(
                     Text(name, style = XdText.label, color = if (owner != null) c.fg else c.fg2, maxLines = 1, overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false))
                     if (owner?.inTrash == true && owner.gamertag != null) XdBadge(stringResource(R.string.xd_sv_in_trash), tone = BadgeTone.WARN)
+                    if (p.inMemoryUnit) XdBadge(stringResource(R.string.xd_sv_memory_unit))
                 }
                 Text(listOfNotNull(p.xuid, pluralStringResource(R.plurals.xd_pf_files, p.saveFiles, p.saveFiles), Formatter.formatShortFileSize(context, p.bytes),
                     newest?.let { stringResource(R.string.xd_sv_last_save, DateUtils.getRelativeTimeSpanString(it).toString()) }).joinToString(" · "),
@@ -266,6 +269,7 @@ private fun SaveOwnerRow(
                 Row(Modifier.fillMaxWidth().clip(xdRound(10.dp)).background(c.s2).padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(e.displayName ?: e.file, style = XdText.bodySm, color = c.fg, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (e.memoryUnit) XdBadge(stringResource(R.string.xd_sv_memory_unit))
                     Text(DateUtils.getRelativeTimeSpanString(e.lastModified).toString() + " · " + Formatter.formatShortFileSize(context, e.bytes),
                         style = XdText.small, color = c.fg3, maxLines = 1)
                 }

@@ -50,7 +50,9 @@ import xendroid.compose.ui.design.rememberCoverColors
 import xendroid.compose.ui.design.xdRound
 
 /** Why the game did not start (batch 2), in the shown language, with the log lines around it. */
-data class LaunchFailure(val message: String, val kind: Kind, val log: List<String> = emptyList()) {
+data class LaunchFailure(val message: String, val kind: Kind, val log: List<String> = emptyList(),
+                         /** The run that failed was in the Vulkan 1.1 compatibility mode. */
+                         val compatibilityMode: Boolean = false) {
     enum class Kind {
         /** The core did not start. */
         CORE,
@@ -104,6 +106,7 @@ fun LaunchFailureScreen(
                     }), style = XdText.h1, color = c.fg)
                 }
                 Text(failure.message, style = XdText.body, color = c.fg2)
+                if (failure.compatibilityMode) Text(stringResource(R.string.host_vulkan11_mode), style = XdText.note, color = c.warn)
                 if (failure.log.isNotEmpty()) Text(failure.log.joinToString("\n"), style = XdText.monoSm, color = Color(0xFFD7E2DB),
                     modifier = Modifier.fillMaxWidth().clip(xdRound(12.dp)).background(Color(0xFF0A0E0C)).padding(14.dp))
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {

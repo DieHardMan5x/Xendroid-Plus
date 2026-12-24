@@ -225,4 +225,18 @@ class SaveStatesUiStateTest {
         assertTrue(orphan.canSaveSelected)
         assertTrue(orphan.canDeleteSelected)
     }
+
+    @Test fun undoLoadIsOfferedWhereStatesAreLoadedAndOnlyWithAPointToGoBackTo() {
+        val loading = SaveStatesUiState(
+            titleId = "545407F2",
+            slots = sixSlots(),
+            canSaveStatus = SaveStateOpStatus.OK,
+            hasUndo = true,
+            section = SaveStatesSection.LOAD,
+        )
+        assertTrue(loading.canUndoLoad)
+        assertFalse(loading.copy(section = SaveStatesSection.SAVE).canUndoLoad)
+        assertFalse(loading.copy(hasUndo = false).canUndoLoad)
+        assertFalse(loading.copy(busy = SaveStateBusyOp(SaveStateBusyKind.UNDOING)).canUndoLoad)
+    }
 }

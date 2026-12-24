@@ -103,6 +103,8 @@ fun SaveStatesOverlay(
     onConfirm: () -> Unit,
     onClose: () -> Unit,
     onColumnsChanged: (Int) -> Unit,
+    /** Puts the game back as it was before the last load. */
+    onUndo: () -> Unit,
     modifier: Modifier = Modifier,
     /** The Xbox 360 Experience's Guide layout is up (the menu was opened as the Guide, not the side bar). */
     guide: Boolean = false,
@@ -118,10 +120,10 @@ fun SaveStatesOverlay(
     if (XdSkin.x360) {
         if (guide) SaveStatesGuide(
             state, controller, player, onSelectSlot, onSection, onSave, onLoad, onAskDelete, onCancelConfirm, onConfirm, onClose,
-            onColumnsChanged,
+            onColumnsChanged, onUndo,
         ) else SaveStatesMetro(
             state, menu, controller, onSelectSlot, onSection, onSave, onLoad, onAskDelete, onCancelConfirm, onConfirm, onClose,
-            onColumnsChanged,
+            onColumnsChanged, onUndo,
         )
         return
     }
@@ -251,6 +253,7 @@ fun SaveStatesOverlay(
                     onLoad = onLoad,
                     onSection = onSection,
                     onAskDelete = onAskDelete,
+                    onUndo = onUndo,
                     onClose = onClose,
                 )
             }
@@ -595,6 +598,7 @@ private fun SaveStatesActionBar(
     onLoad: () -> Unit,
     onSection: (SaveStatesSection) -> Unit,
     onAskDelete: () -> Unit,
+    onUndo: () -> Unit,
     onClose: () -> Unit,
 ) {
     val buttonSize = if (short) XdButtonSize.SM else XdButtonSize.MD
@@ -614,6 +618,14 @@ private fun SaveStatesActionBar(
                     icon = XdIcons.play,
                     enabled = state.canLoadSelected,
                     modifier = Modifier.weight(1f),
+                )
+                if (state.hasUndo) XdButton(
+                    text = stringResource(R.string.savestate_action_undo),
+                    onClick = onUndo,
+                    kind = XdButtonKind.SECONDARY,
+                    size = buttonSize,
+                    icon = XdIcons.reset,
+                    enabled = state.canUndoLoad,
                 )
             } else {
                 XdButton(
@@ -647,6 +659,7 @@ private fun SaveStatesActionBar(
                 } else {
                     if (loading) {
                         if (state.canLoadSelected) add(XdHint(confirmGlyph, stringResource(R.string.savestate_hint_load), onLoad))
+                        if (state.canUndoLoad) add(XdHint("Y", stringResource(R.string.savestate_action_undo), onUndo))
                     } else {
                         if (state.canSaveSelected) add(XdHint(confirmGlyph, stringResource(R.string.savestate_hint_save), onSave))
                         if (state.canDeleteSelected) add(XdHint("X", stringResource(R.string.savestate_hint_delete), onAskDelete))

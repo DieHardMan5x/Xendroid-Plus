@@ -93,6 +93,11 @@ class SettingCatalogTest {
         assertEquals(setOf("GPU|framerate_limit", "GPU|smart_30fps_lock", "Display|postprocess_scaling_and_sharpening", "HID|show_touch_overlay", "APU|volume", "Vulkan|zerofg_mode"), live)
     }
 
+    // The mapped-buffer copy made memory export reach the CPU on Turnip too.
+    @Test fun memexport_readback_is_not_flagged_as_dead_on_turnip() {
+        assertEquals(null, SettingCatalog.meta("GPU|memexport_enable").warning)
+    }
+
     @Test fun pins_toggle() {
         val start = PinnedSettings.DEFAULT
         val without = PinnedSettings.toggled(start, "GPU|framerate_limit")

@@ -97,6 +97,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import xendroid.compose.R
 import xendroid.compose.gamepad.MenuButtons
+import xendroid.compose.gamepad.SonyPadLayout
 
 /** The height of a page's body (between its band and its foot bar), for lines that share it out; zero until it is measured. */
 val LocalPageBody = androidx.compose.runtime.compositionLocalOf { 0.dp }
@@ -372,17 +373,21 @@ fun XdDialogEdgeToEdge(swapConfirmInput: Boolean = true) {
     }
     val swap = LocalSwapConfirm.current
     DisposableEffect(window, swap, swapConfirmInput) {
-        if (!swap || !swapConfirmInput) return@DisposableEffect onDispose {}
+        if (!swapConfirmInput) return@DisposableEffect onDispose {}
         val original = window.callback ?: return@DisposableEffect onDispose {}
         val wrapped = object : Window.Callback by original {
-            override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-                val code = MenuButtons.dialogSwapKey(event.keyCode, swapConfirm = true)
-                    ?: return original.dispatchKeyEvent(event)
-                val translated = KeyEvent(
+            override fun dispatchKeyEvent(rawEvent: KeyEvent): Boolean {
+                val event = SonyPadLayout.screenKeyEvent(rawEvent) ?: return true
+                fun send(code: Int, flags: Int = event.flags) = original.dispatchKeyEvent(KeyEvent(
                     event.downTime, event.eventTime, event.action, code, event.repeatCount,
-                    event.metaState, event.deviceId, event.scanCode, event.flags, event.source,
-                )
-                return original.dispatchKeyEvent(translated)
+                    event.metaState, event.deviceId, event.scanCode, flags, event.source,
+                ))
+                MenuButtons.dialogSwapKey(event.keyCode, swap)?.let { return send(it) }
+                if (original.dispatchKeyEvent(event)) return true
+                // A corrected A or B nothing took: the click or Back Android would make of it, but from the raw key (#281).
+                if (event === rawEvent) return false
+                val fallback = MenuButtons.frontendKey(event.keyCode, swapConfirm = false) ?: return false
+                return send(fallback, event.flags or KeyEvent.FLAG_FALLBACK)
             }
         }
         window.callback = wrapped

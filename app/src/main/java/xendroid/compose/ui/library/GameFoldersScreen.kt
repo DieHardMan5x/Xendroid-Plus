@@ -184,6 +184,21 @@ internal fun folderBrowserStartFor(oldPath: String): File? {
     return generateSequence(old) { it.parentFile }.firstOrNull { it.isDirectory && it.listFiles() != null }
 }
 
+/** The orphan cleanup result, shown once by whichever folder-removing screen is up. */
+@Composable
+fun OrphanCleanupNoticeToast(viewModel: GameLibraryViewModel) {
+    val context = LocalContext.current
+    val toast = LocalXdToast.current
+    val notice by viewModel.orphanCleanupNotice.collectAsStateWithLifecycle()
+    LaunchedEffect(notice?.id) {
+        val shown = notice ?: return@LaunchedEffect
+        if (!viewModel.consumeOrphanCleanupNotice(shown.id)) return@LaunchedEffect
+        val size = android.text.format.Formatter.formatShortFileSize(context, shown.report.reclaimedBytes)
+        val count = maxOf(shown.report.totalRemovedFiles, shown.report.removedMetadataEntries)
+        toast.show(context.getString(R.string.xd_orphan_cleaned_toast, count, size))
+    }
+}
+
 /** Self-contained Game Folders destination shared by the library, Start menu, and Settings. */
 @Composable
 fun ManagedGameFoldersScreen(viewModel: GameLibraryViewModel, onBack: () -> Unit) {
@@ -193,20 +208,13 @@ fun ManagedGameFoldersScreen(viewModel: GameLibraryViewModel, onBack: () -> Unit
     val folders by viewModel.folders.collectAsStateWithLifecycle()
     val scanProgress by viewModel.scanProgress.collectAsStateWithLifecycle()
     val isRefreshing by viewModel.isRefreshing.collectAsStateWithLifecycle()
-    val orphanNotice by viewModel.orphanCleanupNotice.collectAsStateWithLifecycle()
     val storageRoots = rememberStorageRoots()
     var adding by rememberSaveable { mutableStateOf(false) }
     var changing by rememberSaveable { mutableStateOf<String?>(null) }
     val runWithStorageAccess = rememberStorageAccessRunner()
 
     LaunchedEffect(Unit) { viewModel.loadFolders() }
-    LaunchedEffect(orphanNotice?.id) {
-        val notice = orphanNotice ?: return@LaunchedEffect
-        val sizeText = android.text.format.Formatter.formatShortFileSize(context, notice.report.reclaimedBytes)
-        val count = maxOf(notice.report.totalRemovedFiles, notice.report.removedMetadataEntries)
-        toast.show(context.getString(R.string.xd_orphan_cleaned_toast, count, sizeText))
-        viewModel.consumeOrphanCleanupNotice(notice.id)
-    }
+    OrphanCleanupNoticeToast(viewModel)
 
     if (adding) {
         FolderBrowserScreen(

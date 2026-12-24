@@ -86,7 +86,15 @@ class MainActivity : ComponentActivity() {
         AppLanguageStore.overrideFor(newBase)?.let { applyOverrideConfiguration(it) }
     }
 
+    /** What [xendroid.compose.gamepad.SonyPadLayout] learned of a pad lasts while the pad is connected. */
+    private val padListener = object : android.hardware.input.InputManager.InputDeviceListener {
+        override fun onInputDeviceAdded(deviceId: Int) = Unit
+        override fun onInputDeviceRemoved(deviceId: Int) = xendroid.compose.gamepad.SonyPadLayout.forgetDevice(deviceId)
+        override fun onInputDeviceChanged(deviceId: Int) = xendroid.compose.gamepad.SonyPadLayout.refreshDevice(deviceId)
+    }
+
     override fun onDestroy() {
+        getSystemService(android.hardware.input.InputManager::class.java)?.unregisterInputDeviceListener(padListener)
         UiScaleStore.prefs(this).unregisterOnSharedPreferenceChangeListener(uiScaleListener)
         super.onDestroy()
     }
@@ -113,12 +121,14 @@ class MainActivity : ComponentActivity() {
     // This is the public Activity/Window callback. AndroidX annotates its internal
     // implementation class RestrictTo, but overriding the platform callback is valid.
     @SuppressLint("RestrictedApi")
-    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+    override fun dispatchKeyEvent(rawEvent: KeyEvent): Boolean {
         // #76: who has played, before any screen takes the event (the controller test does).
-        if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0 &&
-            event.keyCode != KeyEvent.KEYCODE_BACK) noteControllerUse(event)
+        if (rawEvent.action == KeyEvent.ACTION_DOWN && rawEvent.repeatCount == 0 &&
+            rawEvent.keyCode != KeyEvent.KEYCODE_BACK) noteControllerUse(rawEvent)
         // U05: the controller test sees controllers raw and alone.
-        if (xendroid.compose.gamepad.GamepadCapture.listener?.invoke(event) == true) return true
+        if (xendroid.compose.gamepad.GamepadCapture.listener?.invoke(rawEvent) == true) return true
+        // #281: the keys the game would get from a Sony pad on the generic layout.
+        val event = xendroid.compose.gamepad.SonyPadLayout.screenKeyEvent(rawEvent) ?: return true
         // Select is bound to nothing in the Xbox 360 Experience. One no screen takes comes on as a Back from the pad (Android's fallback for
         // it): dropped here, or Settings would go back to its sections and the Guide would open. B is turned into Back further down, not this.
         if (event.keyCode == KeyEvent.KEYCODE_BUTTON_SELECT) selectDown = event.action == KeyEvent.ACTION_DOWN
@@ -151,7 +161,7 @@ class MainActivity : ComponentActivity() {
 
     override fun dispatchGenericMotionEvent(event: android.view.MotionEvent): Boolean {
         if (event.source and android.view.InputDevice.SOURCE_JOYSTICK == android.view.InputDevice.SOURCE_JOYSTICK) {
-            val axes = xendroid.compose.gamepad.AnalogTriggers.readPadAxes(event)
+            val axes = xendroid.compose.gamepad.SonyPadLayout.readPadAxes(event)
             val plays = xendroid.compose.gamepad.PadPlay.plays(
                 axes.lx, axes.ly, axes.rx, axes.ry, axes.lt, axes.rt, axes.hatX, axes.hatY)
             if (plays) noteControllerUse(event)
@@ -234,6 +244,8 @@ class MainActivity : ComponentActivity() {
         // First, under every Back the screens add; without an owner, so it is never re-added
         // above them when the activity starts again.
         onBackPressedDispatcher.addCallback(exitGuard)
+        getSystemService(android.hardware.input.InputManager::class.java)
+            ?.registerInputDeviceListener(padListener, android.os.Handler(android.os.Looper.getMainLooper()))
 
         // Same intent shape as the in-app launch, which routes through the
         // manifest filter into the host's own task. Finishing here instead

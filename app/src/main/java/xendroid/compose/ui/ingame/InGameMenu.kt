@@ -1059,10 +1059,10 @@ private fun MenuRow(
     val pick by animateFloatAsState(if (visualFocus) 1f else 0f, tween(durationMillis = 110), label = "menuRow")
     val lit = c.acc.copy(alpha = if (XdSkin.x360) 0.4f else 0.2f).compositeOver(c.solid(c.s1))
     Column(
-        // No fixed minimum height: a row with only a title is as tall as its content (and its
-        // trailing chevron sits on the title's centre line) while rows with a subtitle or a
-        // control grow to fit them.
+        // Rows tapped as a whole keep a 48 dp touch target; their content is centred in it, so a
+        // row with only a title has its trailing chevron on the title's centre line.
         modifier.fillMaxWidth()
+            .then(if (tappable) Modifier.heightIn(min = 48.dp) else Modifier)
             // U02: the controller's highlight is the screen reader's "selected", for the row and its title.
             .semantics(mergeDescendants = true) { this.selected = selected }
             .clip(shape)
@@ -1074,7 +1074,7 @@ private fun MenuRow(
             .then(if (tappable) Modifier.clickable(enabled = value.enabled, role = Role.Button, onClick = onClick) else Modifier)
             .alpha(if (value.enabled) 1f else 0.45f)
             .padding(horizontal = 14.dp, vertical = 9.dp),
-        verticalArrangement = Arrangement.spacedBy(7.dp),
+        verticalArrangement = Arrangement.spacedBy(7.dp, Alignment.CenterVertically),
     ) {
         val title = action.title()
         val danger = action == InGameAction.QUIT

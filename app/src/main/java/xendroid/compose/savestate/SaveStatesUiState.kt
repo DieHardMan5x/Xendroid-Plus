@@ -56,6 +56,10 @@ data class SaveStatesUiState(
     val canUndoNow: Boolean
         get() = canSaveAndLoad && hasUndo
 
+    /** Undo belongs to the screen where states are loaded. */
+    val canUndoLoad: Boolean
+        get() = section == SaveStatesSection.LOAD && canUndoNow
+
     val currentSlot: SaveStateSlot?
         get() = slots.getOrNull(selectedSlot)
 

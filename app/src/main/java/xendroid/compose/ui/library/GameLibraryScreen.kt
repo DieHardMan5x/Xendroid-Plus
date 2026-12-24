@@ -110,6 +110,8 @@ fun GameLibraryScreen(
     val state by viewModel.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val toast = LocalXdToast.current
+    // Before any early return: the first-run assistant removes folders too.
+    OrphanCleanupNoticeToast(viewModel)
     val actions = rememberGameActions(viewModel, compressVm, onInstallFromDisc)
     val isRefreshing by viewModel.isRefreshing.collectAsStateWithLifecycle()
     val favorites by viewModel.favorites.collectAsStateWithLifecycle()

@@ -93,7 +93,12 @@ import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.viewinterop.AndroidView
 import xendroid.compose.ui.disc.DiscSwapPanel
 import xendroid.compose.ui.keyboard.GuestKeyboardPanel
+import xendroid.compose.core.SigninPrompt
 import xendroid.compose.ui.messagebox.GuestMessageBoxPanel
+import xendroid.compose.ui.messagebox.SigninPromptPanel
+import xendroid.compose.ui.ingame.GuestNotice
+import xendroid.compose.ui.ingame.GuestNoticeHost
+import xendroid.compose.ui.ingame.guestNotice
 import xendroid.compose.ui.ingame.InGameAction
 import xendroid.compose.ui.ingame.InGameMenu
 import xendroid.compose.ui.ingame.InGameMenuEdge
@@ -164,12 +169,6 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
         private val FPS_CHOICES = listOf(0, 15, 20, 30, 40, 45, 60, 90, 120)
         private val HUD_DETAILS = listOf(xendroid.compose.core.HudDetail.COMPACT, xendroid.compose.core.HudDetail.FULL,
             xendroid.compose.core.HudDetail.PANEL)
-        private val HUD_PRESET_CHOICES = listOf(
-            xendroid.compose.core.HudPreset.OFF,
-            xendroid.compose.core.HudPreset.MINIMAL,
-            xendroid.compose.core.HudPreset.COMPACT,
-            xendroid.compose.core.HudPreset.FULL,
-        )
         private const val HUD_SCALE_SPAN = xendroid.compose.core.HudPlacements.MAX_SCALE - xendroid.compose.core.HudPlacements.MIN_SCALE
         private const val KEYBOARD_POLL_MS = 150L
         const val EXTRA_GAME_URI = "game_uri"
@@ -262,6 +261,8 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
     /** 15n: the last thermal headroom read (null where the device has none). */
     private var lastHeadroom: Float? = null
     private var driverRecorded = false
+    /** The Vulkan 1.1 notice: looked at once, when the presenter first says what it loaded. */
+    private var driverModeChecked = false
     /** Seconds with >= 100 ms spent creating pipelines (ns counter, pipelines alongside). */
     private val compileBursts = xendroid.compose.sessions.BurstTracker(threshold = 100_000_000, quietSeconds = 2)
     /** Seconds with concealed audio blocks; 5 quiet seconds end a burst, so sporadic dropouts stay one event pair. */
@@ -285,6 +286,7 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
     private val createdAtMs = android.os.SystemClock.elapsedRealtime()
     /** Connected controllers by device id, described by vendor/product only. */
     private val controllers = mutableMapOf<Int, String>()
+    private val controllerLayouts = mutableMapOf<Int, String>()
     /** I01: physical controllers -> players. P1 keeps the existing path; P2-P4 go through [slotInput]. */
     private val controllerSlots = xendroid.compose.gamepad.ControllerSlots()
     private val slotInput = xendroid.compose.gamepad.SlotInputRouter(AXIS_DEADZONE) { slot, key, pressed, value ->
@@ -446,7 +448,8 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
         override fun onInputDeviceAdded(deviceId: Int) = noteController(deviceId, "connected")
         override fun onInputDeviceRemoved(deviceId: Int) {
             triggerKeys.deviceRemoved(deviceId)
-            xendroid.compose.gamepad.SonyPadLayout.invalidateDevice(deviceId)
+            xendroid.compose.gamepad.SonyPadLayout.forgetDevice(deviceId)
+            controllerLayouts.remove(deviceId)
             if ((rumbleEnvelopes.remove(deviceId)?.currentAmplitude ?: 0) > 0) {
                 runCatching { controllerVibrator(deviceId)?.cancel() }
             }
@@ -468,7 +471,8 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
         }
         override fun onInputDeviceChanged(deviceId: Int) {
             triggerKeys.deviceRemoved(deviceId)
-            xendroid.compose.gamepad.SonyPadLayout.invalidateDevice(deviceId)
+            xendroid.compose.gamepad.SonyPadLayout.refreshDevice(deviceId)
+            if (deviceId in controllers) InputDevice.getDevice(deviceId)?.let { noteControllerLayout(it) }
         }
     }
     /** Set when the launch failed visibly, so the run is recorded as FAILED. */
@@ -767,6 +771,9 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
 
     private val messageBoxRequestState =
         mutableStateOf<Emulator.MessageBoxRequest?>(null)
+
+    /** The core's notice on screen, such as an achievement; the next ones wait in its queue (#275). */
+    private val guestNoticeState = mutableStateOf<GuestNotice?>(null)
 
     private val panelSelectedState = mutableIntStateOf(0)
     /** U10: the guest's text prompt as typed so far (grid highlight, caret, page, shift). */
@@ -1436,6 +1443,7 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
             }
         }.onFailure { Log.w(TAG, "Thermal status unavailable", it) }
         runCatching {
+            xendroid.compose.gamepad.SonyPadLayout.onCorrectionStopped = { _, why -> recordEvent("controller layout", why) }
             InputDevice.getDeviceIds().forEach { noteController(it, "present") }
             getSystemService(android.hardware.input.InputManager::class.java)
                 ?.registerInputDeviceListener(inputDeviceListener, mainHandler)
@@ -1445,6 +1453,7 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
     private fun stopEventSources() {
         runCatching { getSystemService(android.os.PowerManager::class.java)?.removeThermalStatusListener(thermalListener) }
         runCatching { getSystemService(android.hardware.input.InputManager::class.java)?.unregisterInputDeviceListener(inputDeviceListener) }
+        xendroid.compose.gamepad.SonyPadLayout.onCorrectionStopped = null
     }
 
     /** 15j: every other second, Android's thermal headroom (10 s ahead) against the device's own
@@ -1545,6 +1554,16 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
         wakeFastTick()
         // #76: its player comes with its first input ([claimPlayer]).
         recordEvent("controller", "$what ($id)")
+        noteControllerLayout(device)
+    }
+
+    /** #281: how Android reads a controller and whether its layout is corrected, once per controller
+     *  (again only when Android describes it differently). */
+    private fun noteControllerLayout(device: InputDevice) {
+        val layout = xendroid.compose.gamepad.SonyPadLayout.describe(device)
+        if (controllerLayouts.put(device.id, layout) == layout) return
+        Log.i(TAG, "Controller layout: $layout")
+        recordEvent("controller layout", layout)
     }
 
     /** #76: a controller takes a player when it first plays ([xendroid.compose.gamepad.PadPlay]),
@@ -1650,8 +1669,15 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
     /** The core gave up before the game ran ([EmulatorSession.bootFailure]). Vulkan not starting
      *  on a custom driver ("graphics custom": the one the core tried, from the global or the
      *  game's config or the launch sheet) is a driver failure, with the system driver one tap
-     *  away; on the system driver ("graphics") it is not, whatever the config says. */
+     *  away; on the system driver ("graphics") it is not, whatever the config says. "launch" and
+     *  a status: the core is up, and did not take the game's file. */
     private fun showBootFailure(reason: String) {
+        if (reason.startsWith("launch ")) {
+            val status = reason.removePrefix("launch ")
+            showLaunchFailure(getString(R.string.host_game_file_failed, status),
+                "The emulator could not open the game's file: $status", driverFromConfig = false)
+            return
+        }
         val customDriver = reason == "graphics custom"
         val graphics = customDriver || reason == "graphics"
         showLaunchFailure(
@@ -1716,7 +1742,8 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
             launchFailureCacheBytes.value = cacheBytes
             val shownKind = if (kind == xendroid.compose.ui.ingame.LaunchFailure.Kind.CORE && customDriver)
                 xendroid.compose.ui.ingame.LaunchFailure.Kind.DRIVER else kind
-            launchFailureState.value = xendroid.compose.ui.ingame.LaunchFailure(shown, shownKind, log)
+            val compatibilityMode = runCatching { session.activeDriverIdentity()?.minimal }.getOrNull() == true
+            launchFailureState.value = xendroid.compose.ui.ingame.LaunchFailure(shown, shownKind, log, compatibilityMode)
             if (failureView == null) {
                 failureView = ComposeView(this@EmulatorHostActivity).apply {
                     setContent {
@@ -2645,6 +2672,13 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
                                         }
                                     }
                                     if (runningNow) watchThermalHeadroom()
+                                    if (runningNow && !driverModeChecked && bootStatus.value == null) {
+                                        session.activeDriverIdentity()?.let { identity ->
+                                            driverModeChecked = true
+                                            if (identity.minimal) Toast.makeText(this@EmulatorHostActivity,
+                                                getString(R.string.host_vulkan11_mode), Toast.LENGTH_LONG).show()
+                                        }
+                                    }
                                     val compileStats = session.shaderCompileStats()
                                     if (bootStatus.value != null) {
                                         // The core gave up before the game ran: say why, once.
@@ -2847,6 +2881,7 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
                                             onConfirm = ::confirmSaveStatesQuestion,
                                             onClose = { closeSaveStates(resumeGame = false) },
                                             onColumnsChanged = { cols -> saveStatesColumns = cols },
+                                            onUndo = ::undoLastLoad,
                                             guide = menuState.value.guide,
                                             player = menuPlayerPicture,
                                             menu = menuModel(cfg),
@@ -2979,8 +3014,18 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
                                     if (!foregroundState.value) {
                                         androidx.compose.runtime.snapshotFlow { foregroundState.value }.first { it }
                                     }
+                                    // A title that relaunches takes its requests with it: nobody waits for these.
+                                    keyboardRequestState.value?.let {
+                                        if (session.keyboardRequest()?.id != it.id) keyboardRequestState.value = null
+                                    }
+                                    messageBoxRequestState.value?.let {
+                                        if (session.messageBoxRequest()?.id != it.id) messageBoxRequestState.value = null
+                                    }
+                                    val prompted = hasGuestPrompt()
                                     if (keyboardRequestState.value == null) {
                                         session.keyboardRequest()?.let { req ->
+                                            // The core writes only English.
+                                            if (SigninPrompt.isSignin(req.flags)) req.description = getString(R.string.signin_name)
                                             val maxUnits = if (req.maxLength <= 0) Int.MAX_VALUE else req.maxLength
                                             keyboardGrid.value = xendroid.compose.ui.keyboard.KeyboardGrid(maxUnits = maxUnits)
                                                 .withText(req.defaultText.orEmpty())
@@ -2995,7 +3040,9 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
                                         session.messageBoxRequest()?.let { req ->
                                             panelSelectedState.intValue = req.activeButton
                                             messageBoxRequestState.value = req
-                                            recordEvent("guest-ui", "message box (${req.buttons?.size ?: 0} buttons)")
+                                            val signin = SigninPrompt.from(req.flags, req.buttons)
+                                            recordEvent("guest-ui", if (signin != null) "sign-in prompt for controller ${signin.user + 1}"
+                                                else "message box (${req.buttons?.size ?: 0} buttons)")
                                         }
                                     }
                                     if (discRequestState.value == null) {
@@ -3007,6 +3054,15 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
                                             recordEvent("guest-ui", "disc ${req.discNumber} requested", flush = true)
                                         }
                                     }
+                                    if (guestNoticeState.value == null) {
+                                        session.takeNotification()?.let { n ->
+                                            guestNoticeState.value =
+                                                guestNotice(n.id, n.kind, n.message, n.title, n.text, n.position)
+                                        }
+                                    }
+                                    // The panel has the input now: what the players hold is let go, as for the menu.
+                                    // The end of a push it hides would leave the game with a stick held for good.
+                                    if (!prompted && hasGuestPrompt()) releaseGuestInput()
                                     delay(KEYBOARD_POLL_MS)
                                 }
                             }
@@ -3027,8 +3083,17 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
                             }
 
                             messageBoxRequest?.let { req ->
+                                val signin = remember(req.id) { SigninPrompt.from(req.flags, req.buttons) }
                                 xendroidTheme(scale = uiScale, mode = hostMode) {
-                                    GuestMessageBoxPanel(
+                                    if (signin != null) SigninPromptPanel(
+                                        requestId = req.id,
+                                        prompt = signin,
+                                        selected = panelSelectedState.intValue,
+                                        onChoose = { button -> answerMessageBox(button) },
+                                        modifier = Modifier.fillMaxSize(),
+                                        gameName = loadingName,
+                                        art = loadingArt.value,
+                                    ) else GuestMessageBoxPanel(
                                         request = req,
                                         selected = panelSelectedState.intValue,
                                         onChoose = { button -> answerMessageBox(button) },
@@ -3067,6 +3132,18 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
                                     )
                                 }
                             }
+
+                            // Over the menu and the prompts too, and never in the way of a touch.
+                            guestNoticeState.value?.let { notice ->
+                                xendroidTheme(scale = uiScale, mode = hostMode) {
+                                    androidx.compose.runtime.CompositionLocalProvider(LocalX360Sound provides guideSound) {
+                                        GuestNoticeHost(
+                                            notice = notice,
+                                            onDone = { id -> if (guestNoticeState.value?.id == id) guestNoticeState.value = null },
+                                        )
+                                    }
+                                }
+                            }
                     }
                     }
 
@@ -3099,12 +3176,7 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
                     BackHandler(
                         enabled = messageBoxOpen
                     ) {
-                        messageBoxRequestState.value
-                            ?.let {
-                                answerMessageBox(
-                                    it.activeButton
-                                )
-                            }
+                        cancelMessageBox()
                     }
 
                     BackHandler(
@@ -3407,6 +3479,7 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
         session.discCancelAll()
 
         messageBoxRequestState.value = null
+        guestNoticeState.value = null
         session.messageBoxCancelAll()
 
         // The one place this process finalizes its run; a death before this point is
@@ -3559,6 +3632,9 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
             consumedMenuKeys.add(identity)
             return true
         }
+
+        // The A that made the game ask, still held, is not the answer.
+        if (event.repeatCount > 0 && hasGuestPrompt() && !consumedMenuKeys.contains(identity)) return true
 
         if (keyboardRequestState.value != null && keyboardKeyDown(keyCode, event)) {
             consumedMenuKeys.add(identity)
@@ -4059,9 +4135,7 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
                 },
 
                 {
-                    answerMessageBox(
-                        req.activeButton
-                    )
+                    cancelMessageBox()
                 }
             )
         }
@@ -4317,14 +4391,8 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
                 else -> metric.label
             }
         }
-        val activeHudPreset = xendroid.compose.core.HudPresets.detect(
-            enabled = performanceOverlayEnabled.value,
-            detail = hudDetail.value,
-            layout = style.layout,
-            metrics = hudMetrics.value,
-            graph = style.graph,
-            graphMode = style.graphMode,
-        )
+        val hudPresets = hudPresetChoices()
+        val activeHudPreset = xendroid.compose.core.HudPresets.detect(performanceOverlayEnabled.value, hudSetup())
         val hudScaleNow = hudScale.value ?: xendroid.compose.core.HudPlacements.read(HudPreferences.of(this), activeTitleState.value).scale
         val fps = fpsConfig.value
         val values = mapOf(
@@ -4410,13 +4478,16 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
             InGameAction.BACKGROUND_POLICY to MenuValue(text = backgroundPolicy.value.name),
             // HUD
             InGameAction.HUD_PRESET to MenuValue(
-                options = listOf(
-                    off,
-                    stringResource(R.string.menu_hud_preset_minimal),
-                    stringResource(R.string.menu_hud_preset_compact),
-                    stringResource(R.string.menu_hud_preset_full),
-                ),
-                selected = HUD_PRESET_CHOICES.indexOf(activeHudPreset),
+                options = hudPresets.map { preset ->
+                    when (preset) {
+                        xendroid.compose.core.HudPreset.OFF -> off
+                        xendroid.compose.core.HudPreset.MINIMAL -> stringResource(R.string.menu_hud_preset_minimal)
+                        xendroid.compose.core.HudPreset.COMPACT -> stringResource(R.string.menu_hud_preset_compact)
+                        xendroid.compose.core.HudPreset.FULL -> stringResource(R.string.menu_hud_preset_full)
+                        xendroid.compose.core.HudPreset.CUSTOM -> stringResource(R.string.menu_hud_preset_custom)
+                    }
+                },
+                selected = hudPresets.indexOf(activeHudPreset),
                 note = if (activeHudPreset == xendroid.compose.core.HudPreset.CUSTOM) {
                     stringResource(R.string.menu_hud_preset_custom_note)
                 } else null,
@@ -4753,7 +4824,7 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
             InGameAction.ZEROFG -> setZeroFgMode(ZeroFgMode.fromValue(index))
             InGameAction.DISPLAY_MODE -> setDisplayMode(index.coerceIn(0, 3))
             InGameAction.FPS_LIMIT -> FPS_CHOICES.getOrNull(index)?.let(::setMenuFps)
-            InGameAction.HUD_PRESET -> applyHudPreset(HUD_PRESET_CHOICES[index.coerceIn(0, HUD_PRESET_CHOICES.lastIndex)])
+            InGameAction.HUD_PRESET -> hudPresetChoices().getOrNull(index)?.let(::applyHudPreset)
             InGameAction.HUD_LAYOUT -> updateHudStyle { it.copy(layout = xendroid.compose.core.HudLayout.entries[index.coerceIn(0, 1)]) }
             InGameAction.HUD_POSITION -> updateHudStyle { it.copy(edge = xendroid.compose.core.HudEdge.entries[index.coerceIn(0, 1)]) }
             InGameAction.HUD_STYLE -> setHudDetail(HUD_DETAILS[index.coerceIn(0, HUD_DETAILS.size - 1)])
@@ -4800,16 +4871,9 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
         InGameAction.ZEROFG -> zeroFgMode.value.value
         InGameAction.DISPLAY_MODE -> presentationState.value.displayMode.coerceIn(0, 3)
         InGameAction.FPS_LIMIT -> FPS_CHOICES.indexOf(fpsLimitState.intValue).coerceAtLeast(0)
-        InGameAction.HUD_PRESET -> HUD_PRESET_CHOICES.indexOf(
-            xendroid.compose.core.HudPresets.detect(
-                enabled = performanceOverlayEnabled.value,
-                detail = hudDetail.value,
-                layout = hudStyle.value.layout,
-                metrics = hudMetrics.value,
-                graph = hudStyle.value.graph,
-                graphMode = hudStyle.value.graphMode,
-            ),
-        ).coerceAtLeast(0)
+        InGameAction.HUD_PRESET -> hudPresetChoices()
+            .indexOf(xendroid.compose.core.HudPresets.detect(performanceOverlayEnabled.value, hudSetup()))
+            .coerceAtLeast(0)
         InGameAction.HUD_LAYOUT -> hudStyle.value.layout.ordinal
         InGameAction.HUD_POSITION -> hudStyle.value.edge.ordinal
         InGameAction.HUD_STYLE -> HUD_DETAILS.indexOf(hudDetail.value).coerceAtLeast(0)
@@ -4823,7 +4887,7 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
         InGameAction.ZEROFG -> 3
         InGameAction.DISPLAY_MODE -> 4
         InGameAction.FPS_LIMIT -> FPS_CHOICES.size
-        InGameAction.HUD_PRESET -> HUD_PRESET_CHOICES.size
+        InGameAction.HUD_PRESET -> hudPresetChoices().size
         InGameAction.HUD_STYLE -> HUD_DETAILS.size
         InGameAction.HUD_GRAPH_MODE -> xendroid.compose.core.HudGraphMode.entries.size
         InGameAction.HUD_LOOK -> xendroid.compose.core.HudLook.entries.size
@@ -5119,24 +5183,30 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
         keepChange(SMART_30FPS_KEY, enabled.toString())
     }
 
+    private fun hudSetup() = xendroid.compose.core.HudSetup(hudDetail.value, hudStyle.value.layout,
+        hudMetrics.value, hudStyle.value.graph, hudStyle.value.graphMode)
+
+    private fun hudPresetChoices(): List<xendroid.compose.core.HudPreset> = xendroid.compose.core.HudPresets.choices(
+        hudSetup(), xendroid.compose.core.HudPresets.readCustom(HudPreferences.of(this)))
+
     private fun applyHudPreset(preset: xendroid.compose.core.HudPreset) {
-        val spec = xendroid.compose.core.HudPresets.specOf(preset) ?: return
-        performanceOverlayEnabled.value = spec.enabled
-        hudDetail.value = spec.detail
-        if (spec.detail != xendroid.compose.core.HudDetail.PANEL) panelSnapshot.value = null
-        hudMetrics.value = spec.metrics
-        updateHudStyle {
-            it.copy(
-                layout = spec.layout,
-                graph = spec.graph,
-                graphMode = spec.graphMode,
-            )
+        val store = HudPreferences.of(this)
+        val change = xendroid.compose.core.HudPresets.choose(preset, hudSetup(), xendroid.compose.core.HudPresets.readCustom(store))
+        change.keep?.let { xendroid.compose.core.HudPresets.writeCustom(store, it) }
+        performanceOverlayEnabled.value = change.enabled
+        val prefs = getSharedPreferences("fps_overlay", MODE_PRIVATE).edit()
+            .putBoolean("performance_overlay_enabled", change.enabled)
+        change.apply?.let { setup ->
+            hudDetail.value = setup.detail
+            if (setup.detail != xendroid.compose.core.HudDetail.PANEL) panelSnapshot.value = null
+            hudMetrics.value = setup.metrics
+            updateHudStyle { it.copy(layout = setup.layout, graph = setup.graph, graphMode = setup.graphMode) }
+            prefs.putString("performance_overlay_detail", setup.detail.key)
+                .putStringSet("hud_metrics", setup.metrics.map { it.name }.toSet())
+                // Chosen with the split power rows: the load-time migration must not add to them.
+                .putBoolean("hud_power_split", true)
         }
-        getSharedPreferences("fps_overlay", MODE_PRIVATE).edit()
-            .putBoolean("performance_overlay_enabled", spec.enabled)
-            .putString("performance_overlay_detail", spec.detail.key)
-            .putStringSet("hud_metrics", spec.metrics.map { it.name }.toSet())
-            .apply()
+        prefs.apply()
     }
 
     /** C4 (`DC-WASHED`): resolves global + per-game `Kernel|kernel_display_gamma_type` before boot. */
@@ -5164,7 +5234,12 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
                     gameHandle.closeDiscard()
                 }
             }
-        }.onFailure { Log.w(TAG, "Reading kernel_display_gamma_type before boot failed", it) }
+        }.onFailure {
+            Log.w(TAG, "Reading kernel_display_gamma_type before boot failed", it)
+            // A half read could force the global value over the game's own file.
+            globalGamma = null
+            perGameGamma = null
+        }
         return FrontendLaunch.resolveLaunchDisplayConfig(
             globalGammaType = globalGamma,
             perGameGammaType = perGameGamma,
@@ -5230,7 +5305,7 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
         if (!enabled.remove(metric)) enabled.add(metric)
         hudMetrics.value = enabled.toSet()
         getSharedPreferences("fps_overlay", MODE_PRIVATE).edit()
-            .putStringSet("hud_metrics", enabled.map { it.name }.toSet()).apply()
+            .putStringSet("hud_metrics", enabled.map { it.name }.toSet()).putBoolean("hud_power_split", true).apply()
     }
 
     private fun setControlStyle(style: xendroid.compose.gamepad.ControlStyle) {
@@ -5727,6 +5802,12 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
         surfaceView?.requestFocus()
     }
 
+    /** B and Back: the game's own default answer, or "Cancel" in the sign-in prompt, where the default is a profile. */
+    private fun cancelMessageBox() {
+        val req = messageBoxRequestState.value ?: return
+        answerMessageBox(SigninPrompt.from(req.flags, req.buttons)?.cancel ?: req.activeButton)
+    }
+
     private fun chooseDisc(
         path: String
     ) {
@@ -6101,6 +6182,52 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
         }
     }
 
+    /** Back to the game as it was before the last load; like a load, it returns to the game. No question, as a load asks none. */
+    private fun undoLastLoad() {
+        val cur = saveStatesState.value
+        if (!cur.canUndoLoad) return
+        val tid = cur.titleId ?: return
+        guideTone(X360Sound.SELECT)
+        saveStatesState.value = cur.copy(busy = SaveStateBusyOp(SaveStateBusyKind.UNDOING), banner = null)
+        lifecycleScope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    val status = session.undoRestore().toOpStatus()
+                    SaveStateOpRefreshResult(
+                        status = status,
+                        canSaveStatus = session.canSaveState().toOpStatus(),
+                        hasUndo = session.hasUndoState(),
+                        slots = saveStateRepository.listSlots(tid),
+                    )
+                }
+                if (isFinishing || isDestroyed) return@launch
+                recordEvent("savestate", "undo load: ${result.status}")
+                val msgRes = SaveStateStatusMapper.messageRes(result.status, SaveStateOpKind.UNDO)
+                saveStatesState.value = saveStatesState.value.copy(
+                    slots = result.slots,
+                    canSaveStatus = result.canSaveStatus,
+                    hasUndo = result.hasUndo,
+                    busy = null,
+                    banner = if (result.status.isOk) null else SaveStateBanner(msgRes, isError = true),
+                )
+                if (result.status.isOk) {
+                    Toast.makeText(this@EmulatorHostActivity, getString(msgRes), Toast.LENGTH_SHORT).show()
+                    closeSaveStates(resumeGame = true)
+                }
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                Log.w(TAG, "Undoing the last load failed", t)
+                if (!isFinishing && !isDestroyed) {
+                    saveStatesState.value = saveStatesState.value.copy(
+                        busy = null,
+                        banner = SaveStateBanner(R.string.savestate_err_io, isError = true),
+                    )
+                }
+            }
+        }
+    }
+
     private fun confirmDeleteSaveState() {
         val cur = saveStatesState.value
         if (cur.isBusy) return
@@ -6250,6 +6377,8 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
             KeyEvent.KEYCODE_FORWARD_DEL -> {
                 if (cur.section == SaveStatesSection.SAVE && cur.canDeleteSelected) saveStatesState.value = cur.askDeleteSelected()
             }
+            // Y undoes the last load, where states are loaded.
+            KeyEvent.KEYCODE_BUTTON_Y -> undoLastLoad()
             else -> when (xendroid.compose.gamepad.MenuButtons.intentOf(keyCode, swapConfirm)) {
                 // A saves where states are saved (after a question over a state that is there) and loads where they are loaded.
                 xendroid.compose.gamepad.MenuButtons.Intent.CONFIRM -> {

@@ -44,7 +44,6 @@
     <string name="xd_set_unpinned">Removed from quick settings</string>
     <string name="xd_set_depends">Only applies with “%1$s” at %2$s.</string>
     <string name="xd_set_warn_barycentrics">Needs barycentrics in the driver (VK_KHR_fragment_shader_barycentric).</string>
-    <string name="xd_set_warn_turnip">No effect on Turnip: it lacks VK_EXT_external_memory_host.</string>
     <string name="xd_set_warn_max_clocks">Only with Force maximum GPU clocks on.</string>
     <string name="xd_set_on">On</string>
     <string name="xd_set_off">Off</string>
@@ -204,7 +203,7 @@
     <string name="st_t_gpu_readback_resolve">CPU readback of resolves</string>
     <string name="st_d_gpu_readback_resolve">Which resolves are copied back to guest RAM; UMA reads mapped memory directly and is the only mode that works on Adreno.</string>
     <string name="st_t_gpu_memexport_enable">Memory export visible to the CPU</string>
-    <string name="st_d_gpu_memexport_enable">Makes memory export output visible to the CPU, for games that read back what the GPU exported. No effect on Turnip, which lacks VK_EXT_external_memory_host.</string>
+    <string name="st_d_gpu_memexport_enable">For games that read GPU exports on the CPU (e.g. Battlefield 3 stuck loading). May cost FPS.</string>
     <string name="st_t_vulkan_vulkan_allow_reverse_z">Reverse depth straight to the driver</string>
     <string name="st_d_vulkan_vulkan_allow_reverse_z">Passes reverse depth ranges (inverse-Z) directly to the driver. Turn off if the driver draws them wrong.</string>
     <string name="st_t_kernel_stack_size_multiplier_hack">Stack multiplier (hack)</string>

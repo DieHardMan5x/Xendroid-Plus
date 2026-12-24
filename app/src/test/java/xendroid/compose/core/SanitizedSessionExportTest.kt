@@ -54,6 +54,30 @@ class SanitizedSessionExportTest {
         assertTrue(history.isFile && live.readText().contains("secret1234"))
     }
 
+    @Test fun theGpuLossReportIsSharedFromThisSessionAndFromArchivedOnes() {
+        val history = File(folder.root, "session_20261220-100000.zip")
+        ZipOutputStream(history.outputStream()).use { zip ->
+            zip.putNextEntry(ZipEntry("gpu_device_lost_report.txt"))
+            zip.write("submission 171\n".toByteArray())
+            zip.closeEntry()
+        }
+        val live = folder.newFile("gpu_device_lost_report.txt").apply { writeText("submission 172 ip=192.168.1.5\n") }
+        val result = SanitizedSessionExport.create(
+            File(folder.root, "share.zip"), listOf(history), listOf(live to "gpu_device_lost_report.txt"),
+        )!!
+        val entries = mutableMapOf<String, String>()
+        ZipInputStream(result.inputStream()).use { zip ->
+            while (true) {
+                val entry = zip.nextEntry ?: break
+                entries[entry.name] = zip.readBytes().toString(Charsets.UTF_8)
+            }
+        }
+        assertEquals(setOf("sessions/session_20261220-100000/gpu_device_lost_report.txt",
+            "current/gpu_device_lost_report.txt"), entries.keys)
+        assertTrue(entries.getValue("current/gpu_device_lost_report.txt").contains("submission 172"))
+        assertFalse(entries.getValue("current/gpu_device_lost_report.txt").contains("192.168.1.5"))
+    }
+
     @Test fun xeniaProfileLogFormatsDoNotLeakXuidOrGamertag() {
         val lines = listOf(
             "i> F8000004 Loaded Alice Spark (GUID: E000000012345678) to slot 0",

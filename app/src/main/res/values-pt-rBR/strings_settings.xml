@@ -44,7 +44,6 @@
     <string name="xd_set_unpinned">Tirado dos ajustes rápidos</string>
     <string name="xd_set_depends">Só vale com “%1$s” em %2$s.</string>
     <string name="xd_set_warn_barycentrics">Precisa de baricêntricas no driver (VK_KHR_fragment_shader_barycentric).</string>
-    <string name="xd_set_warn_turnip">No Turnip não muda nada: falta VK_EXT_external_memory_host.</string>
     <string name="xd_set_warn_max_clocks">Só vale com “Forçar clocks máximos da GPU” ligado.</string>
     <string name="xd_set_on">Ligado</string>
     <string name="xd_set_off">Desligado</string>
@@ -204,7 +203,7 @@
     <string name="st_t_gpu_readback_resolve">Leitura de resolves pela CPU</string>
     <string name="st_d_gpu_readback_resolve">UMA lê direto da memória compartilhada; é o único modo que funciona em Adreno.</string>
     <string name="st_t_gpu_memexport_enable">Memexport visível para a CPU</string>
-    <string name="st_d_gpu_memexport_enable">Para jogos que leem na CPU o que a GPU exportou.</string>
+    <string name="st_d_gpu_memexport_enable">Para jogos que leem na CPU o que a GPU exportou (ex.: Battlefield 3 preso). Pode custar FPS.</string>
     <string name="st_t_vulkan_vulkan_allow_reverse_z">Profundidade invertida direto no driver</string>
     <string name="st_d_vulkan_vulkan_allow_reverse_z">Passa ao driver as faixas de profundidade invertidas (inverse-Z). Desligue se o driver errar o desenho.</string>
     <string name="st_t_kernel_stack_size_multiplier_hack">Multiplicador da pilha (hack)</string>

@@ -7,6 +7,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import xendroid.compose.settings.Setting
+import xendroid.compose.settings.SettingCatalog
 import xendroid.compose.settings.SettingsSchema
 
 /** Schema-integrity checks (no emulator / JNI needed). */
@@ -30,17 +31,18 @@ class SettingsSchemaTest {
     // plus Xenolith v0.2-beta GPU|smart_30fps_lock: 208,
     // plus v0.5.2 online/P2P Network (5) + Live (9) CVars: 222,
     // plus v0.6.0 Onda 1 CVars (5): 227.
-    @Test fun total_entry_count_is_227() {
-        assertEquals(227, all.size)
+    // Minus the D24S8 aliasing fallback and Live|xhttp, which no longer do anything: 225.
+    @Test fun total_entry_count_is_225() {
+        assertEquals(225, all.size)
         assertEquals(
-            227,
+            225,
             all.count { it is Setting.Bool } + all.count { it is Setting.IntRange } +
                 all.count { it is Setting.ListChoice } + all.count { it is Setting.Action } + all.count { it is Setting.Text },
         )
     }
 
     @Test fun counts_by_type_match_verified_inventory() {
-        assertEquals(156, all.count { it is Setting.Bool })        // 151 + 5 v0.6.0 Onda 1 bools
+        assertEquals(154, all.count { it is Setting.Bool })        // 156 - D24S8 fallback - xhttp
         assertEquals(20, all.count { it is Setting.IntRange })     // 19 + Network|systemlink_port_offset
         assertEquals(38, all.count { it is Setting.ListChoice })   // 36 + Network|systemlink_mode + Live|network_mode
         assertEquals(2, all.count { it is Setting.Action })
@@ -296,7 +298,9 @@ class SettingsSchemaTest {
         assertEquals("https://xenia-netplay-2a0298c0e3f4.herokuapp.com/", (SettingsSchema.byKey["Live|api_address"] as Setting.Text).default)
         assertEquals("https://xenia-netplay-2a0298c0e3f4.herokuapp.com/,", (SettingsSchema.byKey["Live|api_list"] as Setting.Text).default)
         assertEquals(false, (SettingsSchema.byKey["Live|upnp"] as Setting.Bool).default)
-        assertEquals(false, (SettingsSchema.byKey["Live|xhttp"] as Setting.Bool).default)
+        // XHttpStartup always succeeds, like the console: a config.toml that still has the key is ignored.
+        assertNull(SettingsSchema.byKey["Live|xhttp"])
+        assertFalse("Live|xhttp" in SettingCatalog.placedKeys)
         assertEquals(true, (SettingsSchema.byKey["Live|log_mask_ips"] as Setting.Bool).default)
         assertEquals(false, (SettingsSchema.byKey["Live|bind_interface"] as Setting.Bool).default)
         assertEquals(true, (SettingsSchema.byKey["Live|xstorage_backend"] as Setting.Bool).default)

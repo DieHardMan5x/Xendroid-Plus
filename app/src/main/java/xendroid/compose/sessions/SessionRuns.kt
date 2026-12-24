@@ -9,7 +9,8 @@ import xendroid.compose.Application
 
 /** Android side of [SessionRunStore]: where runs live and how a dead run's process ended. */
 object SessionRuns {
-    fun store(): SessionRunStore = SessionRunStore(File(Application.get_internal_data_dir(), "session-runs"))
+    fun store(): SessionRunStore = SessionRunStore(File(Application.get_internal_data_dir(), "session-runs"),
+        gpuReport = { File(xendroid.compose.Utils.get_storage_root_path(), GpuLossReport.FILE_NAME) })
 
     /** Model and versions for a shared run report; no serials or other identifiers. */
     fun reportDevice(appVersion: String): ReportDevice = ReportDevice(

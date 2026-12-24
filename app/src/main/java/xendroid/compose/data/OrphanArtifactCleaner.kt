@@ -21,6 +21,16 @@ data class OrphanCleanupReport(
     val hasChanges: Boolean
         get() = removedMetadataEntries > 0 || totalRemovedFiles > 0 || reclaimedBytes > 0L
 
+    operator fun plus(other: OrphanCleanupReport) = OrphanCleanupReport(
+        orphanedTitleIds + other.orphanedTitleIds,
+        removedMetadataEntries + other.removedMetadataEntries,
+        removedIconFiles + other.removedIconFiles,
+        removedShaderFiles + other.removedShaderFiles,
+        removedUtilityFiles + other.removedUtilityFiles,
+        removedExtractedCovers + other.removedExtractedCovers,
+        reclaimedBytes + other.reclaimedBytes,
+    )
+
     companion object {
         val EMPTY = OrphanCleanupReport(
             orphanedTitleIds = emptySet(),

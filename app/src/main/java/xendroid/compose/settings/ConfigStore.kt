@@ -49,11 +49,11 @@ class ConfigStore(private val appContext: Context, private val fileOverride: Fil
     }
 
     /** Puts [titleId]'s override file back to [text] (the previous contents returned by
-     *  [clearGameConfig]), atomically. */
+     *  [clearGameConfig]), atomically. A file saved since then is newer, and stays. */
     fun restoreGameConfig(titleId: String, text: String?) {
         if (text == null) return
         val file = perGameConfigFile(titleId)
-        ConfigFileTransaction.update(file) { text }
+        ConfigFileTransaction.update(file) { original -> original ?: text }
     }
 
     fun editLiveConfig(edit: (ConfigHandle) -> Unit) {
