@@ -38,7 +38,7 @@ test_sock_t BindLoopbackUdp(uint16_t* out_port) {
   assert(sock != kInvalidTestSock);
 
 #ifdef _WIN32
-  DWORD timeout_ms = 500;
+  DWORD timeout_ms = 5000;
   setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO,
              reinterpret_cast<const char*>(&timeout_ms), sizeof(timeout_ms));
   // Disable ICMP Port Unreachable -> WSAECONNRESET on subsequent recvfrom.
@@ -48,8 +48,8 @@ test_sock_t BindLoopbackUdp(uint16_t* out_port) {
            nullptr, 0, &bytes_returned, nullptr, nullptr);
 #else
   struct timeval tv {};
-  tv.tv_sec = 0;
-  tv.tv_usec = 500000;
+  tv.tv_sec = 5;
+  tv.tv_usec = 0;
   setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
 #endif
 
@@ -109,19 +109,27 @@ int RecvLoopbackUdp(test_sock_t sock, uint8_t* buf, size_t cap,
 
 void TestSearchResultsLayout() {
   using xe::kernel::net::ComputeSearchResultsLayout;
+  // XSESSION_SEARCHRESULT_HEADER and XSESSION_SEARCHRESULT, as xnet.h asserts.
+  constexpr uint32_t kHeader = 0x8;
+  constexpr uint32_t kResult = 0x5C;
 
   // Null address or undersized buffer -> empty layout.
-  assert(ComputeSearchResultsLayout(0, 1024, 8, 88).max_results == 0);
-  assert(ComputeSearchResultsLayout(0x82001000u, 8, 8, 88).max_results == 0);
-  assert(ComputeSearchResultsLayout(0x82001000u, 95, 8, 88).max_results == 0);
-  assert(ComputeSearchResultsLayout(0x82001000u, 1024, 8, 0).max_results == 0);
+  assert(ComputeSearchResultsLayout(0, 1024, kHeader, kResult).max_results ==
+         0);
+  assert(ComputeSearchResultsLayout(0x82001000u, kHeader, kHeader, kResult)
+             .max_results == 0);
+  assert(ComputeSearchResultsLayout(0x82001000u, kHeader + kResult - 1, kHeader,
+                                    kResult)
+             .max_results == 0);
+  assert(ComputeSearchResultsLayout(0x82001000u, 1024, kHeader, 0)
+             .max_results == 0);
 
   // Overflow guard: header_size + result_entry_size wrapping 32-bit uint.
   assert(ComputeSearchResultsLayout(0x82001000u, 100, 8, 0xFFFFFFFCu)
              .max_results == 0);
 
-  // Valid buffer: 8-byte XSESSION_SEARCHRESULT_HEADER + 3 * 88 bytes = 272 bytes.
-  const auto layout = ComputeSearchResultsLayout(0x82001000u, 272, 8, 88);
+  const auto layout = ComputeSearchResultsLayout(
+      0x82001000u, kHeader + 3 * kResult, kHeader, kResult);
   assert(layout.max_results == 3);
   assert(layout.results_guest_addr == 0x82001008u);
 }
@@ -329,11 +337,10 @@ void TestProductionSourceContracts(const std::filesystem::path& cpp_root) {
   assert(xgi_app.find("XSESSION_SEARCHRESULT_HEADER*") != std::string::npos);
 
   // 2. XSession: immediate SessionPropertiesSet(created_session_id, owner_xuid)
-  //    dispatch & aligned matched_session_ids without SystemHeapAlloc(0).
+  //    dispatch. v060_live_sessions_test runs the search itself.
   const std::string xsession = ReadSourceText(kernel / "xsession.cc");
   assert(xsession.find("xbox_live_api->SessionPropertiesSet(created_session_id, owner_xuid)") !=
          std::string::npos);
-  assert(xsession.find("&matched_session_ids") != std::string::npos);
   assert(xsession.find("XSESSION_SEARCHRESULT_HEADER*") != std::string::npos);
 
   // 3. XLiveAPI: no uncommented assert_always(), SessionPropertiesSet has

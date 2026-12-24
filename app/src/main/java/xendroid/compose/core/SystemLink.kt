@@ -38,7 +38,6 @@ object SystemLink {
     const val LIVE_API_ADDRESS = "api_address"
     const val LIVE_API_LIST = "api_list"
     const val LIVE_UPNP = "upnp"
-    const val LIVE_XHTTP = "xhttp"
     const val DEFAULT_API_ADDRESS = "https://xenia-netplay-2a0298c0e3f4.herokuapp.com/"
 
     const val DEFAULT_RELAY_PORT = 30740

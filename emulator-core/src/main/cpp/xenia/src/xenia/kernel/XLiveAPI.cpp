@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <chrono>
 #include <future>
+#include <limits>
 #include <sstream>
 #include <thread>
 
@@ -31,6 +32,7 @@
 #include "xenia/kernel/util/url_utils.h"
 
 DECLARE_bool(network_enabled);
+DECLARE_int32(systemlink_port_offset);
 
 DEFINE_string(api_address, "https://xenia-netplay-2a0298c0e3f4.herokuapp.com/",
               "Xenia Server Address e.g. IP:PORT", "Live");
@@ -61,8 +63,6 @@ DEFINE_bool(
     xstorage_user_data_backend, false,
     "Store user data on backend (not recommended), otherwise fallback locally.",
     "Live");
-
-DEFINE_bool(xhttp, false, "Toggles XHTTP.", "Live");
 
 using namespace rapidjson;
 
@@ -182,7 +182,10 @@ void XLiveAPI::GetXnAddrFromSessionObject(SessionObjectJSON session,
   XnAddr_ptr->inaOnline = ip_to_in_addr(session.HostAddress());
   XnAddr_ptr->ina = ip_to_in_addr(session.HostAddress());
 
-  const MacAddress mac_address = MacAddress(session.MacAddress());
+  // The server may answer without one.
+  const MacAddress mac_address =
+      IsHexNumber(session.MacAddress()) ? MacAddress(session.MacAddress())
+                                        : MacAddress(uint64_t{0});
   memcpy(XnAddr_ptr->abEnet, mac_address.raw(), MacAddress::MacAddressSize);
 
   XnAddr_ptr->wPortOnline = session.Port();
@@ -407,8 +410,6 @@ bool XLiveAPI::SelectNetworkMode(uint32_t mode, bool update_desired) {
   return switched_mode;
 }
 
-void XLiveAPI::SetXHttp(bool state) const { OVERRIDE_bool(xhttp, state); }
-
 void XLiveAPI::SetBindInterface(bool state) const {
   OVERRIDE_bool(bind_interface, state);
 }
@@ -455,6 +456,10 @@ void XLiveAPI::NotifyLiveSigninChangeIfNeeded(bool prev_effective_live) const {
 }
 
 void XLiveAPI::InitAsync() {
+  // System Link loads it too, but only when it is on.
+  net::NatTraversalService::Instance().SetPortOffset(
+      cvars::systemlink_port_offset);
+
   if (init_controller_.IsShutdownRequested() ||
       GetInitState() != InitState::Pending) {
     return;
@@ -1037,6 +1042,42 @@ sockaddr_in XLiveAPI::Getwhoami(const std::string& endpoint) {
   return addr;
 }
 
+namespace {
+
+// A port of the list the server keeps for a title, or 0 if it isn't one.
+uint16_t PortFromJson(const Value& mapping, const char* name) {
+  const auto port = mapping.FindMember(name);
+  if (port == mapping.MemberEnd() || !port->value.IsUint() ||
+      port->value.GetUint() > std::numeric_limits<uint16_t>::max()) {
+    return 0;
+  }
+  return static_cast<uint16_t>(port->value.GetUint());
+}
+
+std::unordered_map<uint16_t, uint16_t> PortsFromJson(const Value& doc,
+                                                     const char* name) {
+  std::unordered_map<uint16_t, uint16_t> ports;
+  const auto mappings = doc.FindMember(name);
+  if (mappings == doc.MemberEnd() || !mappings->value.IsArray()) {
+    return ports;
+  }
+  for (const auto& mapping : mappings->value.GetArray()) {
+    if (!mapping.IsObject()) {
+      continue;
+    }
+    const uint16_t port = PortFromJson(mapping, "port");
+    const uint16_t mapped_to = PortFromJson(mapping, "mappedTo");
+    if (!port || !mapped_to) {
+      XELOGW("Port mappings: skipping a malformed {} entry", name);
+      continue;
+    }
+    ports[port] = mapped_to;
+  }
+  return ports;
+}
+
+}  // namespace
+
 void XLiveAPI::DownloadPortMappings() {
   std::string endpoint = BuildEndpoint(
       fmt::format("title/{:08X}/ports", kernel_state()->title_id()));
@@ -1060,42 +1101,26 @@ void XLiveAPI::DownloadPortMappings() {
   std::vector<uint16_t> upnp_bind_ports;
   {
     std::lock_guard<std::mutex> lock(port_mapping_mutex_);
-    mapped_connect_ports_.clear();
-    mapped_bind_ports_.clear();
+    mapped_connect_ports_ = PortsFromJson(doc, "connect");
+    mapped_bind_ports_ = PortsFromJson(doc, "bind");
 
-    if (doc.HasMember("connect") && doc["connect"].IsArray()) {
-      for (const auto& port : doc["connect"].GetArray()) {
-        if (port.IsObject() && port.HasMember("port") &&
-            port.HasMember("mappedTo")) {
-          mapped_connect_ports_[static_cast<uint16_t>(port["port"].GetUint())] =
-              static_cast<uint16_t>(port["mappedTo"].GetUint());
-        }
-      }
-    }
-
-    if (doc.HasMember("bind") && doc["bind"].IsArray()) {
-      for (const auto& port : doc["bind"].GetArray()) {
-        if (port.IsObject() && port.HasMember("port") &&
-            port.HasMember("mappedTo")) {
-          const uint16_t guest_port =
-              static_cast<uint16_t>(port["port"].GetUint());
-          const uint16_t mapped_port =
-              static_cast<uint16_t>(port["mappedTo"].GetUint());
-          mapped_bind_ports_[guest_port] = mapped_port;
-          if (cvars::upnp && mapped_port != 0) {
-            upnp_bind_ports.push_back(mapped_port);
-          }
-        }
+    if (cvars::upnp) {
+      for (const auto& [guest_port, mapped_port] : mapped_bind_ports_) {
+        // The port XSocket::Bind will open for it: the server's knows neither
+        // the offset of this device nor the ports Android keeps for itself.
+        upnp_bind_ports.push_back(
+            net::NatTraversalService::Instance().TranslateGuestPort(
+                mapped_port));
       }
     }
   }
 
-  for (const uint16_t mapped_port : upnp_bind_ports) {
+  for (const uint16_t host_port : upnp_bind_ports) {
     if (IsInitCancelled()) {
       break;
     }
-    net::NatTraversalService::Instance().EnsureUpnpMappingAsync(
-        mapped_port, "", "", "UDP");
+    net::NatTraversalService::Instance().EnsureUpnpMappingAsync(host_port, "",
+                                                                "", "UDP");
   }
 
   XELOGI("Requested Port Mappings");
@@ -1349,61 +1374,6 @@ void XLiveAPI::SessionModify(uint64_t sessionId,
   }
 
   XELOGI("Send Modify data.");
-}
-
-std::vector<std::unique_ptr<SessionObjectJSON>> XLiveAPI::GetTitleSessions(
-    uint32_t title_id) {
-  if (!title_id) {
-    title_id = kernel_state()->title_id();
-  }
-
-  std::string endpoint =
-      BuildEndpoint(fmt::format("title/{:08X}/sessions/search", title_id));
-
-  std::unique_ptr<HTTPResponseObjectJSON> response = Get(endpoint);
-
-  std::vector<std::unique_ptr<SessionObjectJSON>> sessions;
-
-  if (response->StatusCode() != HTTP_STATUS_CODE::HTTP_OK) {
-    XELOGW("GetTitleSessions error message: {}", response->Message());
-
-    return sessions;
-  }
-
-  const char* raw_json = response->RawResponse().response;
-  if (!raw_json) {
-    XELOGW("GetTitleSessions: empty response body");
-    return sessions;
-  }
-
-  Document doc;
-  doc.Parse(raw_json);
-  if (doc.HasParseError() || !doc.IsArray()) {
-    XELOGW("GetTitleSessions: invalid JSON response (expected array)");
-    return sessions;
-  }
-
-  const Value& sessionsJsonArray = doc.GetArray();
-
-  for (Value::ConstValueIterator object_ptr = sessionsJsonArray.Begin();
-       object_ptr != sessionsJsonArray.End(); ++object_ptr) {
-    if (!object_ptr->IsObject()) {
-      continue;
-    }
-    std::unique_ptr<SessionObjectJSON> session =
-        std::make_unique<SessionObjectJSON>();
-    bool valid = session->Deserialize(object_ptr->GetObj());
-    if (!valid) {
-      XELOGW("GetTitleSessions: skipping malformed session object");
-      continue;
-    }
-
-    sessions.push_back(std::move(session));
-  }
-
-  XELOGI("GetTitleSessions found {} sessions.", sessions.size());
-
-  return sessions;
 }
 
 const std::vector<std::unique_ptr<SessionObjectJSON>> XLiveAPI::SessionSearch(
@@ -2739,41 +2709,32 @@ std::vector<uint8_t> XLiveAPI::GetUserGamerpicTile(uint64_t xuid,
   uint32_t setting_id =
       static_cast<uint32_t>(xam::UserSettingId::XPROFILE_GAMERCARD_PICTURE_KEY);
 
-  bool has_gamerpic_key = false;
+  std::optional<xam::GamerPictureKey> gamerpic_key;
 
   if (settings.contains(xuid)) {
     if (settings.at(xuid).contains(xe::kernel::kDashboardID)) {
       for (const auto& setting :
            settings.at(xuid).at(xe::kernel::kDashboardID)) {
         if (setting.get_setting_id() == setting_id) {
-          has_gamerpic_key = true;
+          gamerpic_key = xam::GetGamerPictureKey(setting);
         }
       }
     }
   }
 
-  if (!has_gamerpic_key) {
+  if (!gamerpic_key) {
     return {};
   }
 
-  xam::UserSetting gamerpic_setting =
-      settings.at(xuid).at(xe::kernel::kDashboardID).front();
-
-  std::string gamerpic_key_data =
-      xe::to_utf8(std::get<std::u16string>(gamerpic_setting.get_host_data()));
-
-  const xam::GamerPictureKey gamerpic_key =
-      *reinterpret_cast<const xam::GamerPictureKey*>(gamerpic_key_data.c_str());
-
   std::vector<uint8_t> gamerpic = {};
 
-  uint32_t tile_id = gamerpic_key.GetBigTileId();
+  uint32_t tile_id = gamerpic_key->GetBigTileId();
 
   if (small_tile) {
-    tile_id = gamerpic_key.GetSmallTileId();
+    tile_id = gamerpic_key->GetSmallTileId();
   }
 
-  gamerpic = DownloadGamerpicTile(gamerpic_key.GetTitleId(), tile_id);
+  gamerpic = DownloadGamerpicTile(gamerpic_key->GetTitleId(), tile_id);
 
   return gamerpic;
 }
@@ -2980,17 +2941,18 @@ std::map<uint64_t, std::vector<uint8_t>> XLiveAPI::GetMultiGamerpicsFromXUIDs(
         if (setting.get_setting_id() ==
             static_cast<uint32_t>(
                 xam::UserSettingId::XPROFILE_GAMERCARD_PICTURE_KEY)) {
-          const xam::GamerPictureKey gamerpic_key =
-              *reinterpret_cast<const xam::GamerPictureKey*>(
-                  xe::to_utf8(std::get<std::u16string>(setting.get_host_data()))
-                      .c_str());
+          const auto gamerpic_key = xam::GetGamerPictureKey(setting);
 
-          const uint32_t tile_id = fsmall ? gamerpic_key.GetSmallTileId()
-                                          : gamerpic_key.GetBigTileId();
+          if (!gamerpic_key) {
+            continue;
+          }
+
+          const uint32_t tile_id = fsmall ? gamerpic_key->GetSmallTileId()
+                                          : gamerpic_key->GetBigTileId();
 
           const std::string gamerpic_cdn =
               fmt::format("https://assets.xboxgamer.pics/titles/{:x}/{:x}.png",
-                          gamerpic_key.GetTitleId(), tile_id);
+                          gamerpic_key->GetTitleId(), tile_id);
 
           cdn_parts.push_back(gamerpic_cdn);
 

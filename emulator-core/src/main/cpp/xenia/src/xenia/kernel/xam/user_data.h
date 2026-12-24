@@ -216,6 +216,16 @@ class UserData {
     return sizeof(X_USER_DATA) + extended_data_.size();
   }
 
+  // Attribute key and data, what every serialized property starts with.
+  static constexpr size_t kSerializedHeaderSize =
+      sizeof(AttributeKey) + sizeof(X_USER_DATA);
+
+  // Whether what another player serialized can be an attribute of |id|. The
+  // type and the declared size are whatever that player sent, |received_size|
+  // is what came after them.
+  static bool IsReceivedDataValid(uint32_t id, X_USER_DATA_TYPE type,
+                                  uint32_t declared_size, size_t received_size);
+
   // Settings specific
   static size_t get_data_size(uint32_t id, const X_USER_DATA* user_data) {
     if (requires_additional_data(id)) {
@@ -244,6 +254,12 @@ class UserData {
            std::span<const uint8_t> extended_data);
 
   ~UserData() = default;
+
+  // Takes the declared size out of |available|, or all of it when it declares
+  // more than there is.
+  void AssignExtendedData(std::span<const uint8_t> available);
+  // Titles read the string of another player up to its terminator.
+  void TerminateString();
 
   X_USER_DATA data_ = {};
   std::vector<uint8_t> extended_data_ = {};

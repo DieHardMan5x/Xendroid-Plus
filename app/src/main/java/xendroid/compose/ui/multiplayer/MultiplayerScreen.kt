@@ -353,7 +353,6 @@ fun MultiplayerScreen(
                 apiAddress = apiAddress,
                 apiList = rawOf("Live|api_list"),
                 upnp = boolOf("Live|upnp"),
-                xhttp = boolOf("Live|xhttp"),
                 xstorageBackend = boolOf("Live|xstorage_backend"),
                 logMaskIps = boolOf("Live|log_mask_ips"),
                 bindInterface = boolOf("Live|bind_interface"),
@@ -423,7 +422,6 @@ fun MultiplayerScreen(
                     }
                 },
                 onUpnpChange = { setBool("Live|upnp", it) },
-                onXhttpChange = { setBool("Live|xhttp", it) },
                 onXstorageChange = { setBool("Live|xstorage_backend", it) },
                 onLogMaskChange = { setBool("Live|log_mask_ips", it) },
                 onBindInterfaceChange = { setBool("Live|bind_interface", it) },
@@ -793,7 +791,6 @@ private fun XboxLiveBody(
     apiAddress: String,
     apiList: String,
     upnp: Boolean,
-    xhttp: Boolean,
     xstorageBackend: Boolean,
     logMaskIps: Boolean,
     bindInterface: Boolean,
@@ -807,7 +804,6 @@ private fun XboxLiveBody(
     onRemoveApiServer: (String) -> Unit,
     onTestConnection: (String) -> Unit,
     onUpnpChange: (Boolean) -> Unit,
-    onXhttpChange: (Boolean) -> Unit,
     onXstorageChange: (Boolean) -> Unit,
     onLogMaskChange: (Boolean) -> Unit,
     onBindInterfaceChange: (Boolean) -> Unit,
@@ -921,11 +917,6 @@ private fun XboxLiveBody(
                 title = stringResource(R.string.mp_live_upnp),
                 subtitle = stringResource(R.string.mp_live_upnp_sub),
                 actions = { XdSwitch(checked = upnp, onCheckedChange = onUpnpChange) },
-            )
-            XdListRow(
-                title = stringResource(R.string.mp_live_xhttp),
-                subtitle = stringResource(R.string.mp_live_xhttp_sub),
-                actions = { XdSwitch(checked = xhttp, onCheckedChange = onXhttpChange) },
             )
             XdListRow(
                 title = stringResource(R.string.st_t_live_xstorage_backend),

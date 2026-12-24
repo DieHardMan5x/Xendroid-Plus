@@ -20,8 +20,6 @@
     <string name="st_d_live_api_list">Lista separada por vírgulas com URLs de servidores Xbox Live para seleção rápida.</string>
     <string name="st_t_live_upnp">Redirecionamento UPnP (Xbox Live)</string>
     <string name="st_d_live_upnp">Tenta abrir portas automaticamente via UPnP IGD nas sessões Xbox Live (Netplay).</string>
-    <string name="st_t_live_xhttp">Ativar XHTTP</string>
-    <string name="st_d_live_xhttp">Ativa endpoints XHTTP para jogos que dependem de requisições HTTP do Xbox.</string>
     <string name="st_t_live_log_mask_ips">Ocultar IPs nos logs</string>
     <string name="st_d_live_log_mask_ips">Oculta endereços IP de outros jogadores nos arquivos de log do emulador.</string>
     <string name="st_t_live_bind_interface">Vincular interface de túnel/VPN</string>
@@ -49,8 +47,6 @@
     <string name="mp_live_http_warning">URL HTTP sem criptografia configurada. Prefira HTTPS, exceto para servidores locais ou comunitários confiáveis.</string>
     <string name="mp_live_upnp">Redirecionamento UPnP</string>
     <string name="mp_live_upnp_sub">Mapeia portas automaticamente em roteadores compatíveis.</string>
-    <string name="mp_live_xhttp">Ativar XHTTP</string>
-    <string name="mp_live_xhttp_sub">Necessário em alguns títulos para notícias, playlists ou dados dinâmicos.</string>
     <string name="mp_live_port_offset">Port Offset (0–2000)</string>
     <string name="mp_live_port_offset_sub">Evita conflitos de porta quando dois aparelhos dividem o mesmo roteador.</string>
     <string name="mp_live_test_btn">Testar Conexão</string>

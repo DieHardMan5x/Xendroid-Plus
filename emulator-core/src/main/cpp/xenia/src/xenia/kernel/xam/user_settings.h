@@ -600,6 +600,10 @@ class UserSetting : public UserData {
   }
 };
 
+// The key of the picture in |setting|, which may be of another player, or
+// nullopt when it is not one.
+std::optional<GamerPictureKey> GetGamerPictureKey(const UserSetting& setting);
+
 const static std::array<UserSetting, 4> default_setting_values = {
     UserSetting(UserSettingId::XPROFILE_OPTION_CONTROLLER_VIBRATION, 3),
     UserSetting(UserSettingId::XPROFILE_USER_PREFERENCES, 3),

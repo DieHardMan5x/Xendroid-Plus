@@ -7,6 +7,7 @@
  ******************************************************************************
  */
 
+#include <atomic>
 #include <filesystem>
 #include <system_error>
 #include <thread>
@@ -416,23 +417,39 @@ dword_result_t XamGetSystemVersion_entry() {
 }
 DECLARE_XAM_EXPORT1(XamGetSystemVersion, kNone, kStub);
 
+// Dynamic actions are buttons a title adds to gamercards in the guide. No
+// gamercard is ever shown, so the actions aren't kept and none is ever pressed
+// (has207/xenia-edge 5eede7b21).
+static std::atomic<bool> dynamic_actions_registered = false;
+constexpr uint32_t kMaxDynamicActions = 3;
+constexpr X_RESULT kErrorNoData = 0xE8;
+
 void XCustomRegisterDynamicActions_entry() {
-  // Stub: dynamic custom gamercard actions.
+  dynamic_actions_registered = true;
 }
 DECLARE_XAM_EXPORT1(XCustomRegisterDynamicActions, kNone, kStub);
 
-// has207/xenia-edge 5eede7b21: XCustom* exports to prevent unimplemented
-// syscall traps when titles interact with custom gamercard actions.
-void XCustomUnregisterDynamicActions_entry() {}
+void XCustomUnregisterDynamicActions_entry() {
+  dynamic_actions_registered = false;
+}
 DECLARE_XAM_EXPORT1(XCustomUnregisterDynamicActions, kNone, kStub);
 
-void XCustomSetDynamicActions_entry(dword_t user_index, qword_t xuid,
-                                    lpvoid_t actions_ptr, word_t action_count) {
-  XELOGD("XCustomSetDynamicActions(user={}, xuid={:016X}, ptr={:08X}, count={})",
-         user_index.value(), xuid.value(), actions_ptr.guest_address(),
-         action_count.value());
+dword_result_t XCustomSetDynamicActions_entry(dword_t user_index, qword_t xuid,
+                                              lpvoid_t actions_ptr,
+                                              word_t action_count) {
+  if (action_count > kMaxDynamicActions) {
+    return X_ERROR_INVALID_PARAMETER;
+  }
+  // Clearing the actions works without a registration.
+  if (user_index == XUserIndexNone || !xuid || !actions_ptr || !action_count) {
+    return X_ERROR_SUCCESS;
+  }
+  if (!dynamic_actions_registered) {
+    return X_ERROR_ACCESS_DENIED;
+  }
+  return X_ERROR_SUCCESS;
 }
-DECLARE_XAM_EXPORT1(XCustomSetDynamicActions, kNone, kStub);
+DECLARE_XAM_EXPORT2(XCustomSetDynamicActions, kNone, kStub, kHighFrequency);
 
 dword_result_t XCustomGetLastActionPressEx_entry(
     lpdword_t user_index_ptr, lpdword_t action_index_ptr, lpqword_t xuid_ptr,
@@ -446,22 +463,22 @@ dword_result_t XCustomGetLastActionPressEx_entry(
   if (xuid_ptr) {
     *xuid_ptr = 0;
   }
-  if (payload_size_ptr) {
+  if (payload_ptr && payload_size_ptr) {
     *payload_size_ptr = 0;
   }
-  (void)payload_ptr;
-  return 0;  // FALSE: no pending custom action press.
+  return kErrorNoData;
 }
 DECLARE_XAM_EXPORT1(XCustomGetLastActionPressEx, kNone, kStub);
 
 dword_result_t XCustomGetCurrentGamercard_entry(lpdword_t user_index_ptr,
                                                 lpqword_t xuid_ptr) {
-  if (user_index_ptr) {
+  if (!user_index_ptr || !xuid_ptr) {
+    return 0;
+  }
+  if (dynamic_actions_registered) {
     *user_index_ptr = 0;
   }
-  if (xuid_ptr) {
-    *xuid_ptr = 0;
-  }
+  *xuid_ptr = 0;
   return 0;  // FALSE: no gamercard UI currently open.
 }
 DECLARE_XAM_EXPORT1(XCustomGetCurrentGamercard, kNone, kStub);
@@ -1227,4 +1244,9 @@ DECLARE_XAM_EXPORT1(XamUpdateGetCurrentSystemVersion, kNone, kStub);
 }  // namespace kernel
 }  // namespace xe
 
-DECLARE_XAM_EMPTY_REGISTER_EXPORTS(Info);
+// Runs once per emulator setup: a title doesn't inherit what the last one did.
+void xe::kernel::xam::RegisterInfoExports(
+    xe::cpu::ExportResolver* export_resolver,
+    xe::kernel::KernelState* kernel_state) {
+  dynamic_actions_registered = false;
+}

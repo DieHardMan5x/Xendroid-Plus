@@ -306,6 +306,25 @@ class MultiplayerP2pTest {
         }
     }
 
+    /** The public server refuses requests that come as "okhttp/<version>" (#283). */
+    @Test fun xeniaWebServicesRequestsSayWhoIsAsking() = runTest {
+        val agents = mutableMapOf<String, String?>()
+        LocalHttpServer { req ->
+            agents[req.path] = req.headers["user-agent"]
+            when {
+                req.headers["user-agent"]?.startsWith("okhttp") != false -> 403 to "Forbidden"
+                req.path == "/v1/whoami" -> 200 to """{"address":"203.0.113.42"}"""
+                else -> 200 to "[]"
+            }
+        }.use { srv ->
+            val client = XeniaWebServicesClient()
+            assertTrue(client.testConnection(srv.baseUrl).isSuccess)
+            assertTrue(client.fetchSessions(srv.baseUrl).isSuccess)
+        }
+        val expected = "XenDroid-Plus/" + xendroid.compose.BuildConfig.VERSION_NAME
+        assertEquals(mapOf("/v1/whoami" to expected, "/v1/sessions" to expected), agents)
+    }
+
     @Test fun nativeNetworkStatusParsesUpnpFieldsAndLastInvite() {
         val probe = NativeNetworkStatus.parseNatProbe(
             """{"nat_type":"open","xbox_nat":1,"ipv4_reachable":true,"ipv6_reachable":false,"rtt_ms":18,"local_v4":"192.168.0.10","local_v6":"","mapped_v4":"198.51.100.7","mapped_v4_port":3074,"mapped_v6":"","error":"","upnp_status":"mapped","upnp_available":true,"upnp_double_nat":false,"upnp_wan_ip":"198.51.100.7","upnp_error":""}"""

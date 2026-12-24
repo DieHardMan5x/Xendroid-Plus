@@ -4,9 +4,7 @@
 //   DeviceType::MU, 512 MiB) + \MU\Content\ and mu0\ routing via production
 //   xam_content_device_util.h when mount_memory_unit is enabled, keeping HDD at
 //   index 0. Both content enumerators list the same devices.
-// - A10 (#169 Crackdown): KeSaveFloatingPointState and
-//   KeRestoreFloatingPointState take no argument and keep f0 to f31 in the
-//   current guest thread (has207/xenia-edge 80f2b535e).
+// - A10 (#169 Crackdown) is in v060_fpu_state_test.cc.
 
 #include <algorithm>
 #include <cstdint>
@@ -154,45 +152,6 @@ std::string FunctionText(const std::string& source,
   return source.substr(begin, end - begin);
 }
 
-// The real exports take no argument: r3 is whatever the caller left there, so
-// treating it as a pointer writes over guest memory.
-void TestFpuExportsUseOnlyTheCurrentThread() {
-  const fs::path kernel =
-      ResolveWorktreeRoot() / "emulator-core/src/main/cpp/xenia/src/xenia/kernel";
-  const std::string misc = ReadText(kernel / "xboxkrnl/xboxkrnl_misc.cc");
-
-  const std::string save = FunctionText(
-      misc, "void KeSaveFloatingPointState_entry(const ppc_context_t& ctx) {");
-  const std::string restore = FunctionText(
-      misc,
-      "void KeRestoreFloatingPointState_entry(const ppc_context_t& ctx) {");
-  for (const std::string& body : {save, restore}) {
-    V060_XAM_FPU_CHECK(body.find("prcb_data.current_thread") !=
-                       std::string::npos);
-    V060_XAM_FPU_CHECK(body.find("r[3]") == std::string::npos);
-  }
-  V060_XAM_FPU_CHECK(save.find("kthread->fpu_context[i] = ctx->f[i];") !=
-                     std::string::npos);
-  V060_XAM_FPU_CHECK(restore.find("ctx->f[i] = kthread->fpu_context[i];") !=
-                     std::string::npos);
-
-  // The save area is where the console's kernel keeps it, and the structure
-  // keeps its size. The compiler checks both in the kernel's own build.
-  const std::string xthread_h = ReadText(kernel / "xthread.h");
-  V060_XAM_FPU_CHECK(
-      xthread_h.find("static_assert(offsetof(X_KTHREAD, fpu_context) == "
-                     "0x988);") != std::string::npos);
-  V060_XAM_FPU_CHECK(xthread_h.find("static_assert_size(X_KTHREAD, 0xAB0);") !=
-                     std::string::npos);
-
-  // No state is left on the host, which a save state wouldn't include.
-  V060_XAM_FPU_CHECK(!fs::exists(kernel / "xboxkrnl/fpu_save_pool.h"));
-  for (const char* file : {"xthread.cc", "kernel_state.cc"}) {
-    V060_XAM_FPU_CHECK(ReadText(kernel / file).find("FloatingPointSave") ==
-                       std::string::npos);
-  }
-}
-
 void TestEveryContentQueryKnowsTheMemoryUnit() {
   const fs::path xam = ResolveWorktreeRoot() /
                        "emulator-core/src/main/cpp/xenia/src/xenia/kernel/xam";
@@ -234,10 +193,6 @@ void TestKernelAndXamSourceContracts() {
       root /
       "emulator-core/src/main/cpp/xenia/src/xenia/kernel/xam/"
       "content_manager.cc");
-  const std::string tbl_inc = ReadText(
-      root /
-      "emulator-core/src/main/cpp/xenia/src/xenia/kernel/xboxkrnl/"
-      "xboxkrnl_table.inc");
 
   V060_XAM_FPU_CHECK(xam_dev_h.find("MU = 3") != std::string::npos);
   V060_XAM_FPU_CHECK(xam_dev.find("static_cast<DummyDeviceId>(3)") ==
@@ -252,11 +207,6 @@ void TestKernelAndXamSourceContracts() {
   V060_XAM_FPU_CHECK(content_mgr_cc.find("mu_root_path_") != std::string::npos);
   V060_XAM_FPU_CHECK(content_mgr_cc.find("IsMemoryUnitDevice") !=
                      std::string::npos);
-
-  V060_XAM_FPU_CHECK(tbl_inc.find("KeSaveFloatingPointState") !=
-                     std::string::npos);
-  V060_XAM_FPU_CHECK(tbl_inc.find("KeRestoreFloatingPointState") !=
-                     std::string::npos);
 }
 
 }  // namespace
@@ -265,7 +215,6 @@ int main() {
   TestMemoryUnitRoutingAndEnumeration();
   TestInstalledContentDevices();
   TestEveryContentQueryKnowsTheMemoryUnit();
-  TestFpuExportsUseOnlyTheCurrentThread();
   TestKernelAndXamSourceContracts();
   std::printf("v060_xam_mu_fpu_state_test: PASS\n");
   return 0;

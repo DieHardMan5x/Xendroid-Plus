@@ -11,30 +11,34 @@
 #define XENIA_KERNEL_XAM_XSTRING_VERIFY_LAYOUT_H_
 
 #include <cstdint>
+#include <cstring>
+
+#include "xenia/base/byte_order.h"
 
 namespace xe {
 namespace kernel {
 namespace xam {
 
-// Xbox 360 STRING_VERIFY_RESPONSE uses natural 4-byte alignment (8 bytes total:
-// uint16_t wNumStrings at +0x00, 2-byte pad at +0x02, uint32_t pStringResult
-// at +0x04), followed by num_strings big-endian HRESULTs at +0x08
-// (has207/xenia-edge dbf239118).
-struct StringVerifyResponseRawLayout {
-  uint16_t num_strings;
-  uint16_t padding;
-  uint32_t string_result_ptr;
-};
-static_assert(sizeof(StringVerifyResponseRawLayout) == 8);
+// STRING_VERIFY_RESPONSE packs a 16-bit count and the 32-bit guest address of
+// the results into 6 bytes, without padding between them. One HRESULT for each
+// string follows (has207/xenia-edge dbf239118).
+inline constexpr uint32_t kStringVerifyResponseSize = 6;
 
-inline constexpr uint32_t ComputeStringVerifyRequiredBufferSize(
+inline constexpr uint32_t GetStringVerifyResultsSize(
     uint16_t num_strings) noexcept {
-  return static_cast<uint32_t>(sizeof(StringVerifyResponseRawLayout)) +
-         static_cast<uint32_t>(num_strings) * sizeof(uint32_t);
+  return kStringVerifyResponseSize + num_strings * uint32_t(sizeof(uint32_t));
 }
 
-inline constexpr uint32_t ComputeStringVerifyResultArrayOffset() noexcept {
-  return static_cast<uint32_t>(sizeof(StringVerifyResponseRawLayout));
+// Accepts every string. `results`, at the guest address results_address, must
+// have GetStringVerifyResultsSize(num_strings) bytes.
+inline void WriteStringVerifyResponse(uint8_t* results,
+                                      uint32_t results_address,
+                                      uint16_t num_strings) noexcept {
+  std::memset(results, 0, GetStringVerifyResultsSize(num_strings));
+  const xe::be<uint16_t> count(num_strings);
+  const xe::be<uint32_t> address(results_address + kStringVerifyResponseSize);
+  std::memcpy(results, &count, sizeof(count));
+  std::memcpy(results + sizeof(count), &address, sizeof(address));
 }
 
 }  // namespace xam

@@ -11,6 +11,8 @@
 #define XENIA_KERNEL_XSESSION_H_
 
 #include <mutex>
+#include <optional>
+#include <span>
 #include <vector>
 
 #include "xenia/base/byte_order.h"
@@ -146,7 +148,7 @@ class XSession : public XObject {
       KernelState* kernel_state, XNKID* session_ids_ptr,
       uint32_t num_session_ids, uint32_t search_results_ptr,
       uint32_t results_buffer_size,
-      std::vector<uint64_t>* out_matched_session_ids = nullptr);
+      std::optional<uint32_t> proc_index = std::nullopt);
 
   bool IsOfflineSession() const {
     return kernel::IsOfflineSession(
@@ -265,6 +267,11 @@ class XSession : public XObject {
   bool IsJoinInProgressBlocked() const;
 
   void UpdateGameMode();
+
+  // False if |free_space| can't hold what |result| would point at.
+  static bool WriteSearchResultProperties(
+      KernelState* kernel_state, const std::vector<xam::Property>& properties,
+      std::span<uint8_t>* free_space, XSESSION_SEARCHRESULT* result);
 
   static void FillSessionSearchResult(const SessionObjectJSON session_info,
                                       XSESSION_SEARCHRESULT* result);

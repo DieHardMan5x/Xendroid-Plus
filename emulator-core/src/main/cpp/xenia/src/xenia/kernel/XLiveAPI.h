@@ -94,8 +94,6 @@ class XLiveAPI {
 
   int32_t GetDesiredNetworkMode() const;
 
-  void SetXHttp(bool state) const;
-
   void SetBindInterface(bool state) const;
 
   static std::string GetApiAddress();
@@ -159,9 +157,6 @@ class XLiveAPI {
   response_data QoSGet(uint64_t sessionId);
 
   void SessionModify(uint64_t sessionId, const XGI_SESSION_MODIFY& data);
-
-  std::vector<std::unique_ptr<SessionObjectJSON>> GetTitleSessions(
-      uint32_t title_id = 0);
 
   const std::vector<std::unique_ptr<SessionObjectJSON>> SessionSearch(
       XGI_SESSION_SEARCH* data, uint32_t num_users);

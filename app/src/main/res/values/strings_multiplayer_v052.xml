@@ -20,8 +20,6 @@
     <string name="st_d_live_api_list">Comma-separated list of Xbox Live API server URLs for quick selection.</string>
     <string name="st_t_live_upnp">UPnP port forwarding (Xbox Live)</string>
     <string name="st_d_live_upnp">Attempts automatic UPnP IGD port forwarding for Xbox Live (Netplay) sessions.</string>
-    <string name="st_t_live_xhttp">Enable XHTTP</string>
-    <string name="st_d_live_xhttp">Enables XHTTP endpoints for titles that use Xbox HTTP requests.</string>
     <string name="st_t_live_log_mask_ips">Mask peer IPs in logs</string>
     <string name="st_d_live_log_mask_ips">Hides peer IP addresses when writing emulator log files.</string>
     <string name="st_t_live_bind_interface">Bind tunnel/VPN interface</string>
@@ -49,8 +47,6 @@
     <string name="mp_live_http_warning">Unencrypted HTTP URL configured. Prefer HTTPS unless connecting to a trusted local or community server.</string>
     <string name="mp_live_upnp">UPnP Port Forwarding</string>
     <string name="mp_live_upnp_sub">Maps guest ports automatically on compatible routers.</string>
-    <string name="mp_live_xhttp">Enable XHTTP</string>
-    <string name="mp_live_xhttp_sub">Needed by some titles for in-game news, playlists, or tuning data.</string>
     <string name="mp_live_port_offset">Port Offset (0–2000)</string>
     <string name="mp_live_port_offset_sub">Avoids port conflicts when two players share the same router.</string>
     <string name="mp_live_test_btn">Test Connection</string>

@@ -144,6 +144,8 @@ inline std::string ResolveBestSessionHostIp(std::string_view server_whoami_ip,
   return "0.0.0.0";
 }
 
+// Two consoles behind one router. No peer passes yet: the server keeps only
+// public addresses, so both of an Xbox Live XNADDR are the public one.
 inline bool ShouldPreferLanHairpinIp(uint32_t self_public_ip_host,
                                      uint32_t peer_public_ip_host,
                                      uint32_t self_lan_ip_host,

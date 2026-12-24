@@ -14,6 +14,7 @@ import okhttp3.Request
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import xendroid.compose.BuildConfig
 
 /**
  * OkHttp 4.12 client querying `GET /v1/sessions` on the configured Xenia-WebServices
@@ -83,6 +84,7 @@ class XeniaWebServicesClient(
                 ?: throw IllegalArgumentException("Invalid API server URL: $apiAddress")
             val req = Request.Builder()
                 .url(httpUrl)
+                .header("User-Agent", USER_AGENT)
                 .header("Accept", "application/json")
                 .get()
                 .build()
@@ -126,6 +128,7 @@ class XeniaWebServicesClient(
                 ?: throw IllegalArgumentException("Invalid API server URL: $apiAddress")
             val req = Request.Builder()
                 .url(httpUrl)
+                .header("User-Agent", USER_AGENT)
                 .header("Accept", "application/json")
                 .get()
                 .build()
@@ -153,6 +156,12 @@ class XeniaWebServicesClient(
 
     companion object {
         const val DEFAULT_CACHE_TTL_MS = 25_000L
+
+        /** How often the library asks for its lobby counts: every install does, on a server run by volunteers. */
+        const val LIBRARY_STATS_INTERVAL_MS = 5 * 60_000L
+
+        /** Says who is asking. The public server answers OkHttp's own "okhttp/<version>" with HTTP 403 (#283). */
+        internal const val USER_AGENT = "XenDroid-Plus/" + BuildConfig.VERSION_NAME
 
         private val sharedClient: OkHttpClient by lazy {
             OkHttpClient.Builder()

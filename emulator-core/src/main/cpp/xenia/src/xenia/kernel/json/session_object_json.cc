@@ -33,82 +33,85 @@ SessionObjectJSON::SessionObjectJSON()
 SessionObjectJSON::~SessionObjectJSON() = default;
 
 bool SessionObjectJSON::Deserialize(const rapidjson::Value& obj) {
-  if (obj.HasMember("id")) {
-    SessionID(obj["id"].GetString());
+  if (!obj.IsObject()) {
+    return false;
   }
 
-  if (obj.HasMember("xuid")) {
-    XUID(obj["xuid"].GetString());
+  if (const char* value = JsonHexString(obj, "id")) {
+    SessionID(value);
   }
 
-  if (obj.HasMember("title")) {
-    Title(obj["title"].GetString());
+  if (const char* value = JsonHexString(obj, "xuid")) {
+    XUID(value);
   }
 
-  if (obj.HasMember("mediaId")) {
-    MediaID(obj["mediaId"].GetString());
+  if (const char* value = JsonString(obj, "title")) {
+    Title(value);
   }
 
-  if (obj.HasMember("version")) {
-    Version(obj["version"].GetString());
+  if (const char* value = JsonString(obj, "mediaId")) {
+    MediaID(value);
   }
 
-  if (obj.HasMember("flags")) {
-    Flags(obj["flags"].GetInt());
+  if (const char* value = JsonString(obj, "version")) {
+    Version(value);
   }
 
-  if (obj.HasMember("publicSlotsCount")) {
-    PublicSlotsCount(obj["publicSlotsCount"].GetInt());
+  if (const auto value = JsonUint(obj, "flags")) {
+    Flags(static_cast<uint32_t>(*value));
   }
 
-  if (obj.HasMember("privateSlotsCount")) {
-    PrivateSlotsCount(obj["privateSlotsCount"].GetInt());
+  if (const auto value = JsonUint(obj, "publicSlotsCount")) {
+    PublicSlotsCount(static_cast<uint32_t>(*value));
+  }
+
+  if (const auto value = JsonUint(obj, "privateSlotsCount")) {
+    PrivateSlotsCount(static_cast<uint32_t>(*value));
   }
 
   // Create session only?
-  if (obj.HasMember("userIndex")) {
-    UserIndex(obj["userIndex"].GetInt());
+  if (const auto value = JsonUint(obj, "userIndex")) {
+    UserIndex(static_cast<uint32_t>(*value));
   }
 
-  if (obj.HasMember("hostAddress")) {
-    HostAddress(obj["hostAddress"].GetString());
+  if (const char* value = JsonString(obj, "hostAddress")) {
+    HostAddress(value);
   }
 
-  if (obj.HasMember("macAddress")) {
-    MacAddress(obj["macAddress"].GetString());
+  if (const char* value = JsonHexString(obj, "macAddress")) {
+    MacAddress(value);
   }
 
-  if (obj.HasMember("port")) {
-    Port(obj["port"].GetInt());
+  if (const auto value = JsonUint(obj, "port", UINT16_MAX)) {
+    Port(static_cast<uint16_t>(*value));
   }
 
   // GetDetails
-  if (obj.HasMember("openPublicSlotsCount")) {
-    OpenPublicSlotsCount(obj["openPublicSlotsCount"].GetInt());
+  if (const auto value = JsonUint(obj, "openPublicSlotsCount")) {
+    OpenPublicSlotsCount(static_cast<uint32_t>(*value));
   }
 
-  if (obj.HasMember("openPrivateSlotsCount")) {
-    OpenPrivateSlotsCount(obj["openPrivateSlotsCount"].GetInt());
+  if (const auto value = JsonUint(obj, "openPrivateSlotsCount")) {
+    OpenPrivateSlotsCount(static_cast<uint32_t>(*value));
   }
 
-  if (obj.HasMember("filledPublicSlotsCount")) {
-    FilledPublicSlotsCount(obj["filledPublicSlotsCount"].GetInt());
+  if (const auto value = JsonUint(obj, "filledPublicSlotsCount")) {
+    FilledPublicSlotsCount(static_cast<uint32_t>(*value));
   }
 
-  if (obj.HasMember("filledPrivateSlotsCount")) {
-    FilledPrivateSlotsCount(obj["filledPrivateSlotsCount"].GetInt());
+  if (const auto value = JsonUint(obj, "filledPrivateSlotsCount")) {
+    FilledPrivateSlotsCount(static_cast<uint32_t>(*value));
   }
 
-  if (obj.HasMember("players")) {
-    const auto& playersArray = obj["players"].GetArray();
-
+  const rapidjson::Value* players_array = JsonMember(obj, "players");
+  if (players_array && players_array->IsArray()) {
     std::vector<PlayerObjectJSON> players{};
 
-    for (uint8_t i = 0; i < playersArray.Size(); i++) {
+    for (const auto& entry : players_array->GetArray()) {
       PlayerObjectJSON player = PlayerObjectJSON();
-      player.Deserialize(playersArray[i].GetObj());
-
-      players.push_back(player);
+      if (player.Deserialize(entry)) {
+        players.push_back(player);
+      }
     }
 
     Players(players);

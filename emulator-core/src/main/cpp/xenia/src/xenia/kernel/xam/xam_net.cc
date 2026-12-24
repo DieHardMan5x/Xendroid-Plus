@@ -60,8 +60,6 @@ DEFINE_bool(
     "or online netplay, they see no peers anyway.",
     "Kernel");
 
-DECLARE_bool(xhttp);
-
 DECLARE_bool(log_mask_ips);
 
 DECLARE_bool(upnp);
@@ -96,6 +94,15 @@ uint16_t systemlink_port = 3074;
 
 std::mutex qos_mutex;
 std::set<uint32_t> qos_lookups;
+
+std::mutex xauth_mutex_;
+uint32_t xauth_ref_count_ = 0;
+uint32_t xauth_title_buffer_ptr_ = 0;
+
+bool XAuthStarted() {
+  std::lock_guard<std::mutex> lock(xauth_mutex_);
+  return xauth_ref_count_ != 0;
+}
 
 bool IsSystemLinkLanMode() {
   return cvars::network_enabled && systemlink::Enabled() &&
@@ -242,70 +249,109 @@ dword_result_t NetDll_XnpLogonGetStatus_entry(
 }
 DECLARE_XAM_EXPORT1(NetDll_XnpLogonGetStatus, kNetworking, kStub);
 
-// Alias XAuthGetToken
-dword_result_t XamGetToken_entry(dword_t user_index, lpstring_t url_ptr,
-                                 dword_t url_size, lpdword_t token_out_ptr,
-                                 pointer_t<XAM_OVERLAPPED> overlapped_ptr) {
-  if (user_index >= XUserMaxUserCount || !token_out_ptr) {
+// The console's code never gets past these without XAuth (has207/xenia-edge
+// 033d896b3).
+constexpr uint32_t kXamTokenMaxAppliesToLength = 0x400;
+constexpr X_RESULT kErrorNotReady = 0x15;
+constexpr X_RESULT kErrorBufferOverflow = 0x6F;
+
+// No service issues tokens, so every request gets this one.
+constexpr std::string_view kPlaceholderToken = "MOCK_XBOX_STS_TOKEN";
+
+// Alias XAuthGetAppliesTo
+dword_result_t XamGetAppliesTo_entry(lpvoid_t url_ptr, dword_t url_length,
+                                     lpdword_t applies_to_ptr) {
+  if (!url_ptr || !applies_to_ptr) {
     return X_ERROR_INVALID_PARAMETER;
   }
+  if (url_length < 4 || url_length > kXamTokenMaxAppliesToLength) {
+    return kErrorBufferOverflow;
+  }
+  // The URL needs a scheme followed by "//" at its first slash.
+  const std::string_view url(url_ptr.as<const char*>(), url_length);
+  const size_t slash = url.find('/');
+  if (slash == std::string_view::npos || !slash || url[slash - 1] != ':' ||
+      url.substr(slash, 2) != "//") {
+    return kErrorBufferOverflow;
+  }
+  if (!XAuthStarted()) {
+    return kErrorNotReady;
+  }
+  // The title's relying parties aren't read, so no URL maps to one.
+  *applies_to_ptr = 0;
+  return X_ERROR_FUNCTION_FAILED;
+}
+DECLARE_XAM_EXPORT1(XamGetAppliesTo, kNetworking, kStub);
 
-  // Snapshot URL synchronously before deferring so the guest's stack buffer
-  // cannot go out of scope and url_size cannot read past a null terminator.
-  std::string url;
-  if (url_ptr && url_size > 0) {
-    const char* raw_url = kernel_memory()->TranslateVirtual<const char*>(
-        url_ptr.guest_address());
-    if (raw_url) {
-      const void* nul = std::memchr(raw_url, '\0', url_size.value());
-      const size_t bounded_len =
-          nul ? static_cast<size_t>(static_cast<const char*>(nul) - raw_url)
-              : static_cast<size_t>(url_size.value());
-      url.assign(raw_url, bounded_len);
+// Alias XAuthGetToken
+dword_result_t XamGetToken_entry(dword_t user_index, lpvoid_t applies_to_ptr,
+                                 dword_t applies_to_length,
+                                 lpdword_t token_out_ptr,
+                                 pointer_t<XAM_OVERLAPPED> overlapped_ptr) {
+  // User index 4 gets past this and fails later, after XAuth's check.
+  if ((user_index > XUserMaxUserCount && user_index != XUserIndexAny) ||
+      !applies_to_ptr || !token_out_ptr) {
+    return X_ERROR_INVALID_PARAMETER;
+  }
+  *token_out_ptr = 0;
+  if (applies_to_length > kXamTokenMaxAppliesToLength) {
+    return kErrorBufferOverflow;
+  }
+  // This fails before anything is queued and leaves the overlapped alone.
+  if (!XAuthStarted()) {
+    return kErrorNotReady;
+  }
+  // A token goes to a user signed in to Live, or to no user at all.
+  if (user_index != XUserIndexAny) {
+    if (user_index >= XUserMaxUserCount) {
+      return X_ERROR_INVALID_PARAMETER;
+    }
+    const auto* profile = kernel_state()->xam_state()->GetUserProfile(
+        static_cast<uint32_t>(user_index));
+    if (!profile ||
+        profile->signin_state() != X_USER_SIGNIN_STATE::SignedInToLive) {
+      return X_ERROR_NO_SUCH_USER;
     }
   }
 
-  auto run = [url, token_out_ptr](uint32_t& extended_error, uint32_t& length) {
+  // Now, as the title's buffer may be gone once this runs overlapped.
+  const char* const applies_to = applies_to_ptr.as<const char*>();
+  XELOGI("XamGetToken: user {:X} asks for a token for {}",
+         static_cast<uint32_t>(user_index),
+         std::string_view(applies_to, strnlen(applies_to, applies_to_length)));
+
+  auto run = [token_out_ptr](uint32_t& extended_error, uint32_t& length) {
     extended_error = X_ERROR_SUCCESS;
     length = 0;
 
-    XELOGI("XamGetToken: URL - {}", url);
-
-    const uint32_t token_address =
-        kernel_memory()->SystemHeapAlloc(sizeof(XAM_RELYING_PARTY_TOKEN));
+    // The token and its data share one allocation.
+    const uint32_t data_length =
+        static_cast<uint32_t>(kPlaceholderToken.size());
+    const uint32_t token_address = kernel_memory()->SystemHeapAlloc(
+        sizeof(XAM_RELYING_PARTY_TOKEN) + data_length + 1);
     if (!token_address) {
       extended_error = X_HRESULT_FROM_WIN32(X_ERROR_NOT_ENOUGH_MEMORY);
       return X_ERROR_NOT_ENOUGH_MEMORY;
     }
-    kernel_memory()->Zero(token_address, sizeof(XAM_RELYING_PARTY_TOKEN));
 
     auto token_ptr =
         kernel_memory()->TranslateVirtual<XAM_RELYING_PARTY_TOKEN*>(
             token_address);
+    token_ptr->reserved = 0;
+    token_ptr->length = data_length;
+    token_ptr->token_data_ptr = token_address + sizeof(XAM_RELYING_PARTY_TOKEN);
 
-    const std::string mock_token = "MOCK_XBOX_STS_TOKEN";
-    const uint32_t mock_token_len = static_cast<uint32_t>(mock_token.size());
+    auto token_data = kernel_memory()->TranslateVirtual<char*>(
+        token_ptr->token_data_ptr);
+    std::memcpy(token_data, kPlaceholderToken.data(), data_length);
+    token_data[data_length] = '\0';
 
-    const uint32_t token_data_address =
-        kernel_memory()->SystemHeapAlloc(mock_token.size());
-    if (!token_data_address) {
-      kernel_memory()->SystemHeapFree(token_address);
-      extended_error = X_HRESULT_FROM_WIN32(X_ERROR_NOT_ENOUGH_MEMORY);
-      return X_ERROR_NOT_ENOUGH_MEMORY;
-    }
-
-    uint8_t* token_data =
-        kernel_memory()->TranslateVirtual<uint8_t*>(token_data_address);
-
-    std::memcpy(token_data, mock_token.data(), mock_token_len);
-
-    token_ptr->token_data_ptr = token_data_address;
-    token_ptr->length = mock_token_len;
     if (auto xam = kernel_state()->GetKernelModule<XamModule>("xam.xex")) {
       xam->TrackXNetBlock(token_address, XamModule::XNetBlockKind::kToken);
     }
 
     *token_out_ptr = token_address;
+    length = data_length;
 
     return X_ERROR_SUCCESS;
   };
@@ -331,9 +377,6 @@ void XamFreeToken_entry(pointer_t<XAM_RELYING_PARTY_TOKEN> token_ptr) {
              token_addr);
       return;
     }
-  }
-  if (token_ptr->token_data_ptr) {
-    kernel_memory()->SystemHeapFree(token_ptr->token_data_ptr);
   }
   kernel_memory()->SystemHeapFree(token_addr);
 }
@@ -1914,10 +1957,6 @@ dword_result_t XamGetServiceEndpoint_entry(
 }
 DECLARE_XAM_EXPORT1(XamGetServiceEndpoint, kNetworking, kSketchy);
 
-static std::mutex xauth_mutex_;
-static uint32_t xauth_ref_count_ = 0;
-static uint32_t xauth_title_buffer_ptr_ = 0;
-
 dword_result_t XampXAuthStartup_entry(pointer_t<XAMP_XAUTH_SETTINGS> settings) {
   if (!settings || settings->SizeOfStruct != kXAuthSettingsSize) {
     return 0x80158401;
@@ -1977,20 +2016,18 @@ DECLARE_XAM_EXPORT1(XampXAuthGetTitleBuffer, kNetworking, kStub);
 
 dword_result_t NetDll_XHttpStartup_entry(dword_t caller, dword_t reserved,
                                          dword_t reserved_ptr) {
-  // Console returns 1 even without network access
-
-  if (kernel_state()->emulator()->title_id() == kDashboardID ||
-      kernel_state()->emulator()->title_id() == kAvatarEditorID) {
-    return 1;
-  }
-
-  // We're suppose to set error code if we fail function
-  // XThread::SetLastError(XHTTP_ERROR_CONNECTION_ERROR);
-  return cvars::xhttp;
+  // The console starts XHttp without a network too. A title may treat a failure
+  // here as fatal: EA's DirtySock tears its network down and FIFA 17-19 then
+  // crash on purpose (#242). Offline shows later, when XHttpConnect fails.
+  XThread::SetLastError(X_ERROR_SUCCESS);
+  return 1;
 }
 DECLARE_XAM_EXPORT1(NetDll_XHttpStartup, kNetworking, kStub);
 
-void NetDll_XHttpShutdown_entry(dword_t caller) {}
+dword_result_t NetDll_XHttpShutdown_entry(dword_t caller) {
+  XThread::SetLastError(X_ERROR_SUCCESS);
+  return 1;
+}
 DECLARE_XAM_EXPORT1(NetDll_XHttpShutdown, kNetworking, kStub);
 
 dword_result_t NetDll_XHttpCrackUrl_entry(
