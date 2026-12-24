@@ -5044,6 +5044,7 @@ struct POW2_V128 : Sequence<POW2_V128, I<OPCODE_POW2, V128Op, V128Op>> {
           e.BackendCtxPtr(offsetof(A64BackendContext, vmx_pow2_helper_address)));
     e.blr(e.x17);
     e.mov(VReg(d).b16, VReg(0).b16);
+    e.LeaveVmxFpcrModeIfNotScanned();
   }
 };
 EMITTER_OPCODE_TABLE(OPCODE_POW2, POW2_F32, POW2_F64, POW2_V128);
@@ -5077,6 +5078,7 @@ struct LOG2_V128 : Sequence<LOG2_V128, I<OPCODE_LOG2, V128Op, V128Op>> {
           e.BackendCtxPtr(offsetof(A64BackendContext, vmx_log2_helper_address)));
     e.blr(e.x17);
     e.mov(VReg(d).b16, VReg(0).b16);
+    e.LeaveVmxFpcrModeIfNotScanned();
   }
 };
 EMITTER_OPCODE_TABLE(OPCODE_LOG2, LOG2_F32, LOG2_F64, LOG2_V128);

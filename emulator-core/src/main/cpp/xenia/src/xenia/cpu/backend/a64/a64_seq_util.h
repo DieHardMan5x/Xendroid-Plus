@@ -56,6 +56,7 @@ inline void EmitWithVmxFpcr(A64Emitter& e, Fn&& emit_op) {
   // or on demand by scalar FP sequences via ChangeFpcrMode(Fpu).
   e.ChangeFpcrMode(FPCRMode::Vmx);
   emit_op();
+  e.LeaveVmxFpcrModeIfNotScanned();
 }
 
 // True iff the 64-bit value is encodable as a MOVI Dn, #imm8 immediate.

@@ -22,6 +22,7 @@
 #include "xenia/cpu/backend/a64/a64_backend.h"
 #include "xenia/cpu/backend/a64/a64_code_cache.h"
 #include "xenia/cpu/backend/a64/a64_direct_call.h"
+#include "xenia/cpu/backend/a64/a64_fpcr_vmx_ops.h"
 #include "xenia/cpu/backend/a64/a64_function.h"
 #include "xenia/cpu/backend/a64/a64_hle_sync_layout.h"
 #include "xenia/cpu/backend/a64/a64_sequences.h"
@@ -105,6 +106,15 @@ DEFINE_bool(
     "when dynamic code is disabled. Enabled by default after Wave 7 Onda 3 "
     "deterministic XSAV ABBA validation. Overridable on Android via "
     "debug.xendroid.a64_tail_no_sp=0|1.",
+    "a64");
+
+DEFINE_bool(
+    a64_fpcr_vmx_by_op, false,
+    "Take a function for one that can switch the FPCR to the VMX mode only if "
+    "it has vector floating point, not for any vector load, store or integer "
+    "op. Saves FPCR writes in loops, before calls and before scalar floating "
+    "point. Off until measured on more devices. Takes effect for code "
+    "translated afterwards.",
     "a64");
 
 namespace xe {
@@ -2174,61 +2184,6 @@ uint32_t A64Emitter::BranchTargetBlockIndex(const hir::Instr* instr) const {
   return fpcr_tracker_.ResolveLabelBlock(label->id);
 }
 
-namespace {
-
-// Whether [i] can switch the host FPCR to the VMX mode (EmitWithVmxFpcr /
-// ChangeFpcrMode(FPCRMode::Vmx)). Only the VMX floating-point arithmetic,
-// conversions, compares, max/min and estimate ops do: a function whose only
-// VEC128 traffic is loads, stores, byte swaps, permutes or integer vector ops
-// never leaves the FPU mode, so treating it as a VMX-capable function would
-// only make loop headers and merges untracked and emit needless `msr FPCR`
-// writes (an expensive system-register write on Oryon) before calls and
-// scalar FPU ops.
-bool InstrRequiresVmxFpcr(const hir::Instr* i) {
-  const auto* op = i->opcode;
-  const bool v128_dest = i->dest && i->dest->type == hir::VEC128_TYPE;
-  if (v128_dest && (op == &hir::OPCODE_NEG_info ||
-                    op == &hir::OPCODE_ABS_info ||
-                    op == &hir::OPCODE_MAX_info ||
-                    op == &hir::OPCODE_MIN_info ||
-                    op == &hir::OPCODE_ROUND_info ||
-                    op == &hir::OPCODE_SQRT_info ||
-                    op == &hir::OPCODE_MUL_ADD_info ||
-                    op == &hir::OPCODE_MUL_SUB_info ||
-                    op == &hir::OPCODE_POW2_info ||
-                    op == &hir::OPCODE_LOG2_info ||
-                    op == &hir::OPCODE_RSQRT_info ||
-                    op == &hir::OPCODE_RECIP_info || op == &hir::OPCODE_ADD_info ||
-                    op == &hir::OPCODE_SUB_info || op == &hir::OPCODE_MUL_info ||
-                    op == &hir::OPCODE_DIV_info)) {
-    return true;
-  }
-  if (op == &hir::OPCODE_VECTOR_CONVERT_I2F_info ||
-      op == &hir::OPCODE_VECTOR_CONVERT_F2I_info ||
-      op == &hir::OPCODE_DOT_PRODUCT_3_info ||
-      op == &hir::OPCODE_DOT_PRODUCT_4_info) {
-    return true;
-  }
-  if (op == &hir::OPCODE_VECTOR_ADD_info ||
-      op == &hir::OPCODE_VECTOR_SUB_info) {
-    return (i->flags & 0xFF) == hir::FLOAT32_TYPE;
-  }
-  if (op == &hir::OPCODE_VECTOR_MAX_info ||
-      op == &hir::OPCODE_VECTOR_MIN_info) {
-    return (i->flags >> 8) == hir::FLOAT32_TYPE;
-  }
-  if (op == &hir::OPCODE_VECTOR_COMPARE_EQ_info ||
-      op == &hir::OPCODE_VECTOR_COMPARE_SGT_info ||
-      op == &hir::OPCODE_VECTOR_COMPARE_SGE_info ||
-      op == &hir::OPCODE_VECTOR_COMPARE_UGT_info ||
-      op == &hir::OPCODE_VECTOR_COMPARE_UGE_info) {
-    return i->flags == hir::FLOAT32_TYPE;
-  }
-  return false;
-}
-
-}  // namespace
-
 void A64Emitter::ScanFpcrEdges(hir::HIRBuilder* builder) {
   // Count each block's incoming edges using flat vectors indexed by block
   // ordinal and label ID, and note whether the function can enter the VMX FPCR
@@ -2239,6 +2194,7 @@ void A64Emitter::ScanFpcrEdges(hir::HIRBuilder* builder) {
   uint32_t max_label_id = 0;
   bool has_labels = false;
   bool function_has_vmx = false;
+  const bool by_op = cvars::a64_fpcr_vmx_by_op;
 
   for (auto* b = builder->first_block(); b; b = b->next) {
     for (auto* label = b->label_head; label; label = label->next) {
@@ -2249,7 +2205,7 @@ void A64Emitter::ScanFpcrEdges(hir::HIRBuilder* builder) {
     }
     if (!function_has_vmx) {
       for (auto* i = b->instr_head; i; i = i->next) {
-        if (InstrRequiresVmxFpcr(i)) {
+        if (by_op ? InstrRequiresVmxFpcr(i) : InstrTouchesVec128(i)) {
           function_has_vmx = true;
           break;
         }
