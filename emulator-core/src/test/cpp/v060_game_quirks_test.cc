@@ -32,14 +32,18 @@ class Emulator {
 #include "xenia/config.cc"
 #include "xenia/game_quirks.cc"
 
-// As in command_processor.cc, gpu_flags.cc and vulkan_pipeline_cache.cc, which
-// need the rest of the emulator (TestDefaults compares them).
+// As in command_processor.cc, gpu_flags.cc, render_target_cache.cc,
+// spirv_shader_translator.cc and vulkan_pipeline_cache.cc, which need the rest
+// of the emulator (TestDefaults compares them).
 #if XE_PLATFORM_xendroid
 DEFINE_string(vulkan_lib_path, "", "", "Vulkan");
 #endif
 DEFINE_bool(memexport_enable, false, "", "GPU");
 DEFINE_bool(force_depth_clamp, false, "", "GPU");
 DEFINE_bool(vulkan_depth_clamp_without_depth, false, "", "Vulkan");
+DEFINE_bool(depth_float24_convert_in_pixel_shader, false, "", "GPU");
+DEFINE_bool(vulkan_float24_ps_sample_shading, true, "", "Vulkan");
+DEFINE_bool(vulkan_float24_substitute_sample_shading, true, "", "Vulkan");
 
 // The title that the next game file is of.
 static uint32_t g_title_id = 0;
@@ -106,6 +110,8 @@ int g_failures = 0;
   } while (0)
 
 constexpr uint32_t kBattlefield3 = 0x45410950;
+constexpr uint32_t kBattlefield2ModernCombat = 0x454107DB;
+constexpr uint32_t kFable2 = 0x4D5307F1;
 constexpr uint32_t kCallOfDutyWorldAtWar = 0x4156081C;
 constexpr uint32_t kSpiderManWebOfShadows = 0x41560815;
 constexpr uint32_t kSpiderManShatteredDimensions = 0x41560881;
@@ -148,8 +154,8 @@ class Launcher {
   std::filesystem::path folder_;
 };
 
-// The definitions above are what production has: off by default, and read from
-// these sections of a config file.
+// The definitions above are what production has: the same defaults, and read
+// from these sections of a config file.
 void TestDefaults(const std::string& cpp_root) {
   const struct {
     const char* file;
@@ -160,6 +166,12 @@ void TestDefaults(const std::string& cpp_root) {
       {"gpu/gpu_flags.cc", "force_depth_clamp, false,", "\"GPU\");"},
       {"gpu/vulkan/vulkan_pipeline_cache.cc",
        "vulkan_depth_clamp_without_depth, false,", "\"Vulkan\");"},
+      {"gpu/render_target_cache.cc",
+       "depth_float24_convert_in_pixel_shader, false,", "\"GPU\");"},
+      {"gpu/spirv_shader_translator.cc",
+       "vulkan_float24_ps_sample_shading, true,", "\"Vulkan\");"},
+      {"gpu/spirv_shader_translator.cc",
+       "vulkan_float24_substitute_sample_shading, true,", "\"Vulkan\");"},
   };
   for (const auto& definition : kDefinitions) {
     std::ifstream file(cpp_root + "/xenia/src/xenia/" + definition.file,
@@ -216,6 +228,29 @@ void TestDepthClamp(Launcher& launcher) {
   CHECK_EQ(cvars::vulkan_depth_clamp_without_depth, false);
 }
 
+// Only Fable II gives up the float24 depth of each sample, and it still
+// converts the depth.
+void TestFable2(Launcher& launcher) {
+  launcher.Launch(kFable2);
+  CHECK_EQ(cvars::depth_float24_convert_in_pixel_shader, true);
+  CHECK_EQ(cvars::vulkan_float24_ps_sample_shading, false);
+  CHECK_EQ(cvars::vulkan_float24_substitute_sample_shading, false);
+
+  launcher.Launch(kBattlefield2ModernCombat);
+  CHECK_EQ(cvars::depth_float24_convert_in_pixel_shader, true);
+  CHECK_EQ(cvars::vulkan_float24_ps_sample_shading, true);
+  CHECK_EQ(cvars::vulkan_float24_substitute_sample_shading, true);
+
+  // The game's own file can ask for the exact depth again.
+  launcher.SaveForTitle(
+      kFable2,
+      "[Vulkan]\nvulkan_float24_ps_sample_shading = true\n"
+      "vulkan_float24_substitute_sample_shading = true\n");
+  launcher.Launch(kFable2);
+  CHECK_EQ(cvars::vulkan_float24_ps_sample_shading, true);
+  CHECK_EQ(cvars::vulkan_float24_substitute_sample_shading, true);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -226,6 +261,7 @@ int main(int argc, char** argv) {
     Launcher launcher;
     TestDepthClamp(launcher);
     TestBattlefield3(launcher);
+    TestFable2(launcher);
   }
   if (g_failures) {
     std::printf("v060_game_quirks_test: %d failed\n", g_failures);

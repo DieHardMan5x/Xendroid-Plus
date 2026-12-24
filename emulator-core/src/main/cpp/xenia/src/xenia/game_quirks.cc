@@ -579,6 +579,14 @@ static const Quirk kQuirks[] = {
     // quantization in the pixel shader to avoid transparent/missing ground.
     {0x4D5307F1, "depth_float24_convert_in_pixel_shader", true,
      "float24 depth quantization prevents transparent terrain"},
+    // Converting that depth for each sample holds the frame rate back where the
+    // GPU is the limit: 10.7 to 13.4 FPS without it in one scene (POCO F7, 6
+    // pairs: +25.5%, 95% CI +17% to +34%). All the samples of a pixel then get
+    // the depth of its center, which is less exact on slopes.
+    {0x4D5307F1, "vulkan_float24_ps_sample_shading", false,
+     "float24 depth once per pixel instead of once per sample"},
+    {0x4D5307F1, "vulkan_float24_substitute_sample_shading", false,
+     "float24 depth once per pixel instead of once per sample"},
     // Fable II's memexport output (terrain tessellation, and the dog's skinned
     // fur-shell vertices read by VS 7C5710DEF3EE33C4) is consumed only by
     // later GPU draws, so with memexport_enable off it is never read back into
