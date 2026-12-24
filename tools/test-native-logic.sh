@@ -347,6 +347,25 @@ done
     "$cpp/xenia/src/xenia/base/string_buffer.cc" \
     -o "$build/v060_shader_dataflow_test"
 "$build/v060_shader_dataflow_test"
+# v0.6.0: the guest clock with the production clock.cc on a fake host counter. No
+# -Werror: clock.cc includes headers of the emulator that have warnings.
+"${cxx[@]}" -I "$test/stubs_clock" "${flags[@]}" -pthread "$test/v060_guest_clock_test.cc" \
+    "$cpp/xenia/src/xenia/base/clock.cc" -o "$build/v060_guest_clock_test"
+"$build/v060_guest_clock_test"
+# v0.6.0 (#187, #245, #272): the production guest scheduler, on its fibers and
+# dispatch threads. No -Werror, as above.
+fiber_asm="$cpp/xenia/third_party/boost_context/context/src/asm"
+fiber_abi=arm64_aapcs_elf_gas.S
+if [[ "$(uname -m)" == "x86_64" ]]; then
+    fiber_abi=x86_64_sysv_elf_gas.S
+fi
+"${cxx[@]}" -I "$test/stubs_guest_scheduler" "${flags[@]}" -w -DFMT_HEADER_ONLY -pthread \
+    "$test/guest_scheduler_fiber_test.cc" \
+    "$cpp/xenia/src/xenia/kernel/guest_scheduler.cc" \
+    "$cpp/xenia/src/xenia/base/threading_fiber.cc" \
+    "$cpp/xenia/src/xenia/base/mutex.cc" \
+    "$fiber_asm/make_$fiber_abi" "$fiber_asm/jump_$fiber_abi" -o "$build/guest_scheduler_fiber_test"
+"$build/guest_scheduler_fiber_test"
 for wave2_name in \
     "v060_texture_hash_compare_test" \
     "v060_early_submit_tbdr_mali_test" \
@@ -355,9 +374,181 @@ for wave2_name in \
     "v060_vscr_sat_test" \
     "v060_cp_throttle_vblank_test" \
     "v060_xam_mu_fpu_state_test"; do
-    "${cxx[@]}" "${flags[@]}" -Werror "$test/${wave2_name}.cc" -o "$build/${wave2_name}"
+    # xenos.h has warnings of its own with g++.
+    "${cxx[@]}" "${flags[@]}" -Werror -Wno-attributes -Wno-unused-function -Wno-sign-compare \
+        "$test/${wave2_name}.cc" -o "$build/${wave2_name}"
     (cd "$root" && "$build/${wave2_name}")
 done
+# PM4 streams through the production packet code, over a fake guest memory (MSVC pragmas, hence no -Wall).
+"${cxx[@]}" "${flags[@]}" -O0 -w -DFMT_HEADER_ONLY -pthread "$test/v060_pm4_drain_test.cc" \
+    "$cpp/xenia/src/xenia/base/ring_buffer.cc" \
+    "$cpp/xenia/src/xenia/gpu/register_file.cc" -o "$build/v060_pm4_drain_test"
+"$build/v060_pm4_drain_test"
+# What happens to a title's VkPipelineCache over the runs of a game (#274).
+"${cxx[@]}" "${flags[@]}" -Werror "$test/v060_pipeline_cache_budget_test.cc" -o "$build/v060_pipeline_cache_budget_test"
+"$build/v060_pipeline_cache_budget_test"
+# Per-title settings through the production config loader: over the defaults, under the title's own file.
+"${cxx[@]}" "${flags[@]}" ${arch[@]:+-msse4.1} -O0 -w -DFMT_HEADER_ONLY "$test/v060_game_quirks_test.cc" -o "$build/v060_game_quirks_test"
+"$build/v060_game_quirks_test" "$cpp"
+# Host viewport of the draws aimed at a Xenos MSAA sample position, from the production draw_util.cc.
+"${cxx[@]}" "${flags[@]}" ${arch[@]:+-msse4.1} -O0 -w -DFMT_HEADER_ONLY "$test/v060_viewport_sample_positions_test.cc" \
+    "$cpp/xenia/src/xenia/gpu/register_file.cc" "$cpp/xenia/src/xenia/gpu/registers.cc" \
+    "$cpp/xenia/src/xenia/gpu/xenos.cc" -o "$build/v060_viewport_sample_positions_test"
+"$build/v060_viewport_sample_positions_test"
+# Where the log of a pause that times out says the command processor is stuck.
+"${cxx[@]}" "${flags[@]}" -Werror -DFMT_HEADER_ONLY -pthread "$test/v060_pause_report_test.cc" -o "$build/v060_pause_report_test"
+"$build/v060_pause_report_test"
+# v0.6.0 (#271, #272): the UI loop of the Android app context, with threads that
+# queue while the UI waits for them. -w: the headers of Xenia warn with g++.
+"${cxx[@]}" "${flags[@]}" -w -pthread "$test/v060_ui_loop_test.cc" \
+    "$cpp/xenia/src/xenia/ui/windowed_app_context.cc" -o "$build/v060_ui_loop_test"
+"$build/v060_ui_loop_test"
+# v0.6.0 (#241): the lines logged right before a quick_exit, an abort or a crash
+# reach the log file, through the production logger.
+"${cxx[@]}" "${flags[@]}" -w -DFMT_HEADER_ONLY -pthread "$test/v060_log_flush_test.cc" -o "$build/v060_log_flush_test"
+"$build/v060_log_flush_test"
+# v0.6.0 (#78): NtAllocateVirtualMemory and NtFreeVirtualMemory over the production
+# heaps, parts of a reservation and addresses outside the page table included.
+"${cxx[@]}" "${flags[@]}" -w -DFMT_HEADER_ONLY -pthread "$test/v060_virtual_memory_test.cc" \
+    "$cpp/xenia/src/xenia/base/mutex.cc" -o "$build/v060_virtual_memory_test"
+"$build/v060_virtual_memory_test"
+# v0.6.0: NtQueryInformationFile(XFileXctdCompressionInformation), with short and
+# valid buffers.
+"${cxx[@]}" "${flags[@]}" -w -DFMT_HEADER_ONLY -pthread "$test/v060_query_file_information_test.cc" -o "$build/v060_query_file_information_test"
+"$build/v060_query_file_information_test"
+# v0.6.0: KeSaveFloatingPointState and KeRestoreFloatingPointState, f0-f31 and the
+# FPSCR with its rounding mode.
+"${cxx[@]}" "${flags[@]}" -w -DFMT_HEADER_ONLY -pthread "$test/v060_fpu_state_test.cc" -o "$build/v060_fpu_state_test"
+"$build/v060_fpu_state_test"
+# v0.6.0: the check of a custom driver agrees with the core's own start of Vulkan,
+# both on the Android path over fake drivers.
+"${cxx[@]}" "${flags[@]}" -w -DFMT_HEADER_ONLY -pthread \
+    -I "$cpp/xenia/third_party/Vulkan-Headers/include" -I "$test/stubs/android_host" \
+    "$test/v060_driver_probe_test.cc" -o "$build/v060_driver_probe_test"
+"$build/v060_driver_probe_test"
+# v0.6.0: the production shader translator and its interpreters, linked by the
+# tests that run translated shaders on this host. The parameters keep GCC below
+# 1 GB of memory, clang ignores them.
+shader_host_flags=(-w ${arch[@]:+-msse4.1} -DFMT_HEADER_ONLY
+    -I "$cpp/xenia/third_party/glslang"
+    -I "$cpp/xenia/third_party/Vulkan-Headers/include" -I "$test")
+"${cxx[@]}" "${flags[@]}" "${shader_host_flags[@]}" -O0 \
+    --param ggc-min-expand=20 --param ggc-min-heapsize=65536 \
+    -c "$test/xenos_shader_host.cc" -o "$build/xenos_shader_host.o"
+# v0.6.0: the SPIR-V evaluator used by the shader tests, with translated shaders
+# of known results.
+"${cxx[@]}" "${flags[@]}" "${shader_host_flags[@]}" "$test/v060_spirv_eval_test.cc" \
+    "$build/xenos_shader_host.o" -o "$build/v060_spirv_eval_test"
+"$build/v060_spirv_eval_test"
+# v0.6.0 (Xenia Edge d4406a27a, d8572d792, 49a63c978, e4254f50f): what vertex and
+# texture fetches and dot products give in translated shaders and in the
+# interpreters. The one on the GPU only if there's glslang to compile it.
+"${cxx[@]}" "${flags[@]}" "${shader_host_flags[@]}" "$test/v060_shader_fetch_test.cc" \
+    "$build/xenos_shader_host.o" -o "$build/v060_shader_fetch_test"
+gpu_interpreter=()
+if command -v glslangValidator >/dev/null; then
+    glslangValidator -V -S vert -DSHADING_LANGUAGE_GLSL_XE=1 \
+        "$cpp/xenia/src/xenia/gpu/shaders/ucode_interpreter.vs.glsl" \
+        -o "$build/ucode_interpreter_vs.spv" >/dev/null
+    gpu_interpreter=("$build/ucode_interpreter_vs.spv")
+fi
+"$build/v060_shader_fetch_test" "${gpu_interpreter[@]}"
+# v0.6.0 (Xenia Edge 84cebe4e0, f5540028d): when blending in a 16-bit fixed
+# render target remapped to SNORM needs the source without the remap.
+"${cxx[@]}" "${flags[@]}" -Werror -Wno-attributes -Wno-unused-function -Wno-sign-compare \
+    -I "$cpp/xenia/third_party/Vulkan-Headers/include" \
+    "$test/v060_fixed16_remap_blend_test.cc" -o "$build/v060_fixed16_remap_blend_test"
+"$build/v060_fixed16_remap_blend_test"
+# v0.6.0 (Xenia Edge e43f102a8): which image of a 7e3 render target has the
+# current alpha, and the rows, attachments and blending of its 2-bit companion.
+"${cxx[@]}" "${flags[@]}" -Werror -Wno-attributes -Wno-unused-function -Wno-sign-compare \
+    -I "$cpp/xenia/third_party/Vulkan-Headers/include" \
+    "$test/v060_alpha_7e3_companion_test.cc" -o "$build/v060_alpha_7e3_companion_test"
+"$build/v060_alpha_7e3_companion_test"
+# v0.6.0 (Xenia Edge 84cebe4e0, f5540028d, e43f102a8): the colors the translated
+# pixel shaders give to the render targets, run on this host. After the block
+# compiling xenos_shader_host.o.
+"${cxx[@]}" "${flags[@]}" "${shader_host_flags[@]}" "$test/v060_color_output_test.cc" \
+    "$build/xenos_shader_host.o" -o "$build/v060_color_output_test"
+"$build/v060_color_output_test"
+# v0.6.0 (#281): who is asked for a profile when a title wants a sign-in, and the
+# prompt with real threads over the production message box and text providers.
+"${cxx[@]}" "${flags[@]}" -Werror -pthread "$test/v060_host_signin_test.cc" \
+    "$cpp/xe_android_message_box.cpp" "$cpp/xe_android_text_input.cpp" \
+    "$cpp/xenia/src/xenia/ui/host_message_box.cc" \
+    "$cpp/xenia/src/xenia/ui/host_text_input.cc" -o "$build/v060_host_signin_test"
+"$build/v060_host_signin_test"
+# v0.6.0: XInputGetKeystroke through the production Android driver and InputSystem:
+# taps, repeats, sticks, players, disconnection and UI.
+"${cxx[@]}" "${flags[@]}" -w -DFMT_HEADER_ONLY -pthread \
+    "$test/v060_keystrokes_test.cc" -o "$build/v060_keystrokes_test"
+"$build/v060_keystrokes_test"
+# v0.6.0 (#275): the notices of the core that the Android app shows, through the
+# production provider: the queue, its limit, and several threads.
+"${cxx[@]}" "${flags[@]}" -Werror -pthread "$test/v060_host_notification_test.cc" \
+    "$cpp/xenia/src/xenia/ui/host_notification.cc" \
+    "$cpp/xe_android_notification.cpp" \
+    -o "$build/v060_host_notification_test"
+"$build/v060_host_notification_test"
+# v0.6.0: properties and settings of other players, whose size and type are whatever
+# the sender declared, from the JSON of the server to the memory of the title.
+"${cxx[@]}" "${flags[@]}" -w -DFMT_HEADER_ONLY -pthread "$test/v060_received_user_data_test.cc" \
+    "$cpp/xenia/src/xenia/base/string.cc" \
+    "$cpp/xenia/src/xenia/base/utf8.cc" \
+    -o "$build/v060_received_user_data_test"
+"$build/v060_received_user_data_test"
+# v0.6.0: a settings file with the key of a CVar that is gone, such as xhttp, through
+# the production loader.
+"${cxx[@]}" "${flags[@]}" -w -O0 ${arch[@]:+-msse4.1} -DFMT_HEADER_ONLY -pthread "$test/v060_retired_cvar_test.cc" \
+    -o "$build/v060_retired_cvar_test"
+"$build/v060_retired_cvar_test"
+# v0.6.0 (#260): which HIR ops can switch the FPCR to the VMX mode, against the sequences.
+"${cxx[@]}" "${flags[@]}" -w "$test/v060_fpcr_vmx_ops_test.cc" \
+    "$cpp/xenia/src/xenia/cpu/hir/opcodes.cc" \
+    -o "$build/v060_fpcr_vmx_ops_test"
+"$build/v060_fpcr_vmx_ops_test" "$cpp"
+# v0.6.0: the sessions of Xbox Live, from a title's create to another's search,
+# over the production XLiveAPI, XSession and JSON.
+"${cxx[@]}" "${flags[@]}" -w -DFMT_HEADER_ONLY -pthread "$test/v060_live_sessions_test.cc" \
+    "$cpp/xenia/src/xenia/base/string.cc" \
+    "$cpp/xenia/src/xenia/base/utf8.cc" \
+    -o "$build/v060_live_sessions_test"
+"$build/v060_live_sessions_test"
+# v0.6.0: gamer pictures read by image ID, within the title's texture.
+"${cxx[@]}" "${flags[@]}" -w "$test/v060_gamerpic_tile_test.cc" \
+    -o "$build/v060_gamerpic_tile_test"
+"$build/v060_gamerpic_tile_test"
+# v0.6.0 (#242): the startup of XHttp and the tokens of XAuth, as a title calls them.
+"${cxx[@]}" "${flags[@]}" -w -DFMT_HEADER_ONLY -pthread "$test/v060_xam_net_exports_test.cc" \
+    "$cpp/xenia/src/xenia/base/string.cc" \
+    "$cpp/xenia/src/xenia/base/utf8.cc" \
+    -o "$build/v060_xam_net_exports_test"
+"$build/v060_xam_net_exports_test"
+# v0.6.0 (Xenia Edge 5eede7b21): the actions a title adds to gamercards (XCustom).
+"${cxx[@]}" "${flags[@]}" -w -DFMT_HEADER_ONLY -pthread "$test/v060_xam_info_exports_test.cc" \
+    "$cpp/xenia/src/xenia/base/string.cc" \
+    "$cpp/xenia/src/xenia/base/utf8.cc" \
+    -o "$build/v060_xam_info_exports_test"
+"$build/v060_xam_info_exports_test"
+# v0.6.0: datagram sockets that a title connects, whose peer can answer from two
+# ports, over real sockets on the loopback network. POSIX sockets only.
+"${cxx[@]}" "${flags[@]}" -w -DFMT_HEADER_ONLY -pthread "$test/v060_connected_datagram_test.cc" \
+    -o "$build/v060_connected_datagram_test"
+"$build/v060_connected_datagram_test"
+# v0.6.0: the round trip to each P2P peer in the status the app reads, between two
+# production managers over libjuice on the loopback network.
+juice="$cpp/xenia/third_party/libjuice"
+juice_objects=()
+for source in "$juice"/src/*.c; do
+    object="$build/juice_$(basename "$source" .c).o"
+    "${cxx[@]}" -x c -std=gnu11 -O1 -w -DJUICE_STATIC -DJUICE_EXPORTS \
+        -I "$juice/include" -I "$juice/include/juice" -I "$juice/src" -c "$source" -o "$object"
+    juice_objects+=("$object")
+done
+"${cxx[@]}" "${flags[@]}" -w -DFMT_HEADER_ONLY -DJUICE_STATIC -pthread -I "$juice/include" \
+    "$test/v060_p2p_rtt_test.cc" "$cpp/xenia/src/xenia/kernel/net/stun_probe.cc" \
+    "${juice_objects[@]}" -o "$build/v060_p2p_rtt_test"
+"$build/v060_p2p_rtt_test"
 # Host threads and APC delivery (Thread::QueueUserCallback) on the fork's Android
 # path (XE_PLATFORM_xendroid), so only with the NDK; Xenia's headers need clang.
 if [[ -n "${XENDROID_NDK:-}" ]]; then
@@ -381,3 +572,10 @@ if [[ -n "${XENDROID_NDK:-}" ]]; then
 else
     echo "threading_apc_test: skipped (set XENDROID_NDK: it tests the Android build's code path)"
 fi
+
+# v0.6.0: the blending and write masks of all the attachments of a draw are set in
+# the command buffer with VK_EXT_extended_dynamic_state3.
+"${cxx[@]}" "${flags[@]}" -Werror \
+    -I "$cpp/xenia/third_party/Vulkan-Headers/include" \
+    "$test/v060_color_attachment_dynamic_state_test.cc" -o "$build/v060_color_attachment_dynamic_state_test"
+"$build/v060_color_attachment_dynamic_state_test"

@@ -1,5 +1,6 @@
 # Native Windows host runner (MinGW g++ / clang++) for pure C++20 logic tests
 # in emulator-core/src/test/cpp/, avoiding any dependency on WSL.
+# Only in test-native-logic.sh: v060_connected_datagram_test, over POSIX sockets.
 param(
   [string]$Compiler = $(if ($env:CXX) { $env:CXX } else { "g++" }),
   [string]$BuildDir = ""
@@ -683,6 +684,39 @@ if (Test-Path $V060DataflowSrc) {
   $Passed++
 }
 
+# v0.6.0: the guest clock with the production clock.cc on a fake host counter. No
+# -Werror: clock.cc includes headers of the emulator that have warnings.
+$V060ClockSrc = Join-Path $TestDir "v060_guest_clock_test.cc"
+if (Test-Path $V060ClockSrc) {
+  $V060ClockExe = Join-Path $BuildDir "v060_guest_clock_test.exe"
+  $V060ClockStubs = Join-Path $TestDir "stubs_clock"
+  & $Compiler "-I" $V060ClockStubs @CommonFlags "-pthread" $V060ClockSrc `
+    (Join-Path $XeniaSrc "xenia\base\clock.cc") -o $V060ClockExe
+  if ($LASTEXITCODE -ne 0) { throw "Compile failed for v060_guest_clock_test" }
+  & $V060ClockExe
+  if ($LASTEXITCODE -ne 0) { throw "Test failed: v060_guest_clock_test" }
+  $Passed++
+}
+
+# v0.6.0 (#187, #245, #272): the production guest scheduler, on its fibers and
+# dispatch threads. No -Werror, as above.
+$SchedulerSrc = Join-Path $TestDir "guest_scheduler_fiber_test.cc"
+if (Test-Path $SchedulerSrc) {
+  $SchedulerExe = Join-Path $BuildDir "guest_scheduler_fiber_test.exe"
+  $SchedulerStubs = Join-Path $TestDir "stubs_guest_scheduler"
+  $FiberAsm = Join-Path $Xenia "third_party\boost_context\context\src\asm"
+  & $Compiler "-I" $SchedulerStubs @CommonFlags "-w" "-DFMT_HEADER_ONLY" "-pthread" $SchedulerSrc `
+    (Join-Path $XeniaSrc "xenia\kernel\guest_scheduler.cc") `
+    (Join-Path $XeniaSrc "xenia\base\threading_fiber.cc") `
+    (Join-Path $XeniaSrc "xenia\base\mutex.cc") `
+    (Join-Path $FiberAsm "make_x86_64_ms_pe_clang_gas.S") `
+    (Join-Path $FiberAsm "jump_x86_64_ms_pe_clang_gas.S") -o $SchedulerExe
+  if ($LASTEXITCODE -ne 0) { throw "Compile failed for guest_scheduler_fiber_test" }
+  & $SchedulerExe
+  if ($LASTEXITCODE -ne 0) { throw "Test failed: guest_scheduler_fiber_test" }
+  $Passed++
+}
+
 foreach ($Wave2Name in @(
   "v060_texture_hash_compare_test",
   "v060_early_submit_tbdr_mali_test",
@@ -705,6 +739,406 @@ foreach ($Wave2Name in @(
     Pop-Location
   }
   if ($Wave2Rc -ne 0) { throw "Test failed: $Wave2Name" }
+  $Passed++
+}
+
+# PM4 streams through the production packet code, over a fake guest memory (MSVC pragmas, hence no -Wall).
+$V060Pm4DrainSrc = Join-Path $TestDir "v060_pm4_drain_test.cc"
+if (Test-Path $V060Pm4DrainSrc) {
+  $V060Pm4DrainExe = Join-Path $BuildDir "v060_pm4_drain_test.exe"
+  $V060Pm4DrainLinked = @("base\ring_buffer.cc", "gpu\register_file.cc") | ForEach-Object { Join-Path $XeniaSrc "xenia\$_" }
+  & $Compiler @CommonFlags "-O0" "-w" "-DFMT_HEADER_ONLY" "-pthread" $V060Pm4DrainSrc @V060Pm4DrainLinked -o $V060Pm4DrainExe
+  if ($LASTEXITCODE -ne 0) { throw "Compile failed for v060_pm4_drain_test" }
+  & $V060Pm4DrainExe
+  if ($LASTEXITCODE -ne 0) { throw "Test failed: v060_pm4_drain_test" }
+  $Passed++
+}
+
+# What happens to a title's VkPipelineCache over the runs of a game (#274).
+$V060CacheBudgetSrc = Join-Path $TestDir "v060_pipeline_cache_budget_test.cc"
+if (Test-Path $V060CacheBudgetSrc) {
+  $V060CacheBudgetExe = Join-Path $BuildDir "v060_pipeline_cache_budget_test.exe"
+  & $Compiler @CommonFlags "-Werror" $V060CacheBudgetSrc -o $V060CacheBudgetExe
+  if ($LASTEXITCODE -ne 0) { throw "Compile failed for v060_pipeline_cache_budget_test" }
+  & $V060CacheBudgetExe
+  if ($LASTEXITCODE -ne 0) { throw "Test failed: v060_pipeline_cache_budget_test" }
+  $Passed++
+}
+
+# Per-title settings through the production config loader: over the defaults, under the title's own file.
+$V060QuirksSrc = Join-Path $TestDir "v060_game_quirks_test.cc"
+if (Test-Path $V060QuirksSrc) {
+  $V060QuirksExe = Join-Path $BuildDir "v060_game_quirks_test.exe"
+  & $Compiler @CommonFlags "-O0" "-w" "-msse4.1" "-DFMT_HEADER_ONLY" $V060QuirksSrc -o $V060QuirksExe
+  if ($LASTEXITCODE -ne 0) { throw "Compile failed for v060_game_quirks_test" }
+  & $V060QuirksExe $Cpp
+  if ($LASTEXITCODE -ne 0) { throw "Test failed: v060_game_quirks_test" }
+  $Passed++
+}
+
+# Host viewport of the draws aimed at a Xenos MSAA sample position, from the production draw_util.cc.
+$V060ViewportSrc = Join-Path $TestDir "v060_viewport_sample_positions_test.cc"
+if (Test-Path $V060ViewportSrc) {
+  $V060ViewportExe = Join-Path $BuildDir "v060_viewport_sample_positions_test.exe"
+  $V060ViewportLinked = @("register_file.cc", "registers.cc", "xenos.cc") | ForEach-Object { Join-Path $XeniaSrc "xenia\gpu\$_" }
+  & $Compiler @CommonFlags "-O0" "-w" "-msse4.1" "-DFMT_HEADER_ONLY" $V060ViewportSrc @V060ViewportLinked -o $V060ViewportExe
+  if ($LASTEXITCODE -ne 0) { throw "Compile failed for v060_viewport_sample_positions_test" }
+  & $V060ViewportExe
+  if ($LASTEXITCODE -ne 0) { throw "Test failed: v060_viewport_sample_positions_test" }
+  $Passed++
+}
+
+# Where the log of a pause that times out says the command processor is stuck.
+$V060PauseReportSrc = Join-Path $TestDir "v060_pause_report_test.cc"
+if (Test-Path $V060PauseReportSrc) {
+  $V060PauseReportExe = Join-Path $BuildDir "v060_pause_report_test.exe"
+  & $Compiler @CommonFlags "-Werror" "-DFMT_HEADER_ONLY" "-pthread" $V060PauseReportSrc -o $V060PauseReportExe
+  if ($LASTEXITCODE -ne 0) { throw "Compile failed for v060_pause_report_test" }
+  & $V060PauseReportExe
+  if ($LASTEXITCODE -ne 0) { throw "Test failed: v060_pause_report_test" }
+  $Passed++
+}
+
+# v0.6.0 (#271, #272): the UI loop of the Android app context, with threads that
+# queue while the UI waits for them. -w: the headers of Xenia warn with g++.
+$V060UiLoopSrc = Join-Path $TestDir "v060_ui_loop_test.cc"
+if (Test-Path $V060UiLoopSrc) {
+  $V060UiLoopExe = Join-Path $BuildDir "v060_ui_loop_test.exe"
+  & $Compiler @CommonFlags "-w" "-pthread" $V060UiLoopSrc `
+    (Join-Path $XeniaSrc "xenia\ui\windowed_app_context.cc") -o $V060UiLoopExe
+  if ($LASTEXITCODE -ne 0) { throw "Compile failed for v060_ui_loop_test" }
+  & $V060UiLoopExe
+  if ($LASTEXITCODE -ne 0) { throw "Test failed: v060_ui_loop_test" }
+  $Passed++
+}
+
+# v0.6.0 (#241): the lines logged right before a quick_exit, an abort or a crash
+# reach the log file, through the production logger.
+$V060LogFlushSrc = Join-Path $TestDir "v060_log_flush_test.cc"
+if (Test-Path $V060LogFlushSrc) {
+  $V060LogFlushExe = Join-Path $BuildDir "v060_log_flush_test.exe"
+  & $Compiler @CommonFlags "-w" "-DFMT_HEADER_ONLY" "-pthread" $V060LogFlushSrc -o $V060LogFlushExe
+  if ($LASTEXITCODE -ne 0) { throw "Compile failed for v060_log_flush_test" }
+  & $V060LogFlushExe
+  if ($LASTEXITCODE -ne 0) { throw "Test failed: v060_log_flush_test" }
+  $Passed++
+}
+
+# v0.6.0 (#78): NtAllocateVirtualMemory and NtFreeVirtualMemory over the production
+# heaps, parts of a reservation and addresses outside the page table included.
+$V060VirtualMemorySrc = Join-Path $TestDir "v060_virtual_memory_test.cc"
+if (Test-Path $V060VirtualMemorySrc) {
+  $V060VirtualMemoryExe = Join-Path $BuildDir "v060_virtual_memory_test.exe"
+  & $Compiler @CommonFlags "-w" "-DFMT_HEADER_ONLY" "-pthread" $V060VirtualMemorySrc `
+    (Join-Path $XeniaSrc "xenia\base\mutex.cc") -o $V060VirtualMemoryExe
+  if ($LASTEXITCODE -ne 0) { throw "Compile failed for v060_virtual_memory_test" }
+  & $V060VirtualMemoryExe
+  if ($LASTEXITCODE -ne 0) { throw "Test failed: v060_virtual_memory_test" }
+  $Passed++
+}
+
+# v0.6.0: NtQueryInformationFile(XFileXctdCompressionInformation), with short and
+# valid buffers.
+$V060QueryFileInformationSrc = Join-Path $TestDir "v060_query_file_information_test.cc"
+if (Test-Path $V060QueryFileInformationSrc) {
+  $V060QueryFileInformationExe = Join-Path $BuildDir "v060_query_file_information_test.exe"
+  & $Compiler @CommonFlags "-w" "-DFMT_HEADER_ONLY" "-pthread" $V060QueryFileInformationSrc -o $V060QueryFileInformationExe
+  if ($LASTEXITCODE -ne 0) { throw "Compile failed for v060_query_file_information_test" }
+  & $V060QueryFileInformationExe
+  if ($LASTEXITCODE -ne 0) { throw "Test failed: v060_query_file_information_test" }
+  $Passed++
+}
+
+# v0.6.0: KeSaveFloatingPointState and KeRestoreFloatingPointState, f0-f31 and the
+# FPSCR with its rounding mode.
+$V060FpuStateSrc = Join-Path $TestDir "v060_fpu_state_test.cc"
+if (Test-Path $V060FpuStateSrc) {
+  $V060FpuStateExe = Join-Path $BuildDir "v060_fpu_state_test.exe"
+  & $Compiler @CommonFlags "-w" "-DFMT_HEADER_ONLY" "-pthread" $V060FpuStateSrc -o $V060FpuStateExe
+  if ($LASTEXITCODE -ne 0) { throw "Compile failed for v060_fpu_state_test" }
+  & $V060FpuStateExe
+  if ($LASTEXITCODE -ne 0) { throw "Test failed: v060_fpu_state_test" }
+  $Passed++
+}
+
+# v0.6.0: the check of a custom driver agrees with the core's own start of Vulkan,
+# both on the Android path over fake drivers.
+$V060DriverProbeSrc = Join-Path $TestDir "v060_driver_probe_test.cc"
+if (Test-Path $V060DriverProbeSrc) {
+  $V060DriverProbeExe = Join-Path $BuildDir "v060_driver_probe_test.exe"
+  & $Compiler @CommonFlags "-w" "-DFMT_HEADER_ONLY" "-pthread" `
+    "-I" (Join-Path $Xenia "third_party\Vulkan-Headers\include") `
+    "-I" (Join-Path $TestDir "stubs\android_host") `
+    $V060DriverProbeSrc -o $V060DriverProbeExe
+  if ($LASTEXITCODE -ne 0) { throw "Compile failed for v060_driver_probe_test" }
+  & $V060DriverProbeExe
+  if ($LASTEXITCODE -ne 0) { throw "Test failed: v060_driver_probe_test" }
+  $Passed++
+}
+
+# v0.6.0: the production shader translator and its interpreters, linked by the
+# tests that run translated shaders on this PC. -w: the headers of Xenia and
+# glslang warn with g++. The parameters keep GCC below 1 GB of memory.
+$ShaderHostSrc = Join-Path $TestDir "xenos_shader_host.cc"
+$ShaderHostObj = Join-Path $BuildDir "xenos_shader_host.o"
+$ShaderHostFlags = @(
+  "-w", "-msse4.1", "-DFMT_HEADER_ONLY",
+  "-I", (Join-Path $Xenia "third_party\glslang"),
+  "-I", (Join-Path $Xenia "third_party\Vulkan-Headers\include"),
+  "-I", $TestDir
+)
+if (Test-Path $ShaderHostSrc) {
+  & $Compiler @CommonFlags @ShaderHostFlags "-O0" `
+    "--param" "ggc-min-expand=20" "--param" "ggc-min-heapsize=65536" `
+    "-c" $ShaderHostSrc -o $ShaderHostObj
+  if ($LASTEXITCODE -ne 0) { throw "Compile failed for xenos_shader_host" }
+}
+
+# v0.6.0: the SPIR-V evaluator used by the shader tests, with translated shaders
+# of known results.
+$V060SpirvEvalSrc = Join-Path $TestDir "v060_spirv_eval_test.cc"
+if (Test-Path $V060SpirvEvalSrc) {
+  $V060SpirvEvalExe = Join-Path $BuildDir "v060_spirv_eval_test.exe"
+  & $Compiler @CommonFlags @ShaderHostFlags $V060SpirvEvalSrc $ShaderHostObj -o $V060SpirvEvalExe
+  if ($LASTEXITCODE -ne 0) { throw "Compile failed for v060_spirv_eval_test" }
+  & $V060SpirvEvalExe
+  if ($LASTEXITCODE -ne 0) { throw "Test failed: v060_spirv_eval_test" }
+  $Passed++
+}
+
+# v0.6.0 (Xenia Edge d4406a27a, d8572d792, 49a63c978, e4254f50f): what vertex and
+# texture fetches and dot products give in translated shaders and in the
+# interpreters. The one on the GPU only if the build has generated its bytecode.
+$V060ShaderFetchSrc = Join-Path $TestDir "v060_shader_fetch_test.cc"
+if (Test-Path $V060ShaderFetchSrc) {
+  $V060ShaderFetchExe = Join-Path $BuildDir "v060_shader_fetch_test.exe"
+  & $Compiler @CommonFlags @ShaderHostFlags $V060ShaderFetchSrc $ShaderHostObj -o $V060ShaderFetchExe
+  if ($LASTEXITCODE -ne 0) { throw "Compile failed for v060_shader_fetch_test" }
+  $V060ShaderFetchArgs = @()
+  $GpuShaders = Join-Path $XeniaSrc "xenia\gpu\shaders"
+  $GpuInterpreter = Join-Path $GpuShaders "bytecode\vulkan_spirv\ucode_interpreter_vs.h"
+  if ((Test-Path $GpuInterpreter) -and (Get-Item $GpuInterpreter).LastWriteTime -ge
+      (Get-Item (Join-Path $GpuShaders "ucode_interpreter.vs.glsl")).LastWriteTime) {
+    $V060ShaderFetchArgs += $GpuInterpreter
+  }
+  & $V060ShaderFetchExe @V060ShaderFetchArgs
+  if ($LASTEXITCODE -ne 0) { throw "Test failed: v060_shader_fetch_test" }
+  $Passed++
+}
+
+# v0.6.0 (Xenia Edge 84cebe4e0, f5540028d): when blending in a 16-bit fixed
+# render target remapped to SNORM needs the source without the remap.
+$V060Fixed16BlendSrc = Join-Path $TestDir "v060_fixed16_remap_blend_test.cc"
+if (Test-Path $V060Fixed16BlendSrc) {
+  $V060Fixed16BlendExe = Join-Path $BuildDir "v060_fixed16_remap_blend_test.exe"
+  & $Compiler @CommonFlags "-Werror" "-Wno-unused-function" "-Wno-sign-compare" `
+    "-I" (Join-Path $Xenia "third_party\Vulkan-Headers\include") `
+    $V060Fixed16BlendSrc -o $V060Fixed16BlendExe
+  if ($LASTEXITCODE -ne 0) { throw "Compile failed for v060_fixed16_remap_blend_test" }
+  & $V060Fixed16BlendExe
+  if ($LASTEXITCODE -ne 0) { throw "Test failed: v060_fixed16_remap_blend_test" }
+  $Passed++
+}
+
+# v0.6.0 (Xenia Edge e43f102a8): which image of a 7e3 render target has the
+# current alpha, and the rows, attachments and blending of its 2-bit companion.
+$V060Alpha7e3Src = Join-Path $TestDir "v060_alpha_7e3_companion_test.cc"
+if (Test-Path $V060Alpha7e3Src) {
+  $V060Alpha7e3Exe = Join-Path $BuildDir "v060_alpha_7e3_companion_test.exe"
+  & $Compiler @CommonFlags "-Werror" "-Wno-unused-function" "-Wno-sign-compare" `
+    "-I" (Join-Path $Xenia "third_party\Vulkan-Headers\include") `
+    $V060Alpha7e3Src -o $V060Alpha7e3Exe
+  if ($LASTEXITCODE -ne 0) { throw "Compile failed for v060_alpha_7e3_companion_test" }
+  & $V060Alpha7e3Exe
+  if ($LASTEXITCODE -ne 0) { throw "Test failed: v060_alpha_7e3_companion_test" }
+  $Passed++
+}
+
+# v0.6.0: the blending and write masks of all the attachments of a draw are set in
+# the command buffer with VK_EXT_extended_dynamic_state3.
+$V060ColorAttachmentStateSrc = Join-Path $TestDir "v060_color_attachment_dynamic_state_test.cc"
+if (Test-Path $V060ColorAttachmentStateSrc) {
+  $V060ColorAttachmentStateExe = Join-Path $BuildDir "v060_color_attachment_dynamic_state_test.exe"
+  & $Compiler @CommonFlags "-Werror" `
+    "-I" (Join-Path $Xenia "third_party\Vulkan-Headers\include") `
+    $V060ColorAttachmentStateSrc -o $V060ColorAttachmentStateExe
+  if ($LASTEXITCODE -ne 0) { throw "Compile failed for v060_color_attachment_dynamic_state_test" }
+  & $V060ColorAttachmentStateExe
+  if ($LASTEXITCODE -ne 0) { throw "Test failed: v060_color_attachment_dynamic_state_test" }
+  $Passed++
+}
+
+# v0.6.0 (Xenia Edge 84cebe4e0, f5540028d, e43f102a8): the colors the translated
+# pixel shaders give to the render targets, run on this PC. After the block
+# compiling xenos_shader_host.o.
+$V060ColorOutputSrc = Join-Path $TestDir "v060_color_output_test.cc"
+if (Test-Path $V060ColorOutputSrc) {
+  $V060ColorOutputExe = Join-Path $BuildDir "v060_color_output_test.exe"
+  & $Compiler @CommonFlags @ShaderHostFlags $V060ColorOutputSrc $ShaderHostObj -o $V060ColorOutputExe
+  if ($LASTEXITCODE -ne 0) { throw "Compile failed for v060_color_output_test" }
+  & $V060ColorOutputExe
+  if ($LASTEXITCODE -ne 0) { throw "Test failed: v060_color_output_test" }
+  $Passed++
+}
+
+# v0.6.0 (#281): who is asked for a profile when a title wants a sign-in, and the
+# prompt with real threads over the production message box and text providers.
+$V060SigninSrc = Join-Path $TestDir "v060_host_signin_test.cc"
+if (Test-Path $V060SigninSrc) {
+  $V060SigninExe = Join-Path $BuildDir "v060_host_signin_test.exe"
+  & $Compiler @CommonFlags "-Werror" "-pthread" $V060SigninSrc `
+    (Join-Path $Cpp "xe_android_message_box.cpp") (Join-Path $Cpp "xe_android_text_input.cpp") `
+    (Join-Path $XeniaSrc "xenia\ui\host_message_box.cc") `
+    (Join-Path $XeniaSrc "xenia\ui\host_text_input.cc") -o $V060SigninExe
+  if ($LASTEXITCODE -ne 0) { throw "Compile failed for v060_host_signin_test" }
+  & $V060SigninExe
+  if ($LASTEXITCODE -ne 0) { throw "Test failed: v060_host_signin_test" }
+  $Passed++
+}
+
+# v0.6.0: XInputGetKeystroke through the production Android driver and InputSystem:
+# taps, repeats, sticks, players, disconnection and UI.
+$V060KeystrokesSrc = Join-Path $TestDir "v060_keystrokes_test.cc"
+if (Test-Path $V060KeystrokesSrc) {
+  $V060KeystrokesExe = Join-Path $BuildDir "v060_keystrokes_test.exe"
+  & $Compiler @CommonFlags "-w" "-DFMT_HEADER_ONLY" "-pthread" $V060KeystrokesSrc -o $V060KeystrokesExe
+  if ($LASTEXITCODE -ne 0) { throw "Compile failed for v060_keystrokes_test" }
+  & $V060KeystrokesExe
+  if ($LASTEXITCODE -ne 0) { throw "Test failed: v060_keystrokes_test" }
+  $Passed++
+}
+
+# v0.6.0 (#275): the notices of the core that the Android app shows, through the
+# production provider: the queue, its limit, and several threads.
+$V060HostNotificationSrc = Join-Path $TestDir "v060_host_notification_test.cc"
+if (Test-Path $V060HostNotificationSrc) {
+  $V060HostNotificationExe = Join-Path $BuildDir "v060_host_notification_test.exe"
+  & $Compiler @CommonFlags "-Werror" "-pthread" $V060HostNotificationSrc `
+    (Join-Path $XeniaSrc "xenia\ui\host_notification.cc") `
+    (Join-Path $Cpp "xe_android_notification.cpp") `
+    -o $V060HostNotificationExe
+  if ($LASTEXITCODE -ne 0) { throw "Compile failed for v060_host_notification_test" }
+  & $V060HostNotificationExe
+  if ($LASTEXITCODE -ne 0) { throw "Test failed: v060_host_notification_test" }
+  $Passed++
+}
+
+# v0.6.0: properties and settings of other players, whose size and type are whatever
+# the sender declared, from the JSON of the server to the memory of the title.
+$V060ReceivedUserDataSrc = Join-Path $TestDir "v060_received_user_data_test.cc"
+if (Test-Path $V060ReceivedUserDataSrc) {
+  $V060ReceivedUserDataExe = Join-Path $BuildDir "v060_received_user_data_test.exe"
+  & $Compiler @CommonFlags "-w" "-DFMT_HEADER_ONLY" "-pthread" $V060ReceivedUserDataSrc `
+    (Join-Path $XeniaSrc "xenia\base\string.cc") `
+    (Join-Path $XeniaSrc "xenia\base\utf8.cc") `
+    -o $V060ReceivedUserDataExe
+  if ($LASTEXITCODE -ne 0) { throw "Compile failed for v060_received_user_data_test" }
+  & $V060ReceivedUserDataExe
+  if ($LASTEXITCODE -ne 0) { throw "Test failed: v060_received_user_data_test" }
+  $Passed++
+}
+
+# v0.6.0: a settings file with the key of a CVar that is gone, such as xhttp, through
+# the production loader.
+$V060RetiredCvarSrc = Join-Path $TestDir "v060_retired_cvar_test.cc"
+if (Test-Path $V060RetiredCvarSrc) {
+  $V060RetiredCvarExe = Join-Path $BuildDir "v060_retired_cvar_test.exe"
+  & $Compiler @CommonFlags "-w" "-O0" "-msse4.1" "-DFMT_HEADER_ONLY" "-pthread" $V060RetiredCvarSrc `
+    -o $V060RetiredCvarExe
+  if ($LASTEXITCODE -ne 0) { throw "Compile failed for v060_retired_cvar_test" }
+  & $V060RetiredCvarExe
+  if ($LASTEXITCODE -ne 0) { throw "Test failed: v060_retired_cvar_test" }
+  $Passed++
+}
+
+# v0.6.0 (#260): which HIR ops can switch the FPCR to the VMX mode, against the sequences.
+$V060FpcrVmxOpsSrc = Join-Path $TestDir "v060_fpcr_vmx_ops_test.cc"
+if (Test-Path $V060FpcrVmxOpsSrc) {
+  $V060FpcrVmxOpsExe = Join-Path $BuildDir "v060_fpcr_vmx_ops_test.exe"
+  & $Compiler @CommonFlags "-w" $V060FpcrVmxOpsSrc `
+    (Join-Path $XeniaSrc "xenia\cpu\hir\opcodes.cc") `
+    -o $V060FpcrVmxOpsExe
+  if ($LASTEXITCODE -ne 0) { throw "Compile failed for v060_fpcr_vmx_ops_test" }
+  & $V060FpcrVmxOpsExe $Cpp
+  if ($LASTEXITCODE -ne 0) { throw "Test failed: v060_fpcr_vmx_ops_test" }
+  $Passed++
+}
+
+# v0.6.0: the sessions of Xbox Live, from a title's create to another's search,
+# over the production XLiveAPI, XSession and JSON.
+$V060LiveSessionsSrc = Join-Path $TestDir "v060_live_sessions_test.cc"
+if (Test-Path $V060LiveSessionsSrc) {
+  $V060LiveSessionsExe = Join-Path $BuildDir "v060_live_sessions_test.exe"
+  & $Compiler @CommonFlags "-w" "-DFMT_HEADER_ONLY" "-pthread" $V060LiveSessionsSrc `
+    (Join-Path $XeniaSrc "xenia\base\string.cc") `
+    (Join-Path $XeniaSrc "xenia\base\utf8.cc") `
+    "-lws2_32" -o $V060LiveSessionsExe
+  if ($LASTEXITCODE -ne 0) { throw "Compile failed for v060_live_sessions_test" }
+  & $V060LiveSessionsExe
+  if ($LASTEXITCODE -ne 0) { throw "Test failed: v060_live_sessions_test" }
+  $Passed++
+}
+
+# v0.6.0: gamer pictures read by image ID, within the title's texture.
+$V060GamerpicTileSrc = Join-Path $TestDir "v060_gamerpic_tile_test.cc"
+if (Test-Path $V060GamerpicTileSrc) {
+  $V060GamerpicTileExe = Join-Path $BuildDir "v060_gamerpic_tile_test.exe"
+  & $Compiler @CommonFlags "-w" $V060GamerpicTileSrc -o $V060GamerpicTileExe
+  if ($LASTEXITCODE -ne 0) { throw "Compile failed for v060_gamerpic_tile_test" }
+  & $V060GamerpicTileExe
+  if ($LASTEXITCODE -ne 0) { throw "Test failed: v060_gamerpic_tile_test" }
+  $Passed++
+}
+
+# v0.6.0 (#242): the startup of XHttp and the tokens of XAuth, as a title calls them.
+$V060XamNetExportsSrc = Join-Path $TestDir "v060_xam_net_exports_test.cc"
+if (Test-Path $V060XamNetExportsSrc) {
+  $V060XamNetExportsExe = Join-Path $BuildDir "v060_xam_net_exports_test.exe"
+  & $Compiler @CommonFlags "-w" "-DFMT_HEADER_ONLY" "-pthread" $V060XamNetExportsSrc `
+    (Join-Path $XeniaSrc "xenia\base\string.cc") `
+    (Join-Path $XeniaSrc "xenia\base\utf8.cc") `
+    "-lws2_32" -o $V060XamNetExportsExe
+  if ($LASTEXITCODE -ne 0) { throw "Compile failed for v060_xam_net_exports_test" }
+  & $V060XamNetExportsExe
+  if ($LASTEXITCODE -ne 0) { throw "Test failed: v060_xam_net_exports_test" }
+  $Passed++
+}
+
+# v0.6.0 (Xenia Edge 5eede7b21): the actions a title adds to gamercards (XCustom).
+$V060XamInfoExportsSrc = Join-Path $TestDir "v060_xam_info_exports_test.cc"
+if (Test-Path $V060XamInfoExportsSrc) {
+  $V060XamInfoExportsExe = Join-Path $BuildDir "v060_xam_info_exports_test.exe"
+  & $Compiler @CommonFlags "-w" "-DFMT_HEADER_ONLY" "-pthread" $V060XamInfoExportsSrc `
+    (Join-Path $XeniaSrc "xenia\base\string.cc") `
+    (Join-Path $XeniaSrc "xenia\base\utf8.cc") `
+    -o $V060XamInfoExportsExe
+  if ($LASTEXITCODE -ne 0) { throw "Compile failed for v060_xam_info_exports_test" }
+  & $V060XamInfoExportsExe
+  if ($LASTEXITCODE -ne 0) { throw "Test failed: v060_xam_info_exports_test" }
+  $Passed++
+}
+
+# v0.6.0: the round trip to each P2P peer in the status the app reads, between two
+# production managers over libjuice on the loopback network.
+$V060P2pRttSrc = Join-Path $TestDir "v060_p2p_rtt_test.cc"
+if (Test-Path $V060P2pRttSrc) {
+  $V060P2pRttExe = Join-Path $BuildDir "v060_p2p_rtt_test.exe"
+  $Juice = Join-Path $Xenia "third_party\libjuice"
+  $JuiceObjs = @()
+  foreach ($JuiceSrc in Get-ChildItem (Join-Path $Juice "src\*.c")) {
+    $JuiceObj = Join-Path $BuildDir ("juice_" + $JuiceSrc.BaseName + ".o")
+    & $Compiler "-x" "c" "-std=gnu11" "-O1" "-w" "-DJUICE_STATIC" "-DJUICE_EXPORTS" `
+      "-I" (Join-Path $Juice "include") "-I" (Join-Path $Juice "include\juice") "-I" (Join-Path $Juice "src") `
+      "-c" $JuiceSrc.FullName -o $JuiceObj
+    if ($LASTEXITCODE -ne 0) { throw "Compile failed for libjuice $($JuiceSrc.Name)" }
+    $JuiceObjs += $JuiceObj
+  }
+  & $Compiler @CommonFlags "-w" "-DFMT_HEADER_ONLY" "-DJUICE_STATIC" "-pthread" "-I" (Join-Path $Juice "include") `
+    $V060P2pRttSrc (Join-Path $XeniaSrc "xenia\kernel\net\stun_probe.cc") `
+    @JuiceObjs "-lws2_32" "-lbcrypt" "-liphlpapi" -o $V060P2pRttExe
+  if ($LASTEXITCODE -ne 0) { throw "Compile failed for v060_p2p_rtt_test" }
+  & $V060P2pRttExe
+  if ($LASTEXITCODE -ne 0) { throw "Test failed: v060_p2p_rtt_test" }
   $Passed++
 }
 
