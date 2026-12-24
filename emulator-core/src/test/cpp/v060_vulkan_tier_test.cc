@@ -179,6 +179,29 @@ void TestForceApi11AndDependencyGates() {
   V060_VK_CHECK(p10.max_spirv_version == vk::SpirvTargetVersion::kSpirv10);
 }
 
+// The line that active_driver_identity gives the app, which reads "minimal" to
+// tell the player about the compatibility mode.
+void TestDriverIdentity() {
+  const std::string line = "vendor=0x5143;api=1.3.275;loader=system;library=";
+  const auto identity = [&line](const vk::VulkanCapabilityTierInput& in) {
+    return vk::DriverIdentityWithTier(line,
+                                      vk::ComputeVulkanCapabilityTier(in).tier);
+  };
+  auto in = MakeModern13Input();
+  V060_VK_CHECK(identity(in) == line);
+  in.physical_device_api_version = vk::MakeVulkanApiVersion(1, 2, 198);
+  V060_VK_CHECK(identity(in) == line);
+  in.physical_device_api_version = vk::MakeVulkanApiVersion(1, 1, 128);
+  V060_VK_CHECK(identity(in) == line + ";minimal=true");
+  in = MakeModern13Input();
+  in.force_api_1_1 = true;
+  V060_VK_CHECK(identity(in) == line + ";minimal=true");
+  // Before the presenter starts there is no driver to describe.
+  V060_VK_CHECK(vk::DriverIdentityWithTier(
+                    "", vk::VulkanCapabilityTier::kTier11Minimal)
+                    .empty());
+}
+
 void TestSourceContracts(const fs::path& cpp_dir) {
   const std::string inst_cc =
       ReadText(cpp_dir / "xenia/src/xenia/ui/vulkan/vulkan_instance.cc");
@@ -209,6 +232,7 @@ int main(int argc, char** argv) {
   TestTier11NativeVariants();
   TestTier12StandardAndTier13Modern();
   TestForceApi11AndDependencyGates();
+  TestDriverIdentity();
   if (argc >= 2 && argv[1] && argv[1][0] != '\0') {
     TestSourceContracts(fs::path(argv[1]));
   }

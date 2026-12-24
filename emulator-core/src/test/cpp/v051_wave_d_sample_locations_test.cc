@@ -183,6 +183,11 @@ void TestSourceContracts(const std::string& cpp_root) {
   assert(pipe_cc.find("VkPipelineSampleLocationsStateCreateInfoEXT") !=
          std::string::npos);
   assert(pipe_cc.find("sample_locations_enabled") != std::string::npos);
+  // The pipelines and the viewport of their draws go by the same decision.
+  assert(pipe_cc.find("if (UsesXenosSampleLocations("
+                      "description.render_pass_key))") != std::string::npos);
+  assert(vcp_cc.find("pipeline_cache_->UsesXenosSampleLocations(") !=
+         std::string::npos);
   assert(rtc_cc.find(
              "VK_IMAGE_CREATE_SAMPLE_LOCATIONS_COMPATIBLE_DEPTH_BIT_EXT") !=
          std::string::npos);

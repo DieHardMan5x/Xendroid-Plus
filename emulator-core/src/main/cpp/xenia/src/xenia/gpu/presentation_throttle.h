@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <utility>
 
 namespace xe {
 namespace gpu {
@@ -102,6 +103,53 @@ inline ThrottleSliceDecision PlanThrottleWaitSlice(
   }
   return {ThrottleSliceAction::kSubMsYield, remaining_ns, 0};
 }
+
+// When the frame rate limit's wait for a PM4_XE_SWAP is taken (A7 / DC-DOA4).
+// Not in the packet: the guest waits for the packets behind the swap and for
+// their ring buffer space. The wait is owed until the burst is drained and its
+// final read pointer published, or until the next swap if the same burst has
+// one: nothing of that frame may be presented, or timed by the vblank probe,
+// before the interval of the one before it is over.
+class DeferredSwapThrottle {
+ public:
+  // The packet at this dword of the primary ring buffer is about to be
+  // executed, so everything before it is done. A swap can't tell from the
+  // command processor's reader: Direct3D only puts indirect buffers in the
+  // ring, and inside one the reader is the indirect buffer's.
+  void BeginPrimaryPacket(uint32_t read_index) noexcept {
+    primary_read_index_ = read_index;
+  }
+  // Outside a drain (trace playback) a swap has no read pointer to publish.
+  void EndPrimaryDrain() noexcept { primary_read_index_ = kNotDraining; }
+
+  // Before anything a PM4_XE_SWAP does. publish(read_index) shows the guest the
+  // ring buffer space already done with, so it doesn't also wait for that.
+  template <typename Publish, typename Wait>
+  void BeforeSwap(Publish&& publish, Wait&& wait) {
+    if (!std::exchange(owed_, false)) {
+      return;
+    }
+    if (primary_read_index_ != kNotDraining) {
+      publish(primary_read_index_);
+    }
+    wait();
+  }
+  void AfterSwap() noexcept { owed_ = true; }
+  // After the burst's final read pointer is published.
+  template <typename Wait>
+  void AfterDrain(Wait&& wait) {
+    if (std::exchange(owed_, false)) {
+      wait();
+    }
+  }
+  // Nothing is owed for a frame presented before a pause or a restored state.
+  void Reset() noexcept { owed_ = false; }
+
+ private:
+  static constexpr uint32_t kNotDraining = UINT32_MAX;
+  uint32_t primary_read_index_ = kNotDraining;
+  bool owed_ = false;
+};
 
 }  // namespace gpu
 }  // namespace xe

@@ -714,7 +714,7 @@ bool COMMAND_PROCESSOR::ExecutePacket() {
       if (!skip.bypassed && skip.words_to_skip > 0) {
         reader_.AdvanceRead(skip.words_to_skip * sizeof(uint32_t));
         const size_t total_words = skip.words_to_skip + 1u;
-        pm4_nop_skip_stats_.RecordSkip(total_words);
+        frame_time_stats_.nop_skips.RecordSkip(total_words);
         // Replace the just-recorded single NOP entry with one synthetic run
         // entry so crash dumps stay informative without flooding recent_packets_.
         recent_packets_[(recent_packets_read_ - 1u) % kRecentPacketCount]
@@ -1216,6 +1216,19 @@ bool COMMAND_PROCESSOR::ExecutePacketType3_XE_SWAP(uint32_t packet,
                                          frontbuffer_height);
   }
 
+  // With another frame in the same burst, that one's wait comes first.
+  swap_throttle_.BeforeSwap(
+      [this](uint32_t read_index) {
+        COMMAND_PROCESSOR::PerformCompletedHeldSignals();
+        if (uint32_t writeback_ptr = read_ptr_writeback_ptr_) {
+          std::atomic_thread_fence(std::memory_order_release);
+          xe::store_and_swap<uint32_t>(
+              memory_->TranslatePhysical(writeback_ptr), read_index);
+          NotifyGuestGpuProgress();
+        }
+      },
+      [this] { COMMAND_PROCESSOR::ThrottlePresentation(); });
+
   ApplyGuestFpsLimitBeforeSwap();
   VblankProbeSwap();
   const uint64_t fs_swap_begin = COMMAND_PROCESSOR::FrameStatsBegin();
@@ -1233,23 +1246,7 @@ bool COMMAND_PROCESSOR::ExecutePacketType3_XE_SWAP(uint32_t packet,
   // Advance the present-frame counter shown in the log prefix.
   logging::IncrementFrameNumber();
 
-  // Decoupled presentation throttling (A7 / DC-DOA4): if a swap throttle is
-  // already pending from earlier in this burst, flush RPTR writeback + signals
-  // and pace before proceeding; otherwise defer ThrottlePresentation() until
-  // ExecutePrimaryBuffer finishes draining queued packets and updates writeback.
-  if (pending_presentation_throttle_) {
-    pending_presentation_throttle_ = false;
-    COMMAND_PROCESSOR::PerformCompletedHeldSignals();
-    if (uint32_t writeback_ptr = read_ptr_writeback_ptr_) {
-      std::atomic_thread_fence(std::memory_order_release);
-      xe::store_and_swap<uint32_t>(
-          memory_->TranslatePhysical(writeback_ptr),
-          static_cast<uint32_t>(reader_.read_offset() / sizeof(uint32_t)));
-      NotifyGuestGpuProgress();
-    }
-    COMMAND_PROCESSOR::ThrottlePresentation();
-  }
-  pending_presentation_throttle_ = true;
+  swap_throttle_.AfterSwap();
 
   return true;
 }
@@ -2472,6 +2469,8 @@ uint32_t COMMAND_PROCESSOR::ExecutePrimaryBuffer(uint32_t read_index,
   uint32_t result_read_index = write_index;
   // Stops with the worker like ExecuteIndirectBuffer.
   do {
+    swap_throttle_.BeginPrimaryPacket(
+        uint32_t(reader_.read_offset() / sizeof(uint32_t)));
     if (!COMMAND_PROCESSOR::ExecutePacket()) {
       // This probably should be fatal - but we're going to continue anyways.
       XELOGE("**** PRIMARY RINGBUFFER: Failed to execute packet.");
@@ -2506,6 +2505,7 @@ uint32_t COMMAND_PROCESSOR::ExecutePrimaryBuffer(uint32_t read_index,
       remaining_at_writeback = remaining;
     }
   } while (remaining && worker_running_);
+  swap_throttle_.EndPrimaryDrain();
 
   COMMAND_PROCESSOR::OnPrimaryBufferEnd();
 

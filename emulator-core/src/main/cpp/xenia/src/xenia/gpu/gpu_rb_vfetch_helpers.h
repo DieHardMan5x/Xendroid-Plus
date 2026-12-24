@@ -19,17 +19,14 @@ namespace gpu {
 namespace rb_vfetch {
 
 // -----------------------------------------------------------------------------
-// 1. Exact Normalized Vertex Fetch (49a63c978 + kNoZero signed RF mode).
+// 1. Exact Normalized Vertex Fetch (49a63c978).
 // -----------------------------------------------------------------------------
 
-// Returns the magnitude bit width used by NormalizedToFloat: signed
-// kZeroClampMinusOne normalizes a (width - 1)-bit magnitude against
-// 2^(width - 1) - 1, while unsigned and signed kNoZero normalize a width-bit
-// magnitude (|2*v + 1| for kNoZero) against 2^width - 1.
+// Bits of the magnitude NormalizedToFloat divides by 2^bits - 1: a signed value
+// has one for the sign, in both signed repeating fraction modes.
 inline constexpr uint32_t GetNormalizedMagnitudeBits(uint32_t width,
-                                                     bool is_signed,
-                                                     bool is_signed_no_zero) {
-  return (is_signed && !is_signed_no_zero) ? (width - 1u) : width;
+                                                     bool is_signed) {
+  return is_signed ? (width - 1u) : width;
 }
 
 // Pre-computes bit-exact mantissa repeat parameters for NormalizedToFloat.
@@ -54,6 +51,25 @@ inline constexpr void ComputeNormalizedRepeatParams(
 
 inline constexpr float kSevenE3MaxRgb = 31.875f;
 inline constexpr float kSevenE3AlphaSteps = 3.0f;
+
+// Converts the alpha of a 7e3 color, clamped to [0, 1], to a whole number from
+// 0 to 3. The render backend rounds the alpha it's given to the nearest, half
+// up, but truncates the result of blending to 10 bits, adds 1 to it, and takes
+// the upper 2 bits (e43f102a8). The arithmetic is of the caller, as this is for
+// generating shaders.
+template <typename Arithmetic, typename Value>
+Value QuantizeSevenE3Alpha(Arithmetic& arithmetic, Value alpha_saturated,
+                           bool is_blending_result) {
+  if (!is_blending_result) {
+    return arithmetic.Floor(arithmetic.Add(
+        arithmetic.Multiply(alpha_saturated, kSevenE3AlphaSteps), 0.5f));
+  }
+  Value alpha_10 =
+      arithmetic.Floor(arithmetic.Multiply(alpha_saturated, 1023.0f));
+  return arithmetic.Min(arithmetic.Floor(arithmetic.Multiply(
+                            arithmetic.Add(alpha_10, 1.0f), 1.0f / 256.0f)),
+                        kSevenE3AlphaSteps);
+}
 
 // A raw copy takes the EDRAM bits as they are, like a depth copy, into a
 // destination of the same size (e4254f50f).

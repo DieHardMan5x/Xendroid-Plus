@@ -1,199 +1,135 @@
-// Pure C++20 unit & source-contract tests for Xendroid+ 0.6.0 A2:
-// Safe-boundary one-shot live auto-promotion of kD24S8 EDRAM aliasing to
-// VK_FORMAT_D32_SFLOAT_S8_UINT without mid-render-pass RT destruction.
+// D24_UNORM_S8_UINT as the host format of kD24S8: how the probe finds out how to
+// write any 24-bit depth exactly in the ownership transfers.
 
 #include "xenia/gpu/vulkan/d24s8_precision_probe.h"
 
-#include <atomic>
-#include <cassert>
 #include <cstdint>
 #include <cstdio>
-#include <fstream>
-#include <sstream>
-#include <string>
-#include <thread>
+#include <cstdlib>
 #include <vector>
 
 namespace {
 
 using namespace xe::gpu::vulkan;
 
-std::string ReadFileText(const std::string& path) {
-  std::ifstream ifs(path);
-  assert(ifs.is_open() && "Failed to open source file for contract test");
-  std::ostringstream oss;
-  oss << ifs.rdbuf();
-  return oss.str();
+#define CHECK(condition)                                               \
+  do {                                                                 \
+    if (!(condition)) {                                                \
+      std::fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #condition); \
+      std::exit(1);                                                    \
+    }                                                                  \
+  } while (0)
+
+// Rounds to the nearest, with the scaled depth first rounded up to
+// `fractional_bits` bits. The Adreno 8xx has 4 of them. The exact conversion is
+// the limit.
+uint32_t ConvertRoundedUp(float depth, uint32_t fractional_bits) {
+  const uint64_t one = uint64_t(1) << fractional_bits;
+  const double scaled = double(depth) * (double(0xFFFFFF) * double(one));
+  uint64_t fixed = uint64_t(scaled);
+  fixed += uint64_t(double(fixed) < scaled);
+  return uint32_t((fixed + (one >> 1)) >> fractional_bits);
 }
 
-void TestPromotionDecisionPolicy() {
-  // Triggers only on a PARTIAL PASS GPU (passed_unorm24_24bit=true,
-  // passed_bit_exact_aliasing=false) when vulkan_depth_unorm24 and auto
-  // fallback are enabled, user did not explicitly force unorm24, session is
-  // currently on D24_UNORM_S8_UINT, and promotion has not already run.
-  assert(ShouldScheduleLiveD24S8AliasingPromotion(
-      /*passed_unorm24_24bit=*/true,
-      /*passed_bit_exact_aliasing=*/false,
-      /*cvar_vulkan_depth_unorm24=*/true,
-      /*auto_aliasing_fallback_enabled=*/true,
-      /*user_explicitly_forced_unorm24=*/false,
-      /*currently_using_unorm24=*/true,
-      /*already_promoted=*/false));
-
-  // D16 / failed 24-bit probe -> never promote (already D32S8).
-  assert(!ShouldScheduleLiveD24S8AliasingPromotion(false, false, true, true,
-                                                   false, true, false));
-  // Full bit-exact GPU -> no promotion needed.
-  assert(!ShouldScheduleLiveD24S8AliasingPromotion(true, true, true, true,
-                                                   false, true, false));
-  // vulkan_depth_unorm24 disabled -> no promotion needed.
-  assert(!ShouldScheduleLiveD24S8AliasingPromotion(true, false, false, true,
-                                                   false, true, false));
-  // Auto fallback cvar disabled -> never promote.
-  assert(!ShouldScheduleLiveD24S8AliasingPromotion(true, false, true, false,
-                                                   false, true, false));
-  // Explicit per-game or CLI override -> respect user choice.
-  assert(!ShouldScheduleLiveD24S8AliasingPromotion(true, false, true, true,
-                                                   true, true, false));
-  // Already on D32_SFLOAT_S8 -> no promotion needed.
-  assert(!ShouldScheduleLiveD24S8AliasingPromotion(true, false, true, true,
-                                                   false, false, false));
-  // 1x per session guard -> never promote twice.
-  assert(!ShouldScheduleLiveD24S8AliasingPromotion(true, false, true, true,
-                                                   false, true, true));
+uint32_t ConvertExactly(float depth) {
+  return uint32_t(double(depth) * double(0xFFFFFF) + 0.5);
 }
 
-void TestLatchOneShotPromotion() {
-  D24S8FormatLatch latch;
-  assert(!latch.IsLocked());
-  assert(!latch.IsPromotedToD32SfloatS8());
-
-  // Calling PromoteToD32SfloatS8Once() before latching D24_UNORM_S8 locks
-  // directly to kD32SfloatS8Promoted and returns false (no existing D24S8 RTs
-  // to invalidate).
-  assert(!latch.PromoteToD32SfloatS8Once());
-  assert(latch.IsLocked());
-  assert(latch.IsPromotedToD32SfloatS8());
-  assert(!latch.LatchOrGet(true));
-
-  // Reset, then latch D32_SFLOAT_S8 directly -> promotion is a no-op.
-  latch.Reset();
-  assert(!latch.LatchOrGet(false));
-  assert(!latch.PromoteToD32SfloatS8Once());
-  assert(!latch.IsPromotedToD32SfloatS8());
-
-  // Reset, latch D24_UNORM_S8, then promote once to D32_SFLOAT_S8.
-  latch.Reset();
-  assert(latch.LatchOrGet(true));
-  assert(latch.IsLocked());
-  assert(!latch.IsPromotedToD32SfloatS8());
-  assert(latch.PeekOrEvaluate(true));
-
-  assert(latch.PromoteToD32SfloatS8Once());
-  assert(latch.IsLocked());
-  assert(latch.IsPromotedToD32SfloatS8());
-  assert(!latch.LatchOrGet(true));
-  assert(!latch.PeekOrEvaluate(true));
-
-  // Second promotion attempt MUST return false (1x per session).
-  assert(!latch.PromoteToD32SfloatS8Once());
-  assert(latch.IsPromotedToD32SfloatS8());
-
-  // Reset clears promotion cleanly for next title/session.
-  latch.Reset();
-  assert(!latch.IsLocked());
-  assert(!latch.IsPromotedToD32SfloatS8());
+// What the probe reads back from a device.
+template <typename Converter>
+std::vector<uint32_t> Probe(const Converter& converter) {
+  std::vector<uint32_t> words(2 * kUnorm24FragmentDepthSampleCount);
+  for (size_t i = 0; i < words.size(); ++i) {
+    // The upper 8 bits of the depth aspect are undefined.
+    words[i] = converter(GetUnorm24FragmentDepth(
+                   GetUnorm24FragmentDepthSample(i >> 1),
+                   (i & 1) ? 0u : UINT32_MAX)) |
+               uint32_t(i * 0x3Bu) << 24;
+  }
+  return words;
 }
 
-void TestLatchPromotionConcurrency() {
-  constexpr int kRounds = 1000;
-  constexpr int kThreads = 8;
-  D24S8FormatLatch latch;
-  for (int r = 0; r < kRounds; ++r) {
-    latch.Reset();
-    assert(latch.LatchOrGet(true));
-    std::atomic<int> ready{0};
-    std::atomic<bool> go{false};
-    std::atomic<int> winners{0};
-    std::vector<std::thread> threads;
-    threads.reserve(kThreads);
-    for (int t = 0; t < kThreads; ++t) {
-      threads.emplace_back([&]() {
-        ready.fetch_add(1, std::memory_order_acq_rel);
-        while (!go.load(std::memory_order_acquire)) {
-          std::this_thread::yield();
-        }
-        if (latch.PromoteToD32SfloatS8Once()) {
-          winners.fetch_add(1, std::memory_order_acq_rel);
-        }
-        assert(!latch.LatchOrGet(true));
-        assert(latch.IsPromotedToD32SfloatS8());
-      });
+template <typename Converter>
+uint32_t FindStart(const Converter& converter) {
+  const std::vector<uint32_t> words = Probe(converter);
+  return FindUnorm24RoundUpStart(words.data(), words.size());
+}
+
+template <typename Converter>
+uint32_t CountInexact(const Converter& converter, uint32_t round_up_start,
+                      uint32_t step = 1) {
+  uint32_t inexact = 0;
+  for (uint32_t n24 = 0; n24 <= 0xFFFFFFu; n24 += step) {
+    inexact +=
+        converter(GetUnorm24FragmentDepth(n24, round_up_start)) != n24;
+  }
+  return inexact;
+}
+
+void TestAdreno8xx() {
+  const auto adreno = [](float depth) {
+    return ConvertRoundedUp(depth, 4);
+  };
+  // Counted on Adreno 825 with the start for the exact conversion.
+  CHECK(CountInexact(adreno, kUnorm24ExactRoundUpStart) == 1048575u);
+  CHECK(adreno(GetUnorm24FragmentDepth(0x800000u, kUnorm24ExactRoundUpStart)) ==
+        0x800001u);
+  CHECK(adreno(GetUnorm24FragmentDepth(0x8FFFFEu, kUnorm24ExactRoundUpStart)) ==
+        0x8FFFFFu);
+  CHECK(FindStart(adreno) == 0x900000u);
+  CHECK(CountInexact(adreno, 0x900000u) == 0u);
+}
+
+void TestExactConversion() {
+  CHECK(FindStart(ConvertExactly) == kUnorm24ExactRoundUpStart);
+  CHECK(CountInexact(ConvertExactly, kUnorm24ExactRoundUpStart) == 0u);
+}
+
+void TestEveryFractionalBitCount() {
+  for (uint32_t bits = kUnorm24MinFractionalBits;
+       bits <= kUnorm24MaxFractionalBits; ++bits) {
+    const auto converter = [bits](float depth) {
+      return ConvertRoundedUp(depth, bits);
+    };
+    const uint32_t start = FindStart(converter);
+    CHECK(start != 0u);
+    CHECK(CountInexact(converter, start, 5) == 0u);
+    for (int64_t n24 = int64_t(start) - 0x1000; n24 < int64_t(start) + 0x1000;
+         ++n24) {
+      if (n24 >= 0 && n24 <= 0xFFFFFF) {
+        CHECK(converter(GetUnorm24FragmentDepth(uint32_t(n24), start)) ==
+              uint32_t(n24));
+      }
     }
-    while (ready.load(std::memory_order_acquire) < kThreads) {
-      std::this_thread::yield();
-    }
-    go.store(true, std::memory_order_release);
-    for (auto& th : threads) {
-      th.join();
-    }
-    assert(winners.load(std::memory_order_acquire) == 1);
   }
 }
 
-void TestSourceContracts(const std::string& cpp_root) {
-  const std::string vrtc_h = ReadFileText(
-      cpp_root + "/xenia/src/xenia/gpu/vulkan/vulkan_render_target_cache.h");
-  const std::string vrtc_cc = ReadFileText(
-      cpp_root + "/xenia/src/xenia/gpu/vulkan/vulkan_render_target_cache.cc");
-  const std::string vpc_h = ReadFileText(
-      cpp_root + "/xenia/src/xenia/gpu/vulkan/vulkan_pipeline_cache.h");
-  const std::string vpc_cc = ReadFileText(
-      cpp_root + "/xenia/src/xenia/gpu/vulkan/vulkan_pipeline_cache.cc");
-  const std::string vcp_h = ReadFileText(
-      cpp_root + "/xenia/src/xenia/gpu/vulkan/vulkan_command_processor.h");
-  const std::string vcp_cc = ReadFileText(
-      cpp_root + "/xenia/src/xenia/gpu/vulkan/vulkan_command_processor.cc");
-
-  assert(vrtc_h.find("DECLARE_bool(vulkan_depth_unorm24_auto_aliasing_fallback);") !=
-         std::string::npos);
-  assert(vrtc_cc.find("vulkan_depth_unorm24_auto_aliasing_fallback, true,") !=
-         std::string::npos);
-  assert(vrtc_h.find("HasPendingDepthUnorm24AliasingPromotion()") !=
-         std::string::npos);
-  assert(vrtc_h.find("ApplyPendingDepthUnorm24AliasingPromotion()") !=
-         std::string::npos);
-  assert(vrtc_cc.find("ShouldScheduleLiveD24S8AliasingPromotion(") !=
-         std::string::npos);
-  assert(vrtc_cc.find("PromoteToD32SfloatS8Once()") != std::string::npos);
-  assert(vrtc_cc.find("from_game_config()") != std::string::npos);
-
-  assert(vpc_h.find("void InvalidateDepthUnorm24Pipelines();") !=
-         std::string::npos);
-  assert(vpc_cc.find("void VulkanPipelineCache::InvalidateDepthUnorm24Pipelines()") !=
-         std::string::npos);
-  // Onda 2 (5385dc6f3 + 94f5defc1): PipelineDescription::kVersion bumped once
-  // for depth_float24_convert.
-  assert(vpc_h.find("kVersion = 0x20261216") != std::string::npos);
-
-  // Safe boundary check in EndSubmission: never recreate RTs mid-render-pass.
-  assert(vcp_h.find("ApplyPendingDepthUnorm24AliasingPromotion()") !=
-         std::string::npos);
-  assert(vcp_cc.find("!submission_open_ && !in_render_pass_ && !scratch_buffer_used_") !=
-         std::string::npos);
-  assert(vcp_cc.find("pipeline_cache_->InvalidateDepthUnorm24Pipelines()") !=
-         std::string::npos);
+void TestInexactFormats() {
+  CHECK(FindStart([](float depth) {
+          return uint32_t(double(depth) * 65535.0 + 0.5) << 8;
+        }) == 0u);
+  CHECK(FindStart([](float depth) {
+          return uint32_t(double(depth) * double(0x7FFFFF) + 0.5) << 1;
+        }) == 0u);
+  // Truncating conversion.
+  CHECK(FindStart([](float depth) {
+          return uint32_t(double(depth) * double(0xFFFFFF));
+        }) == 0u);
+  std::vector<uint32_t> words = Probe(ConvertExactly);
+  CHECK(FindUnorm24RoundUpStart(nullptr, words.size()) == 0u);
+  CHECK(FindUnorm24RoundUpStart(words.data(), words.size() - 1) == 0u);
+  // A single wrong value among those that the start selects.
+  words[2 * (kUnorm24FragmentDepthSampleCount - 1) + 1] ^= 1u;
+  CHECK(FindUnorm24RoundUpStart(words.data(), words.size()) == 0u);
 }
 
 }  // namespace
 
-int main(int argc, char** argv) {
-  TestPromotionDecisionPolicy();
-  TestLatchOneShotPromotion();
-  TestLatchPromotionConcurrency();
-  if (argc > 1) {
-    TestSourceContracts(argv[1]);
-  }
+int main() {
+  TestAdreno8xx();
+  TestExactConversion();
+  TestEveryFractionalBitCount();
+  TestInexactFormats();
   std::printf("d24s8_precision_probe_test: PASS\n");
   return 0;
 }

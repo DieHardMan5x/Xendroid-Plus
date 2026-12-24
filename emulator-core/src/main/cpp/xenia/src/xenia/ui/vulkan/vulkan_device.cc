@@ -1780,6 +1780,8 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
   XE_UI_VULKAN_LIMIT(maxGeometryInputComponents)
   XE_UI_VULKAN_LIMIT(maxGeometryOutputComponents)
   XE_UI_VULKAN_LIMIT(maxFragmentInputComponents)
+  XE_UI_VULKAN_LIMIT(maxFragmentOutputAttachments)
+  XE_UI_VULKAN_LIMIT(maxFragmentDualSrcAttachments)
   XE_UI_VULKAN_LIMIT(maxFragmentCombinedOutputResources)
   XE_UI_VULKAN_LIMIT(maxSamplerAnisotropy)
   XE_UI_VULKAN_LIMIT(timestampPeriod)
@@ -1791,6 +1793,7 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
   XE_UI_VULKAN_LIMIT(minStorageBufferOffsetAlignment)
   XE_UI_VULKAN_LIMIT(maxFramebufferWidth)
   XE_UI_VULKAN_LIMIT(maxFramebufferHeight)
+  XE_UI_VULKAN_LIMIT(maxColorAttachments)
   XE_UI_VULKAN_ENUM_LIMIT(framebufferColorSampleCounts, SampleCountFlags)
   XE_UI_VULKAN_ENUM_LIMIT(framebufferDepthSampleCounts, SampleCountFlags)
   XE_UI_VULKAN_ENUM_LIMIT(framebufferStencilSampleCounts, SampleCountFlags)
@@ -1886,6 +1889,7 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
           "drawn raw (vulkan_mali_32bit_index_indirection)");
     }
     XE_UI_VULKAN_FEATURE(independentBlend)
+    XE_UI_VULKAN_FEATURE(dualSrcBlend)
     XE_UI_VULKAN_FEATURE(geometryShader)
     XE_UI_VULKAN_FEATURE(tessellationShader)
     XE_UI_VULKAN_FEATURE(sampleRateShading)

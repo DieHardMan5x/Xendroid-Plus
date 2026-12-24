@@ -2,11 +2,15 @@
 // Mali/PanVK): TBDR pass-boundary early submit gate, SubmitWorker in-flight
 // suppression, adaptive draw threshold, Mali <= 30/s cap, and PanVK quirks.
 
+#include <algorithm>
 #include <cassert>
 #include <cstdint>
 #include <fstream>
 #include <sstream>
 #include <string>
+
+#define XENIA_GPU_DRAW_CUTS_PURE_LOGIC_ONLY
+#include "xenia/gpu/vulkan/vulkan_command_processor.h"
 
 #include "xenia/gpu/vulkan/tbdr_early_submit.h"
 #include "xenia/gpu/vulkan/vulkan_driver_quirks.h"
@@ -20,7 +24,9 @@ std::string ReadSourceFile(const char* rel_path) {
   assert(f.is_open() && "Failed to open source file");
   std::ostringstream ss;
   ss << f.rdbuf();
-  return ss.str();
+  std::string source = ss.str();
+  source.erase(std::remove(source.begin(), source.end(), '\r'), source.end());
+  return source;
 }
 
 // From the signature to the closing brace in the first column.
@@ -139,6 +145,63 @@ void TestDrawLimitDependsOnNeitherQueueNorPass() {
   assert(!ShouldSubmitAtDrawLimit(in));
   in.last_mid_frame_submit_ns = in.now_ns - 40'000'000ULL;
   assert(ShouldSubmitAtDrawLimit(in));
+}
+
+// One second of a game that kicks 12 primary buffers a frame at 60 fps, a swap
+// after the last: its submissions in the middle of a frame, and those of the
+// buffers with something for the CPU to read (one a frame, or none).
+struct KickedSecond {
+  uint32_t submissions = 0;
+  uint32_t read_by_cpu = 0;
+};
+KickedSecond PlayKickedSecond(bool is_mali_or_panvk, bool cpu_reads) {
+  constexpr uint32_t kBuffers = 12u;
+  constexpr uint32_t kFrames = 60u;
+  KickedSecond second;
+  TbdrEarlySubmitInput in;
+  in.is_mali_or_panvk = is_mali_or_panvk;
+  for (uint32_t i = 0; i < kFrames * kBuffers; ++i) {
+    in.now_ns =
+        5'000'000'000ULL + i * (1'000'000'000ULL / (kFrames * kBuffers));
+    const uint32_t buffer = i % kBuffers;
+    if (buffer == kBuffers - 1u) {
+      in.submission_open = false;  // Ended by the swap.
+      assert(!ShouldSubmitAtPrimaryBufferEnd(in, cpu_reads));
+      continue;
+    }
+    in.submission_open = true;
+    const bool has_output_for_cpu = cpu_reads && buffer == 5u;
+    if (ShouldSubmitAtPrimaryBufferEnd(in, has_output_for_cpu)) {
+      in.last_mid_frame_submit_ns = in.now_ns;
+      ++second.submissions;
+      second.read_by_cpu += has_output_for_cpu;
+    }
+  }
+  return second;
+}
+
+void TestPrimaryBufferEnd() {
+  // Mali and PanVK: 30 a second here too, the rest waits for the next one.
+  KickedSecond second = PlayKickedSecond(true, false);
+  assert(second.submissions > 0u);
+  assert(second.submissions <= kMaliPanvkMaxMidFrameSubmitsPerSec);
+  // But never what the CPU reads: the ring may stay empty until it has it.
+  second = PlayKickedSecond(true, true);
+  assert(second.read_by_cpu == 60u);
+  assert(second.submissions <= 60u + kMaliPanvkMaxMidFrameSubmitsPerSec);
+
+  // The others submit every buffer, whatever is in it.
+  assert(PlayKickedSecond(false, false).submissions == 60u * 11u);
+  assert(PlayKickedSecond(false, true).submissions == 60u * 11u);
+
+  // Where the submission can't be ended, the CPU doesn't change that.
+  for (int reason = 0; reason < 2; ++reason) {
+    TbdrEarlySubmitInput in = ReadyInput(128u, 0u);
+    assert(ShouldSubmitAtPrimaryBufferEnd(in, true));
+    (reason ? in.scratch_buffer_used : in.can_end_immediately) = reason != 0;
+    assert(!ShouldSubmitAtPrimaryBufferEnd(in, true));
+    assert(!ShouldSubmitAtPrimaryBufferEnd(in, false));
+  }
 }
 
 // The completed submission is only known as of the last query of the fences.
@@ -314,6 +377,46 @@ void TestSourceContracts() {
          std::string::npos);
   assert(issue_draw_body.find("!early_submit_pending_") == std::string::npos);
 
+  // How many submissions the limit of draws after a drain is for, as told to
+  // the user.
+  const size_t drained_draws_pos =
+      cp_cc.find("    vulkan_drained_submission_draws, ");
+  assert(drained_draws_pos != std::string::npos);
+  assert(cp_cc
+             .substr(drained_draws_pos,
+                     cp_cc.find("\"GPU\");", drained_draws_pos) -
+                         drained_draws_pos)
+             .find("for the first " +
+                   std::to_string(
+                       xe::gpu::draw_cuts::kDrainedSubmissionPrimeWindow) +
+                   " submissions after") != std::string::npos);
+
+  // The end of a primary buffer keeps to the 30 a second of Mali, except for
+  // each kind of output the guest's CPU gets from a submission.
+  const std::string primary_buffer_end = FunctionBody(
+      cp_cc, "void VulkanCommandProcessor::OnPrimaryBufferEnd() {");
+  assert(primary_buffer_end.find("ShouldSubmitAtPrimaryBufferEnd(") !=
+         std::string::npos);
+  assert(primary_buffer_end.find("SubmissionHasOutputForCpu()") !=
+         std::string::npos);
+  const std::string output_for_cpu = FunctionBody(
+      cp_cc,
+      "bool VulkanCommandProcessor::SubmissionHasOutputForCpu() const {");
+  for (const char* output :
+       {"uma_readbacks_in_submission_", "memexport_readbacks_in_submission_",
+        "memexport_last_submission_", "submission_work_.resolves",
+        "has_pending_resolve_batch()", "zpd_pending_retire_handle_",
+        "viz_pending_resolves_"}) {
+    assert(output_for_cpu.find(output) != std::string::npos);
+  }
+  // The cap on render passes is what drivers can take: no rate holds it back.
+  const std::string pass_cap = FunctionBody(
+      cp_cc,
+      "void VulkanCommandProcessor::MaybeSplitSubmissionForRenderPasses() {");
+  assert(pass_cap.find("ShouldSplitSubmissionForRenderPasses(") !=
+         std::string::npos);
+  assert(pass_cap.find("GetEarlySubmitInput(") == std::string::npos);
+
   // A wait is owed to the draws it waited for, not to those recorded since.
   const std::string check_completion = FunctionBody(
       cp_cc,
@@ -373,6 +476,7 @@ int main() {
   TestAdaptiveThresholdFormula();
   TestWaitIsOwedToUnfinishedDraws();
   TestDrawLimitDependsOnNeitherQueueNorPass();
+  TestPrimaryBufferEnd();
   TestFencesAreQueriedOnlyWhenTheQueueDecides();
   TestTbdrPassBoundaryGateAndRateCap();
   TestMaliPanvkQuirksClassification();

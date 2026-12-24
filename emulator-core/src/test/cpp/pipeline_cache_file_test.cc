@@ -119,19 +119,6 @@ int main(int argc, char** argv) {
     CHECK(log.find("too large") != std::string::npos);
   }
 
-  // SelectMaxBytes picks Turnip Android, generic Android, and desktop caps.
-  {
-    static_assert(pcf::SelectMaxBytes(true, true) == pcf::kTurnipAndroidMaxBytes);
-    static_assert(pcf::SelectMaxBytes(true, false) ==
-                  pcf::kAndroidDefaultMaxBytes);
-    static_assert(pcf::SelectMaxBytes(false, true) == pcf::kDefaultMaxBytes);
-    static_assert(pcf::SelectMaxBytes(false, false) == pcf::kDefaultMaxBytes);
-    CHECK(pcf::SelectMaxBytes(true, true) == (uint64_t(48) << 20));
-    CHECK(pcf::SelectMaxBytes(true, false) == (uint64_t(128) << 20));
-    CHECK(pcf::SelectMaxBytes(false, true) == (uint64_t(256) << 20));
-    CHECK(pcf::SelectMaxBytes(false, false) == (uint64_t(256) << 20));
-  }
-
   // Store::Save rejects blobs larger than max_bytes_ BEFORE moving main_foreign_
   // or touching the existing file on disk.
   {

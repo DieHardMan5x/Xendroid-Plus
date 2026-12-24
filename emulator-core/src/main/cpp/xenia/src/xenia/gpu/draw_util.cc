@@ -469,6 +469,40 @@ void GetHostViewportInfo(GetViewportInfoArgs* XE_RESTRICT args,
     offset_add_xy[0] += 0.5f;
     offset_add_xy[1] += 0.5f;
   }
+  // The bounds are around the offset in guest pixels.
+  float bounds_offset_add_xy[] = {offset_add_xy[0], offset_add_xy[1]};
+  // Only scale the whole pixel part of the viewport offset. Keep the Xenos
+  // sample offset in host pixels since the programmed sample positions don't
+  // scale (has207/xenia-edge; what titles add, sample_locations_logic.h).
+  if (args->xenos_sample_positions &&
+      args->msaa_samples != xenos::MsaaSamples::k1X &&
+      (args->draw_resolution_scale_x > 1 ||
+       args->draw_resolution_scale_y > 1)) {
+    float offset_fraction_xy[2];
+    for (uint32_t i = 0; i < 2; ++i) {
+      float offset_axis = offset_base_xy[i] + offset_add_xy[i];
+      offset_fraction_xy[i] = offset_axis - std::floor(offset_axis) - 0.5f;
+    }
+    const bool is_4x = args->msaa_samples >= xenos::MsaaSamples::k4X;
+    const int8_t(*sample_positions)[2] =
+        is_4x ? kXenosSamplePositions4x : kXenosSamplePositions2x;
+    const uint32_t sample_count = is_4x ? 4 : 2;
+    for (uint32_t i = 0; i < sample_count; ++i) {
+      if (offset_fraction_xy[0] ==
+              float(sample_positions[i][0]) * (1.0f / 16.0f) &&
+          offset_fraction_xy[1] ==
+              float(sample_positions[i][1]) * (1.0f / 16.0f)) {
+        for (uint32_t j = 0; j < 2; ++j) {
+          uint32_t axis_resolution_scale =
+              j ? args->draw_resolution_scale_y : args->draw_resolution_scale_x;
+          offset_add_xy[j] -= offset_fraction_xy[j] *
+                              float(axis_resolution_scale - 1) /
+                              float(axis_resolution_scale);
+        }
+        break;
+      }
+    }
+  }
 
   // The maximum value is at least the maximum host render target size anyway -
   // and a guest pixel is always treated as a whole with resolution scaling.
@@ -534,13 +568,14 @@ void GetHostViewportInfo(GetViewportInfoArgs* XE_RESTRICT args,
       uint32_t axis_resolution_scale =
           i ? args->draw_resolution_scale_y : args->draw_resolution_scale_x;
       float offset_axis = offset_base_xy[i] + offset_add_xy[i];
+      float bounds_offset_axis = offset_base_xy[i] + bounds_offset_add_xy[i];
       float scale_axis = scale_xy[i];
       float scale_axis_abs = std::abs(scale_xy[i]);
       float axis_max_unscaled_float = float(xy_max_unscaled[i]);
       int32_t axis_1_int = int32_t(std::floor(xe::clamp_float(
-          offset_axis + scale_axis_abs, 0.0f, axis_max_unscaled_float)));
+          bounds_offset_axis + scale_axis_abs, 0.0f, axis_max_unscaled_float)));
       int32_t axis_0_int = int32_t(std::floor(
-          xe::clamp_float(offset_axis - scale_axis_abs,
+          xe::clamp_float(bounds_offset_axis - scale_axis_abs,
                           float(axis_1_int) - axis_max_unscaled_float,
                           axis_max_unscaled_float)));
       uint32_t axis_extent_int =

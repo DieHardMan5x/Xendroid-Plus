@@ -25,6 +25,7 @@
 #include "xenia/base/math.h"
 #include "xenia/base/string_buffer.h"
 #include "xenia/base/threading.h"
+#include "xenia/gpu/alpha_7e3_companion.h"
 #include "xenia/gpu/gpu_flags.h"
 #include "xenia/gpu/gpu_rb_vfetch_helpers.h"
 #include "xenia/gpu/gpu_spirv_wave7_helpers.h"
@@ -278,6 +279,23 @@ DEFINE_bool(
     "shader for Fable II (4D5307F1) or globally when enabled, fixing multipass "
     "terrain depth-equal seams.",
     "GPU");
+
+DEFINE_bool(
+    vulkan_float24_ps_sample_shading, true,
+    "With MSAA, run the pixel shaders that convert the depth to float24 once "
+    "per sample. Off: once per pixel, with the depth of its center in all the "
+    "samples. Faster, less exact at the edges (Fable II).",
+    "Vulkan");
+DEFINE_bool(
+    vulkan_float24_substitute_sample_shading, true,
+    "vulkan_float24_ps_sample_shading for the draws that only write depth.",
+    "Vulkan");
+DEFINE_bool(
+    vulkan_float24_conservative_depth, false,
+    "Tell the GPU that the float24 depth is never greater than the one "
+    "rasterized also with the sample shading off. It's not always so with "
+    "MSAA: blue and white bands in Fable II.",
+    "Vulkan");
 
 DEFINE_bool(
     vulkan_shared_memory_bda, false,
@@ -640,6 +658,8 @@ void SpirvShaderTranslator::Reset() {
   var_main_fsi_color_written_ = spv::NoResult;
   std::fill(output_fragment_data_.begin(), output_fragment_data_.end(),
             spv::NoResult);
+  output_fragment_alpha_7e3_.fill(spv::NoResult);
+  output_fragment_data_rt0_blend_source_ = spv::NoResult;
   output_or_var_fragment_depth_ = spv::NoResult;
   output_fragment_depth_ = spv::NoResult;
   main_fbo_depth_unbiased_ = spv::NoResult;
@@ -864,9 +884,15 @@ void SpirvShaderTranslator::StartTranslation() {
        type_uint2_},
       {"edram_stencil_back", offsetof(SystemConstants, edram_stencil_back),
        type_uint2_},
-      {"edram_rt_base_dwords_scaled",
-       offsetof(SystemConstants, edram_rt_base_dwords_scaled), type_uint4_},
-      {"edram_rt_format_flags",
+      UsesColorAlphaExpBias()
+          ? SystemConstant{"color_alpha_exp_bias",
+                           offsetof(SystemConstants, color_alpha_exp_bias),
+                           type_float4_}
+          : SystemConstant{"edram_rt_base_dwords_scaled",
+                           offsetof(SystemConstants,
+                                    edram_rt_base_dwords_scaled),
+                           type_uint4_},
+      {UsesColorUnormMax() ? "color_unorm_max" : "edram_rt_format_flags",
        offsetof(SystemConstants, edram_rt_format_flags), type_uint4_},
       {"edram_rt_blend_factors_ops",
        offsetof(SystemConstants, edram_rt_blend_factors_ops), type_uint4_},
@@ -1680,12 +1706,14 @@ std::vector<uint8_t> SpirvShaderTranslator::CompleteTranslation() {
       // the DXBC backend. Under MSAA, only emit DepthLess when per-sample
       // shading is guaranteed; evaluating gl_FragCoord.z at pixel center can
       // exceed a deeper sample's depth and cause early-Z to drop it.
-      if (wave7_spirv::ShouldEmitFloat24DepthLessMode(
+      // The same goes for the sample shading turned off by the configuration.
+      if ((IsFloat24SampleShadingAllowed() ||
+           cvars::vulkan_float24_conservative_depth) &&
+          wave7_spirv::ShouldEmitFloat24DepthLessMode(
               current_shader().writes_depth(), DSV_IsApplyingPolygonOffset(),
               GetSpirvShaderModification().pixel.depth_stencil_mode ==
                   Modification::DepthStencilMode::kFloat24Truncating,
-              IsSampleRate(), features_.sample_rate_shading,
-              bool(cvars::vulkan_float24_conservative_depth))) {
+              IsSampleRate(), features_.sample_rate_shading)) {
         builder_->addExecutionMode(function_main_, spv::ExecutionModeDepthLess);
       }
     }
@@ -4278,7 +4306,8 @@ void SpirvShaderTranslator::StartFragmentShaderBeforeMain() {
   // Scaled pixel memexport also needs XY to suppress duplicate host exports.
   bool need_frag_coord =
       edram_fragment_shader_interlock_ || param_gen_needed || IsSampleRate() ||
-      DSV_IsWritingFloat24Depth() || DSV_IsApplyingPolygonOffset() ||
+      (DSV_IsWritingFloat24Depth() && !current_shader().writes_depth()) ||
+      DSV_IsApplyingPolygonOffset() ||
       IsGuestPixelCenterVertexFetchNeeded() ||
       IsHostPixelTextureFetchCoordNeeded() ||
       (current_shader().memexport_eM_written() &&
@@ -4346,11 +4375,19 @@ void SpirvShaderTranslator::StartFragmentShaderBeforeMain() {
     if (!edram_fragment_shader_interlock_) {
       std::fill(output_fragment_data_.begin(), output_fragment_data_.end(),
                 spv::NoResult);
+      output_fragment_alpha_7e3_.fill(spv::NoResult);
+      output_fragment_data_rt0_blend_source_ = spv::NoResult;
       static const char* const kFragmentDataOutputNames[] = {
           "xe_out_fragment_data_0",
           "xe_out_fragment_data_1",
           "xe_out_fragment_data_2",
           "xe_out_fragment_data_3",
+      };
+      static const char* const kFragmentAlpha7e3OutputNames[] = {
+          "xe_out_fragment_alpha_7e3_0",
+          "xe_out_fragment_alpha_7e3_1",
+          "xe_out_fragment_alpha_7e3_2",
+          "xe_out_fragment_alpha_7e3_3",
       };
       // Only create outputs for color targets that are both written by the
       // shader and actually bound in the render pass.
@@ -4374,6 +4411,31 @@ void SpirvShaderTranslator::StartFragmentShaderBeforeMain() {
         builder_->addDecoration(output_fragment_data_rt,
                                 spv::DecorationInvariant);
         main_interface_.push_back(output_fragment_data_rt);
+        if (shader_modification.pixel.alpha_7e3_companions &
+            (UINT32_C(1) << color_target_index)) {
+          spv::Id output_alpha_7e3 = builder_->createVariable(
+              spv::NoPrecision, spv::StorageClassOutput, type_float4_,
+              kFragmentAlpha7e3OutputNames[color_target_index]);
+          output_fragment_alpha_7e3_[color_target_index] = output_alpha_7e3;
+          builder_->addDecoration(
+              output_alpha_7e3, spv::DecorationLocation,
+              int(alpha_7e3::GetCompanionLocation(color_target_index)));
+          builder_->addDecoration(output_alpha_7e3, spv::DecorationInvariant);
+          main_interface_.push_back(output_alpha_7e3);
+        }
+      }
+      if (shader_modification.pixel.rt0_dual_source_blend &&
+          output_fragment_data_[0] != spv::NoResult) {
+        output_fragment_data_rt0_blend_source_ = builder_->createVariable(
+            spv::NoPrecision, spv::StorageClassOutput, type_float4_,
+            "xe_out_fragment_data_0_blend_source");
+        builder_->addDecoration(output_fragment_data_rt0_blend_source_,
+                                spv::DecorationLocation, 0);
+        builder_->addDecoration(output_fragment_data_rt0_blend_source_,
+                                spv::DecorationIndex, 1);
+        builder_->addDecoration(output_fragment_data_rt0_blend_source_,
+                                spv::DecorationInvariant);
+        main_interface_.push_back(output_fragment_data_rt0_blend_source_);
       }
     }
   }
@@ -6676,7 +6738,7 @@ spv::Id SpirvShaderTranslator::PWLGammaToLinear(
 
 spv::Id SpirvShaderTranslator::LinearToPWLGamma(
     SpirvBuilder* builder_, spv::Id linear, bool pre_saturated,
-    spv::Id ext_inst_glsl_std_450_) {
+    spv::Id ext_inst_glsl_std_450_, bool round_to_10_bits) {
   spv::Id value_type = builder_->getTypeId(linear);
   assert_true(builder_->isFloatType(builder_->getScalarTypeId(value_type)));
   bool is_vector = builder_->isVectorType(value_type);
@@ -6694,6 +6756,28 @@ spv::Id SpirvShaderTranslator::LinearToPWLGamma(
     linear = builder_->createTriBuiltinCall(
         value_type, ext_inst_glsl_std_450_, GLSLstd450NClamp, linear,
         const_vector_0, builder_->smearFloatConstant(1.0f, value_type));
+  }
+
+  if (round_to_10_bits) {
+    const spv::Op value_times_scalar_opcode =
+        is_vector ? spv::OpVectorTimesScalar : spv::OpFMul;
+    spv::Id uint_type = builder_->makeUintType(32);
+    if (is_vector) {
+      uint_type = builder_->makeVectorType(uint_type, num_components);
+    }
+    const spv::Id linear10 = builder_->createUnaryOp(
+        spv::OpConvertFToU, uint_type,
+        builder_->createNoContractionBinOp(
+            spv::OpFAdd, value_type,
+            builder_->createNoContractionBinOp(
+                value_times_scalar_opcode, value_type, linear,
+                builder_->makeFloatConstant(1023.0f)),
+            builder_->smearFloatConstant(0.5f, value_type)));
+    return builder_->createNoContractionBinOp(
+        value_times_scalar_opcode, value_type,
+        builder_->createUnaryOp(spv::OpConvertUToF, value_type,
+                                Linear10ToPWLGamma8(*builder_, linear10)),
+        builder_->makeFloatConstant(1.0f / 255.0f));
   }
 
   spv::Id is_piece_at_least_3 = builder_->createBinOp(
@@ -6740,6 +6824,34 @@ spv::Id SpirvShaderTranslator::LinearToPWLGamma(
                                                  linear, scale)),
           builder_->makeFloatConstant(1.0f / 255.0f)),
       offset);
+}
+
+spv::Id SpirvShaderTranslator::Linear10ToPWLGamma8(SpirvBuilder& builder,
+                                                   spv::Id linear) {
+  const spv::Id type = builder.getTypeId(linear);
+  const int num_components = builder.getNumTypeComponents(type);
+  const spv::Id bool_type =
+      num_components > 1
+          ? builder.makeVectorType(builder.makeBoolType(), num_components)
+          : builder.makeBoolType();
+  // The slope halves at 64, 128 and 512, dropping the fraction.
+  const auto piece = [&](uint32_t shift, uint32_t offset) {
+    return builder.createBinOp(
+        spv::OpIAdd, type,
+        builder.createBinOp(spv::OpShiftRightLogical, type, linear,
+                            builder.smearUintConstant(shift, type)),
+        builder.smearUintConstant(offset, type));
+  };
+  const auto is_below = [&](uint32_t threshold) {
+    return builder.createBinOp(spv::OpULessThan, bool_type, linear,
+                               builder.smearUintConstant(threshold, type));
+  };
+  spv::Id gamma = piece(3, 128);
+  gamma = builder.createTriOp(spv::OpSelect, type, is_below(512), piece(2, 64),
+                              gamma);
+  gamma = builder.createTriOp(spv::OpSelect, type, is_below(128), piece(1, 32),
+                              gamma);
+  return builder.createTriOp(spv::OpSelect, type, is_below(64), linear, gamma);
 }
 
 }  // namespace gpu

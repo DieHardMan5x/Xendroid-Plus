@@ -587,12 +587,6 @@ void CommandProcessor::Shutdown() {
   ShutdownPm4IbCache();
   ShutdownStrictZpdReadWatch();
 
-  if (pm4_nop_skip_stats_.skipped_runs > 0) {
-    XELOGI("GPU CP: skipped {} Type-2/zero NOP runs ({} words total)",
-           pm4_nop_skip_stats_.skipped_runs,
-           pm4_nop_skip_stats_.skipped_words);
-  }
-
   cpu_hint_last_swap_ns_.store(0, std::memory_order_relaxed);
   if (kernel_state_ && kernel_state_->guest_scheduler()) {
     kernel_state_->guest_scheduler()->TickAdpfHint(false, 0);
@@ -1020,6 +1014,8 @@ void CommandProcessor::FrameStatsEndSwap(uint64_t begin_ns) {
   s.last_swap_ns = now;
   if (!s.last_report_ns) {
     s.last_report_ns = now;
+    // Also counted while there is no report.
+    s.nop_skips = Pm4NopSkipStats();
   } else if (now - s.last_report_ns >= 1000000000ull && s.frames) {
     const double f = static_cast<double>(s.frames);
     const double iv_denom =
@@ -1028,12 +1024,14 @@ void CommandProcessor::FrameStatsEndSwap(uint64_t begin_ns) {
         "GpuFrame: {} frames, interval avg={:.1f}ms max={:.1f}ms | per frame: "
         "exec={:.1f}ms draws={:.0f} draw={:.1f}ms swap={:.1f}ms "
         "stall={:.1f}ms | wait_reg_mem unmet={:.1f} waited={:.1f}ms | "
-        "intervals >37ms={} >50ms={} >70ms={}",
+        "intervals >37ms={} >50ms={} >70ms={} | "
+        "nops skipped={:.0f} in {:.1f} runs",
         s.frames, s.interval_ns / iv_denom / 1e6, s.interval_max_ns / 1e6,
         s.exec_ns / f / 1e6, s.draws / f, s.draw_ns / f / 1e6,
         s.swap_ns / f / 1e6, s.stall_ns / f / 1e6, s.wait_reg_mem_unmet / f,
         s.wait_reg_mem_ns / f / 1e6, s.long_intervals[0], s.long_intervals[1],
-        s.long_intervals[2]);
+        s.long_intervals[2], s.nop_skips.skipped_words / f,
+        s.nop_skips.skipped_runs / f);
     const uint64_t keep_swap = s.last_swap_ns;
     s = FrameTimeStats();
     s.last_swap_ns = keep_swap;
@@ -1047,7 +1045,7 @@ void CommandProcessor::ResetFrameStatsAfterResume() {
   frame_hint_wait_ns_ = 0;
   frame_hint_last_swap_ns_ = 0;
   cpu_hint_last_swap_ns_.store(0, std::memory_order_relaxed);
-  pending_presentation_throttle_ = false;
+  swap_throttle_.Reset();
   host_frame_last_swap_ns_ = 0;
   arbiter_gpu_cpu_ns_ = 0;
   prime_core_arbiter_.Reset();
@@ -2269,10 +2267,7 @@ void CommandProcessor::WorkerThreadMain() {
       NotifyGuestGpuProgress();
     }
 
-    if (pending_presentation_throttle_) {
-      pending_presentation_throttle_ = false;
-      ThrottlePresentation();
-    }
+    swap_throttle_.AfterDrain([this] { ThrottlePresentation(); });
 
     // FIXME: We're supposed to process the WAIT_UNTIL register at this point,
     // but no games seem to actually use it.
@@ -2304,12 +2299,16 @@ void CommandProcessor::Pause() {
   // additionally require WaitForWorkerParkedForCheckpoint().
   auto fence = std::make_shared<threading::Fence>();
   CallInThread([this, fence, resume_count]() {
-    AwaitHeldSignalsAndMemexport();
-    // Allow backends (e.g. Vulkan async Submit Worker) to drain all queued
-    // submissions BEFORE signalling Pause() completion and parking on
-    // pause_resume_event_, eliminating concurrent vkQueueSubmit / replay races
-    // during onPause, surface recreation, or savestate Save/Load.
-    OnPause();
+    {
+      HostWaitScope reason(blocking_packet_telemetry_.host_wait,
+                           kHostWaitReasonPause);
+      AwaitHeldSignalsAndMemexport();
+      // Allow backends (e.g. Vulkan async Submit Worker) to drain all queued
+      // submissions BEFORE signalling Pause() completion and parking on
+      // pause_resume_event_, eliminating concurrent vkQueueSubmit / replay
+      // races during onPause, surface recreation, or savestate Save/Load.
+      OnPause();
+    }
     ClearMarkPauseYield();
     bool should_park = false;
     {
@@ -2339,16 +2338,14 @@ void CommandProcessor::Pause() {
   });
 
   if (!fence->WaitFor(std::chrono::milliseconds(1000))) {
-    const BlockingPacketTelemetry telem = SnapshotBlockingPacketTelemetry();
     XELOGW(
         "CommandProcessor: the worker did not reach the pause in 1 s; it "
         "parks when it gets there, unless resumed first "
-        "(blocking_opcode=0x{:02X} wrm_addr=0x{:08X} wrm_ref=0x{:08X} "
-        "wrm_mask=0x{:08X} wrm_last_val=0x{:08X} rptr=0x{:X} wptr=0x{:X} "
-        "ib_depth={})",
-        telem.opcode, telem.wait_reg_mem_addr, telem.wait_reg_mem_ref,
-        telem.wait_reg_mem_mask, telem.wait_reg_mem_last_val, read_ptr_index_,
-        write_ptr_index_.load(std::memory_order_relaxed), ib_call_depth_);
+        "({} rptr=0x{:X} wptr=0x{:X} ib_depth={})",
+        DescribeBlockedWorker(SnapshotBlockingPacketTelemetry(),
+                              GetHostSubmissionProgress()),
+        read_ptr_index_, write_ptr_index_.load(std::memory_order_relaxed),
+        ib_call_depth_);
   }
 }
 
@@ -3144,6 +3141,9 @@ void CommandProcessor::PerformGuestSignal(const HeldGuestSignal& signal) {
   }
   for (int n = 0; n < 6; ++n) {
     if (signal.value & (1u << n)) {
+      // Runs guest code on this thread.
+      HostWaitScope wait(blocking_packet_telemetry_.host_wait,
+                         HostWait::kGuestInterrupt);
       graphics_system_->DispatchInterruptCallback(1, n);
     }
   }

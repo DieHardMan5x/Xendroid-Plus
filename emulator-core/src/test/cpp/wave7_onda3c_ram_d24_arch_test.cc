@@ -441,20 +441,24 @@ void TestD24S8ProbeSourceContracts(const fs::path& repo_root) {
   AssertCleanRoomHygiene(probe_h);
   AssertCleanRoomHygiene(probe_cc);
 
-  // Shader-less Vulkan 1.0 core verification: uses vkCmdClearAttachments +
-  // vkCmdCopyImageToBuffer (NO shader module / graphics pipeline!).
+  // Vulkan 1.0 core verification: vkCmdClearAttachments, and draws with the
+  // conversion of the ownership transfers, + vkCmdCopyImageToBuffer.
   const std::string probe_text = ReadFileText(probe_cc);
   W7_3C_CHECK(probe_text.find("vkCmdClearAttachments") != std::string::npos);
   W7_3C_CHECK(probe_text.find("vkCmdCopyImageToBuffer") != std::string::npos);
   W7_3C_CHECK(probe_text.find("VK_IMAGE_ASPECT_DEPTH_BIT") !=
               std::string::npos);
-  W7_3C_CHECK(probe_text.find("vkCreateShaderModule") == std::string::npos);
-  W7_3C_CHECK(probe_text.find("vkCreateGraphicsPipelines") ==
+  W7_3C_CHECK(probe_text.find("EmitUnorm24FragmentDepth(builder, ") !=
               std::string::npos);
 
   // RenderTargetCache CVar default=true (promoted after Wave 7 Onda 4 Gate G2
   // 8/8 exact PASS on Turnip Adreno 825) + Android boot prop + fallback.
   const std::string rtc_text = ReadFileText(rtc_cc);
+  // Both the copy of kD24S8 and the conversion of a color.
+  const size_t emit_copy = rtc_text.find("EmitUnorm24FragmentDepth(");
+  W7_3C_CHECK(emit_copy != std::string::npos &&
+              rtc_text.find("EmitUnorm24FragmentDepth(", emit_copy + 1) !=
+                  std::string::npos);
   W7_3C_CHECK(rtc_text.find("DEFINE_bool(\n    vulkan_depth_unorm24_probe, true") !=
                   std::string::npos ||
               rtc_text.find("DEFINE_bool(vulkan_depth_unorm24_probe, true") !=

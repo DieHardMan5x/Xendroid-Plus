@@ -138,7 +138,7 @@ class DriversState(private val context: Context, private val global: SettingsVie
     /** Probes [path] in `:driver_probe` before persisting selection; skips repeat probes once verified on this device. */
     fun probeAndSelect(path: String, current: String, successToastRes: Int? = null) {
         if (path.isBlank()) { select("", current); return }
-        if (prefs.getBoolean("probed_ok_$path", false)) {
+        if (prefs.getBoolean("probed2_ok_$path", false)) {
             select(path, current)
             successToastRes?.let { toast.show(context.getString(it)) }
             return
@@ -159,7 +159,7 @@ class DriversState(private val context: Context, private val global: SettingsVie
         val (path, current, successToastRes) = target
         when (outcome) {
             is DriverProbeActivity.ProbeOutcome.Passed -> {
-                prefs.edit().putBoolean("probed_ok_$path", true)
+                prefs.edit().putBoolean("probed2_ok_$path", true)
                     .putString("probed_gpu_$path", "${outcome.deviceName} (Vulkan ${outcome.apiVersion})").apply()
                 select(path, current)
                 val base = successToastRes?.let(context::getString)

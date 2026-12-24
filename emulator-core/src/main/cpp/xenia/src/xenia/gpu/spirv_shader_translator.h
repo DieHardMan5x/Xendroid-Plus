@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "xenia/base/platform.h"
+#include "xenia/gpu/registers.h"
 #include "xenia/gpu/gpu_flags.h"
 #include "xenia/gpu/shader_translator.h"
 #include "xenia/gpu/spirv_builder.h"
@@ -130,12 +131,22 @@ class SpirvShaderTranslator : public ShaderTranslator {
       uint32_t param_gen_point : 1;
       // For host render targets - depth / stencil output mode.
       DepthStencilMode depth_stencil_mode : 3;
-      // For host render targets with MIN/MAX blend op - the source blend factor
-      // to pre-multiply the shader output by (since Vulkan/D3D12 MIN/MAX
-      // ignores blend factors, but Xbox 360 applies them). kOne means no
-      // pre-multiply. Only RT0 is supported for now.
-      xenos::BlendFactor rt0_blend_rgb_factor_for_premult : 5;
-      xenos::BlendFactor rt0_blend_a_factor_for_premult : 5;
+      // For host render targets with MIN/MAX blend op and SRC_ALPHA, ONE
+      // factors - pre-multiply the shader output by the source alpha (since
+      // Vulkan/D3D12 MIN/MAX ignores blend factors, but Xbox 360 applies
+      // them). Only RT0 is supported for now.
+      uint32_t rt0_rgb_premult_src_alpha : 1;
+      uint32_t rt0_a_premult_src_alpha : 1;
+      // For host render targets - RT0 is the only target written, it's a 16-bit
+      // fixed format remapped to SNORM, and its blending takes source factors.
+      // The shader outputs the source without the remap at index 1 for the
+      // SRC1 factors of the blender.
+      uint32_t rt0_dual_source_blend : 1;
+      // For host render targets - which of the color render targets also have a
+      // 2-bit alpha companion (vulkan_7e3_alpha_companion), given the same
+      // color at the location 4 + index.
+      uint32_t alpha_7e3_companions : xenos::kMaxColorRenderTargets;
+      uint32_t _unused : 3;
       // For host render targets - which color render targets are actually
       // bound.
       uint32_t color_targets_used : xenos::kMaxColorRenderTargets;
@@ -341,11 +352,25 @@ class SpirvShaderTranslator : public ShaderTranslator {
       };
     };
 
-    uint32_t edram_rt_base_dwords_scaled[4];
+    union {
+      uint32_t edram_rt_base_dwords_scaled[4];
+      // Host render targets with Features::separate_color_alpha_exp_bias:
+      // color_exp_bias for the alpha. Shares the memory with what only the
+      // fragment shader interlock path needs, for the structure not to grow.
+      float color_alpha_exp_bias[4];
+    };
 
-    // RT format combined with RenderTargetCache::kPSIColorFormatFlag values
-    // (pass via RenderTargetCache::AddPSIColorFormatFlags).
-    uint32_t edram_rt_format_flags[4];
+    union {
+      // RT format combined with RenderTargetCache::kPSIColorFormatFlag values
+      // (pass via RenderTargetCache::AddPSIColorFormatFlags).
+      uint32_t edram_rt_format_flags[4];
+      // Host render targets with Features::exact_render_target_colors: from
+      // GetColorUnormMax. Host render targets with 2-bit alpha companions, also
+      // without that feature: alpha_7e3::CompanionBlend from the bit
+      // alpha_7e3::kCompanionBlendShift. Shares the memory with what only the
+      // fragment shader interlock path needs, for the structure not to grow.
+      uint32_t color_unorm_max[4];
+    };
 
     // Render target blending options - RB_BLENDCONTROL, with only the relevant
     // options (factors and operations - AND 0x1FFF1FFF). If 0x00010001
@@ -561,7 +586,63 @@ class SpirvShaderTranslator : public ShaderTranslator {
     // Vulkan 1.0 core sampleRateShading feature (BuiltIn::SampleId and
     // VkPipelineMultisampleStateCreateInfo::sampleShadingEnable).
     bool sample_rate_shading = false;
+    // Host render targets: the exponent bias of the alpha is in
+    // SystemConstants::color_alpha_exp_bias, not the same as for the color
+    // (snorm16_full_range_blending).
+    bool separate_color_alpha_exp_bias = false;
+    // Host render targets: the pixel shader converts the color to what the
+    // render target stores itself, as told by SystemConstants::color_unorm_max,
+    // rather than leaving the rounding to the host
+    // (vulkan_exact_render_target_colors). The exponent bias doesn't include
+    // the remap of the 16-bit fixed formats then, neither for the color nor for
+    // the alpha, and kSysFlag_ClampColorNTo7e3 must be set for both 7e3
+    // formats.
+    bool exact_render_target_colors = false;
   };
+
+  // With Features::exact_render_target_colors, how the pixel shader converts
+  // the color to what the render target stores, 0 where the host converts
+  // (has207/xenia-edge 5f9aa80c5, e4254f50f, e78d140f8). For a fixed-point
+  // format, the maximum of the RGB in bits 0:14 and of the alpha in 16:30, the
+  // color truncated to 23 fractional bits and rounded half up. Otherwise a
+  // marker in bits 0:15.
+  // gamma_as_unorm16 is whether k_8_8_8_8_GAMMA is stored as linear in 16-bit
+  // unorm, fixed16_truncated whether a 16-bit fixed format is stored as -1...1
+  // instead of -32...32 remapped, and fixed16_full_range_blending whether only
+  // the outputs that blending needs remapped are (snorm16_full_range_blending).
+  static uint32_t GetColorUnormMax(xenos::ColorRenderTargetFormat format,
+                                   reg::RB_BLENDCONTROL blend_control,
+                                   uint32_t rt_write_mask,
+                                   bool gamma_as_unorm16,
+                                   bool fixed16_truncated,
+                                   bool fixed16_full_range_blending);
+  // Blending is disabled, so the shader also converts the color the way the
+  // render backend converts the blending result: the alpha of
+  // k_2_10_10_10_AS_10_10_10_10 keeping the upper 2 of its bits, the 7e3
+  // formats rounded to 7e3.
+  static constexpr uint32_t kColorUnormMaxUnblended = UINT32_C(1) << 31;
+  // A 16-bit float render target taking the Xenos float16 bits as 16-bit unorm.
+  // In the lower 16 bits, and in the upper too with blue and alpha.
+  static constexpr uint32_t kColorUnormMaxFloat16 = 0xFFFF;
+  // Instead of GetColorUnormMax for a render target attached through its 16-bit
+  // unorm view (gpu/float16_unorm_view.h).
+  static constexpr uint32_t GetColorUnormMaxFloat16(
+      xenos::ColorRenderTargetFormat format) {
+    return format == xenos::ColorRenderTargetFormat::k_16_16_16_16_FLOAT
+               ? kColorUnormMaxFloat16 | (kColorUnormMaxFloat16 << 16)
+               : kColorUnormMaxFloat16;
+  }
+  // A 16-bit fixed render target, the -32...32 fixed point stored as -1...1 in
+  // the RGB with kColorUnormMaxFixed16RGBRemapped and in the alpha with
+  // kColorUnormMaxFixed16AlphaRemapped, otherwise as the value.
+  static constexpr uint32_t kColorUnormMaxFixed16 = 0xFFFE;
+  static constexpr uint32_t kColorUnormMaxFixed16RGBRemapped = UINT32_C(1)
+                                                               << 16;
+  static constexpr uint32_t kColorUnormMaxFixed16AlphaRemapped = UINT32_C(1)
+                                                                 << 17;
+  // k_2_10_10_10_FLOAT_AS_16_16_16_16, which blends in the 16-bit fixed point
+  // and converts the result to 7e3 through it.
+  static constexpr uint32_t kColorUnormMax7e3As16 = 0xFFFD;
 
   SpirvShaderTranslator(const Features& features,
                         bool native_2x_msaa_with_attachments,
@@ -615,20 +696,50 @@ class SpirvShaderTranslator : public ShaderTranslator {
   // Common functions useful not only for the translator, but also for EDRAM
   // emulation via conventional render targets.
 
+  enum class SevenE3Rounding {
+    kNearestEven,
+    // What the render backend does with k_2_10_10_10_FLOAT.
+    kHalfUp,
+    // What it does with k_2_10_10_10_FLOAT_AS_16_16_16_16.
+    kTruncate,
+  };
   // Converts the color value externally clamped to [0, 31.875] to 7e3 floating
-  // point, with zeros in bits 10:31, rounding to the nearest even.
-  static spv::Id PreClampedFloat32To7e3(SpirvBuilder& builder,
-                                        spv::Id f32_scalar,
-                                        spv::Id ext_inst_glsl_std_450);
+  // point, with zeros in bits 10:31.
+  static spv::Id PreClampedFloat32To7e3(
+      SpirvBuilder& builder, spv::Id f32_scalar, spv::Id ext_inst_glsl_std_450,
+      SevenE3Rounding rounding = SevenE3Rounding::kNearestEven);
   // Same as PreClampedFloat32To7e3, but clamps the input to [0, 31.875].
-  static spv::Id UnclampedFloat32To7e3(SpirvBuilder& builder,
-                                       spv::Id f32_scalar,
-                                       spv::Id ext_inst_glsl_std_450);
+  static spv::Id UnclampedFloat32To7e3(
+      SpirvBuilder& builder, spv::Id f32_scalar, spv::Id ext_inst_glsl_std_450,
+      SevenE3Rounding rounding = SevenE3Rounding::kNearestEven);
+  // Packs the first component_count float components of a color, as stored in a
+  // host render target with Features::exact_render_target_colors, the way the
+  // render backend stores a blending result in k_2_10_10_10_FLOAT, or, with
+  // as_16_16_16_16, in k_2_10_10_10_FLOAT_AS_16_16_16_16 from its 16-bit fixed
+  // point.
+  static spv::Id ColorTo7e3Packed(SpirvBuilder& builder, const spv::Id* color,
+                                  uint32_t component_count, bool as_16_16_16_16,
+                                  spv::Id ext_inst_glsl_std_450);
   // Converts the 7e3 number in bits [f10_shift, f10_shift + 10) to a 32-bit
   // float.
   static spv::Id Float7e3To32(SpirvBuilder& builder, spv::Id f10_uint_scalar,
                               uint32_t f10_shift, bool result_as_uint,
                               spv::Id ext_inst_glsl_std_450);
+  // Converts the alpha externally clamped to [0, 1] to the 2 bits it has in 7e3
+  // render targets, as a whole number from 0 to 3 in a float. The console
+  // rounds the color it's given to the nearest, but truncates the result of
+  // blending to 10 bits, then takes the upper 2 of them after adding 1.
+  static spv::Id Quantize7e3Alpha(SpirvBuilder& builder,
+                                  spv::Id alpha_saturated,
+                                  bool is_blending_result,
+                                  spv::Id ext_inst_glsl_std_450);
+  // Rounds to a whole number, half up, also where value + 0.5 isn't exact.
+  static spv::Id RoundHalfUp(SpirvBuilder& builder, spv::Id value,
+                             spv::Id ext_inst_glsl_std_450);
+  // Converts a scalar or a vector to the signed 16-bit fixed point with 10
+  // fractional bits, clamping to its range, NaN by its sign like infinity.
+  static spv::Id FloatToFixed16(SpirvBuilder& builder, spv::Id value,
+                                spv::Id ext_inst_glsl_std_450);
   // Converts the depth value externally clamped to the representable [0, 2)
   // range to 20e4 floating point, with zeros in bits 24:31, rounding to the
   // nearest even or towards zero. If remap_from_0_to_0_5 is true, it's assumed
@@ -747,9 +858,16 @@ class SpirvShaderTranslator : public ShaderTranslator {
   static spv::Id PWLGammaToLinear(SpirvBuilder* builder_, spv::Id value,
                                   bool pre_saturated,
                                   spv::Id ext_inst_glsl_std_450);
+  // With round_to_10_bits, the linear value is rounded to the 10 bits that the
+  // render backend encodes, like Features::exact_render_target_colors stores
+  // it in 16-bit unorm. Otherwise it's truncated, which needs values that are
+  // away from the lower end of the range of each gamma value.
   static spv::Id LinearToPWLGamma(SpirvBuilder* builder_, spv::Id value,
                                   bool pre_saturated,
-                                  spv::Id ext_inst_glsl_std_450);
+                                  spv::Id ext_inst_glsl_std_450,
+                                  bool round_to_10_bits = false);
+  // The same for an integer scalar or vector, 10-bit linear to 8-bit gamma.
+  static spv::Id Linear10ToPWLGamma8(SpirvBuilder& builder, spv::Id linear);
 
  protected:
   void Reset() override;
@@ -828,6 +946,19 @@ class SpirvShaderTranslator : public ShaderTranslator {
            GetSpirvShaderModification().vertex.host_vertex_shader_type ==
                Shader::HostVertexShaderType::kMemExportCompute;
   }
+  // Whether SystemConstants::color_alpha_exp_bias replaces
+  // edram_rt_base_dwords_scaled in this shader.
+  bool UsesColorAlphaExpBias() const {
+    return features_.separate_color_alpha_exp_bias &&
+           !features_.exact_render_target_colors &&
+           !edram_fragment_shader_interlock_ && is_pixel_shader();
+  }
+  // Whether SystemConstants::color_unorm_max replaces edram_rt_format_flags in
+  // this shader.
+  bool UsesColorUnormMax() const {
+    return features_.exact_render_target_colors &&
+           !edram_fragment_shader_interlock_ && is_pixel_shader();
+  }
   bool IsSpirvMemExportBatched() const {
     return IsSpirvComputeShader() &&
            GetSpirvShaderModification().vertex.user_clip_plane_cull;
@@ -896,19 +1027,17 @@ class SpirvShaderTranslator : public ShaderTranslator {
   // Whether the shader runs at sample frequency - when converting depth to
   // float24 from the rasterizer's own depth (not guest oDepth), each sample
   // needs its own depth value for intersections to be antialiased.
+  // With it turned off, the depth of the center of the pixel is written to all
+  // the covered samples.
   bool IsSampleRate() const {
-    if (!(is_pixel_shader() && !IsDrawSamplesAsPixels() &&
-          DSV_IsWritingFloat24Depth() && !current_shader().writes_depth())) {
-      return false;
-    }
-    // Per-sample invocation can be turned off for the float24 depth path
-    // (guest pixel shaders and the depth-only substitute shader separately):
-    // the quantized pixel-center depth is then written to every covered
-    // sample, no gl_SampleID is declared and no conservative DepthLess is
-    // emitted.
+    return is_pixel_shader() && !IsDrawSamplesAsPixels() &&
+           DSV_IsWritingFloat24Depth() && !current_shader().writes_depth() &&
+           IsFloat24SampleShadingAllowed();
+  }
+  bool IsFloat24SampleShadingAllowed() const {
     return is_depth_only_fragment_shader_
-               ? bool(cvars::vulkan_float24_substitute_sample_shading)
-               : bool(cvars::vulkan_float24_ps_sample_shading);
+               ? cvars::vulkan_float24_substitute_sample_shading
+               : cvars::vulkan_float24_ps_sample_shading;
   }
 
   uint32_t GetModificationInterpolatorMask() const {
@@ -938,6 +1067,20 @@ class SpirvShaderTranslator : public ShaderTranslator {
   void StartFragmentShaderBeforeMain();
   void StartFragmentShaderInMain();
   void CompleteFragmentShaderInMain();
+  // Applies the exponent bias to the color in output_or_var_fragment_data_, and
+  // converts it to what the host render target stores (UsesColorUnormMax).
+  void ConvertColorForHostRenderTarget(uint32_t color_target_index);
+  // The alpha to output to the 2-bit companion of a 7e3 render target, for the
+  // alpha_7e3::CompanionBlend in the system constants.
+  spv::Id GetAlpha7e3CompanionSource(spv::Id alpha,
+                                     uint32_t color_target_index);
+  // Saturates a float scalar or vector, NaN as 1 if positive and 0 if negative,
+  // truncates it to 23 fractional bits, and converts it to unorm rounding half
+  // up. Gives the whole number as a float. max_plus_1_unfixed is 2^bits / 2^23,
+  // of the same type as the value.
+  spv::Id FloatToUnorm(spv::Id value, spv::Id max_plus_1_unfixed);
+  // Rounds a float3 in 0...31.875 to 7e3, half up or toward zero.
+  spv::Id RoundTo7e3(spv::Id value, bool truncate);
 
   // Writes gl_FragDepth for FBO shaders that need explicit depth: guest oDepth,
   // float24 conversion, or the host RT decal bias path.
@@ -1058,6 +1201,8 @@ class SpirvShaderTranslator : public ShaderTranslator {
   spv::Id RoundTowardZero(spv::Id rounded, spv::Id error, spv::Id a, spv::Id b);
   // Pack/unpack two floats as Xbox 360 extended-range float16, where exponent
   // 31 is a large finite value (up to +-131008), not Inf/NaN.
+  // The lanes version returns them in a uint2 rather than one uint.
+  spv::Id PackFloat16x2ExtendedRangeLanes(spv::Id float2_value);
   spv::Id PackFloat16x2ExtendedRange(spv::Id float2_value);
   spv::Id UnpackFloat16x2ExtendedRange(spv::Id packed_uint);
   // Conditionally discard the current fragment. Changes the build point.
@@ -1165,9 +1310,11 @@ class SpirvShaderTranslator : public ShaderTranslator {
 
   // Alpha to coverage main function.
   void FSI_AlphaToMask();
-  // Returns the first and the second 32 bits as two uints.
+  // Returns the first and the second 32 bits as two uints. is_blended tells a
+  // result of blending from a color that is written as it is.
   std::array<spv::Id, 2> FSI_ClampAndPackColor(spv::Id color_float4,
-                                               spv::Id format_with_flags);
+                                               spv::Id format_with_flags,
+                                               bool is_blended);
   std::array<spv::Id, 4> FSI_UnpackColor(std::array<spv::Id, 2> color_packed,
                                          spv::Id format_with_flags);
   // The bounds must have the same number of components as the color or alpha.
@@ -1197,12 +1344,10 @@ class SpirvShaderTranslator : public ShaderTranslator {
       spv::Id dest_factor);
 
   // Normalized vertex components (uint, or int if signed) of the given widths
-  // to float, truncated toward zero (49a63c978), supporting both
-  // kZeroClampMinusOne (clamping to -1) and kNoZero signed repeating fraction
-  // modes.
-  spv::Id NormalizedToFloat(spv::Id value, bool is_signed,
-                            xenos::SignedRepeatingFractionMode signed_rf_mode,
-                            const int* widths, uint32_t component_count);
+  // to float, truncated toward zero, the signed minimum clamped to -1
+  // (49a63c978).
+  spv::Id NormalizedToFloat(spv::Id value, bool is_signed, const int* widths,
+                            uint32_t component_count);
 
   Features features_;
   bool native_2x_msaa_with_attachments_;
@@ -1399,7 +1544,11 @@ class SpirvShaderTranslator : public ShaderTranslator {
     kSystemConstantEdramStencilFront,
     kSystemConstantEdramStencilBack,
     kSystemConstantEdramRTBaseDwordsScaled,
+    // See UsesColorAlphaExpBias.
+    kSystemConstantColorAlphaExpBias = kSystemConstantEdramRTBaseDwordsScaled,
     kSystemConstantEdramRTFormatFlags,
+    // See UsesColorUnormMax and alpha_7e3::kCompanionBlendShift.
+    kSystemConstantColorUnormMax = kSystemConstantEdramRTFormatFlags,
     kSystemConstantEdramRTBlendFactorsOps,
     // Accessed as float4[2], not float2[4], due to std140 array stride
     // alignment.
@@ -1519,6 +1668,10 @@ class SpirvShaderTranslator : public ShaderTranslator {
   // These are write-only and populated at the end of the shader from
   // output_or_var_fragment_data_.
   std::array<spv::Id, xenos::kMaxColorRenderTargets> output_fragment_data_;
+  // FBO only: the same for the 2-bit alpha companions of 7e3 render targets.
+  std::array<spv::Id, xenos::kMaxColorRenderTargets> output_fragment_alpha_7e3_;
+  // FBO only: the output of RT0 at index 1 for dual-source blending.
+  spv::Id output_fragment_data_rt0_blend_source_;
 
   // Function-scoped staging variable for guest oDepth writes. Used by both
   // FSI (which writes the value to the EDRAM buffer inside the interlock)

@@ -414,10 +414,11 @@ inline bool ShouldEmitFloat24DepthLessMode(bool shader_writes_depth,
                                            bool sample_rate_shading_supported,
                                            bool sample_shading_allowed = true) {
   if (shader_writes_depth || applying_polygon_offset ||
-      !is_float24_truncating || !sample_shading_allowed) {
+      !is_float24_truncating) {
     return false;
   }
-  return !is_sample_rate || sample_rate_shading_supported;
+  return !is_sample_rate ||
+         (sample_rate_shading_supported && sample_shading_allowed);
 }
 
 // -----------------------------------------------------------------------------

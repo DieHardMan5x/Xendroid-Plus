@@ -39,6 +39,7 @@ DECLARE_bool(gamma_render_target_as_unorm16);
 DECLARE_bool(native_2x_msaa);
 DECLARE_bool(native_stencil_value_output);
 DECLARE_bool(snorm16_render_target_full_range);
+DECLARE_bool(snorm16_full_range_blending);
 
 namespace xe {
 namespace gpu {

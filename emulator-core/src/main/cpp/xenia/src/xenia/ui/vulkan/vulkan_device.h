@@ -125,6 +125,8 @@ class VulkanDevice {
     uint32_t maxGeometryInputComponents = 64;
     uint32_t maxGeometryOutputComponents = 64;
     uint32_t maxFragmentInputComponents = 64;
+    uint32_t maxFragmentOutputAttachments = 4;
+    uint32_t maxFragmentDualSrcAttachments = 0;
     uint32_t maxFragmentCombinedOutputResources = 4;
     float maxSamplerAnisotropy = 1.0f;
     float timestampPeriod = 0.0f;
@@ -141,6 +143,7 @@ class VulkanDevice {
     VkDeviceSize minStorageBufferOffsetAlignment = 256;
     uint32_t maxFramebufferWidth = 4096;
     uint32_t maxFramebufferHeight = 4096;
+    uint32_t maxColorAttachments = 4;
     VkSampleCountFlags framebufferColorSampleCounts =
         VK_SAMPLE_COUNT_1_BIT | VK_SAMPLE_COUNT_4_BIT;
     VkSampleCountFlags framebufferDepthSampleCounts =
@@ -164,6 +167,7 @@ class VulkanDevice {
     bool robustBufferAccess = false;
     bool fullDrawIndexUint32 = false;
     bool independentBlend = false;
+    bool dualSrcBlend = false;
     bool geometryShader = false;
     bool tessellationShader = false;
     bool sampleRateShading = false;

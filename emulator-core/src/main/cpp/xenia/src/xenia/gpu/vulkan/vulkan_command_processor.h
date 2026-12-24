@@ -852,6 +852,18 @@ inline bool ShouldSkipUnreadUmaResolve(uint32_t written_length,
          !force_reseed && prev_write && !cpu_read_observed;
 }
 
+// Whether guest fences and interrupts issued after this resolve wait for its
+// asynchronous copy into guest RAM. A resolve the CPU was not seen reading does
+// not hold them (GPU-only targets must never stall the guest). Below
+// uma_arm_min_bytes pages are not watched, so nothing tells whether the CPU
+// reads them: the guest must not be told that such a resolve is done before its
+// bytes are there (Fable II's 4 KB morph mip resolves at 0x12704000).
+inline bool ShouldHoldSignalsForUmaReadback(uint32_t written_length,
+                                            uint32_t uma_arm_min_bytes,
+                                            bool cpu_read_observed) {
+  return cpu_read_observed || written_length < uma_arm_min_bytes;
+}
+
 // Post-drain submission kickstart window and per-frame cooldown (BUG-10):
 // After an infrequent full-queue drain (cold start, flush, savestate restore),
 // slice at most kDrainedSubmissionPrimeWindow (2) subsequent submissions to
@@ -1172,6 +1184,7 @@ inline PrepareForWaitFlushAction EvaluatePrepareForWaitFlush(
 #include "xenia/base/assert.h"
 #include "xenia/base/hash.h"
 #include "../../../../../xe_wave5_perf_logic.h"
+#include "xenia/gpu/alpha_7e3_companion.h"
 #include "xenia/gpu/command_processor.h"
 #include "xenia/gpu/draw_util.h"
 #include "xenia/gpu/gpu_flags.h"
@@ -1179,6 +1192,7 @@ inline PrepareForWaitFlushAction EvaluatePrepareForWaitFlush(
 #include "xenia/gpu/registers.h"
 #include "xenia/gpu/smart_frame_pacer.h"
 #include "xenia/gpu/spirv_shader_translator.h"
+#include "xenia/gpu/vulkan/color_attachment_dynamic_state.h"
 #include "xenia/gpu/vulkan/deferred_command_buffer.h"
 #include "xenia/gpu/vulkan/thermal_vrs_controller.h"
 #include "xenia/gpu/vulkan/vulkan_descriptor_buffer.h"
@@ -1515,10 +1529,15 @@ class VulkanCommandProcessor final : public CommandProcessor {
       bool minimal_rasterizer_discard_pass = false);
   // Overload for transfer operations with dynamic rendering.
   // transfer_dest_view is the destination render target view for the transfer.
+  // The undefined layout is the one color render targets are drawn to in.
+  // resume_occlusion_query is false if the draws in the render pass must not be
+  // counted by the query of the guest.
   void SubmitBarriersAndEnterRenderTargetCacheRenderPass(
       VkRenderPass render_pass,
       const VulkanRenderTargetCache::Framebuffer* framebuffer,
-      VkImageView transfer_dest_view, bool transfer_dest_is_depth);
+      VkImageView transfer_dest_view, bool transfer_dest_is_depth,
+      VkImageLayout transfer_dest_color_layout = VK_IMAGE_LAYOUT_UNDEFINED,
+      bool resume_occlusion_query = true);
   // Must be called before doing anything outside the render pass scope,
   // including adding pipeline barriers that are not a part of the render pass
   // scope. Submission must be open.
@@ -1622,6 +1641,11 @@ class VulkanCommandProcessor final : public CommandProcessor {
   void ShutdownContext() override;
   void OnPause() override;
   void OnResume() override;
+  HostSubmissionProgress GetHostSubmissionProgress() const override {
+    return {completion_timeline_.GetRecordedSubmission(),
+            completion_timeline_.GetSubmittedSubmission(),
+            completion_timeline_.GetCompletedSubmissionCached()};
+  }
   void ResetVkFrameSyncStatsAfterResume();
   XE_FORCEINLINE
   void WriteRegister(uint32_t index, uint32_t value) override;
@@ -1885,10 +1909,6 @@ class VulkanCommandProcessor final : public CommandProcessor {
   // opposed to simply resuming after mid-frame synchronization). Returns
   // whether a submission is open currently and the device is not lost.
   void FlushClearCachesNow();
-  // A2 (v0.6.0): Executes a pending one-shot kD24S8 -> D32_SFLOAT_S8_UINT
-  // aliasing promotion ONLY at a safe submission/render-pass boundary.
-  void ApplyPendingDepthUnorm24AliasingPromotion();
-
   bool BeginSubmission(bool is_guest_command);
   // If is_swap is true, a full frame is closed - with, if needed, cache
   // clearing and stopping capturing. Returns whether the submission was done
@@ -1901,6 +1921,9 @@ class VulkanCommandProcessor final : public CommandProcessor {
   void EndSubmissionIfGpuStarved();
   bool FlushPendingEarlySubmitIfSafe();
   TbdrEarlySubmitInput GetEarlySubmitInput(uint32_t threshold_draws) const;
+  // Whether the guest's CPU may be waiting for something that the submission
+  // being recorded writes to guest memory.
+  bool SubmissionHasOutputForCpu() const;
   uint64_t GetInFlightSubmissionCount() const;
   // Checks if ending a submission right now would not cause potentially more
   // delay than it would reduce - such as when there are unfinished graphics
@@ -1933,6 +1956,8 @@ class VulkanCommandProcessor final : public CommandProcessor {
     if (memexport_compute_batch_.size && !memexport_batch_flushing_) {
       FlushMemExportBatch();
     }
+    HostWaitScope reason(blocking_packet_telemetry_.host_wait,
+                         kHostWaitReasonMemexportReadback);
     CheckSubmissionCompletionAndDeviceLoss(submission);
     return !device_lost_ && GetCompletedSubmission() >= submission;
   }
@@ -1996,14 +2021,15 @@ class VulkanCommandProcessor final : public CommandProcessor {
       uint32_t draw_resolution_scale_x, uint32_t draw_resolution_scale_y,
       bool depth_bias_in_pixel_shader,
       const VulkanPipelineCache::DynamicState& pipeline_dynamic_state,
-      bool color_writes_off = false);
+      bool color_writes_off, bool placeholder_bound);
   void UpdateSystemConstantValues(
       bool primitive_polygonal,
       const PrimitiveProcessor::ProcessingResult& primitive_processing_result,
       bool shader_32bit_index_dma, const draw_util::ViewportInfo& viewport_info,
       uint32_t used_texture_mask, reg::RB_DEPTHCONTROL normalized_depth_control,
       uint32_t normalized_color_mask,
-      const draw_util::HostDepthPolygonOffset* host_depth_polygon_offset);
+      const draw_util::HostDepthPolygonOffset* host_depth_polygon_offset,
+      uint32_t alpha_7e3_companion_blends);
   // *_bindings_ready is IssueDraw's per-draw readiness snapshot, the same one
   // the sampler collection used - re-reading bindings_ready() here would race
   // translation finishing mid-draw.
@@ -2811,11 +2837,15 @@ class VulkanCommandProcessor final : public CommandProcessor {
   VkStencilOpState dynamic_stencil_op_back_ = {};
   VkBool32 dynamic_depth_clamp_enable_ = VK_FALSE;
   VkPolygonMode dynamic_polygon_mode_ = VK_POLYGON_MODE_MAX_ENUM;
-  VkBool32 dynamic_color_blend_enable_[xenos::kMaxColorRenderTargets] = {};
-  VkColorBlendEquationEXT
-      dynamic_color_blend_equation_[xenos::kMaxColorRenderTargets] = {};
-  VkColorComponentFlags
-      dynamic_color_write_mask_[xenos::kMaxColorRenderTargets] = {};
+  // With the 2-bit alpha companions of 7e3 render targets.
+  ColorAttachmentDynamicState<VkBool32, alpha_7e3::kMaxColorAttachments>
+      dynamic_color_blend_enable_;
+  ColorAttachmentDynamicState<VkColorBlendEquationEXT,
+                              alpha_7e3::kMaxColorAttachments>
+      dynamic_color_blend_equation_;
+  ColorAttachmentDynamicState<VkColorComponentFlags,
+                              alpha_7e3::kMaxColorAttachments>
+      dynamic_color_write_mask_;
   bool dynamic_primitive_topology_update_needed_;
   bool dynamic_primitive_restart_enable_update_needed_;
   bool dynamic_cull_mode_update_needed_;
@@ -2828,9 +2858,6 @@ class VulkanCommandProcessor final : public CommandProcessor {
   bool dynamic_stencil_op_back_update_needed_;
   bool dynamic_depth_clamp_enable_update_needed_;
   bool dynamic_polygon_mode_update_needed_;
-  bool dynamic_color_blend_enable_update_needed_;
-  bool dynamic_color_blend_equation_update_needed_;
-  bool dynamic_color_write_mask_update_needed_;
   // vulkan_shading_rate: the rate the current draw wants and the one set in
   // the command buffer - bit 0: 2 pixels wide, bit 1: 2 pixels tall.
   uint32_t draw_shading_rate_ = 0;
@@ -3146,6 +3173,9 @@ class VulkanCommandProcessor final : public CommandProcessor {
     bool edram_fsi = false;
     bool gamma_as_unorm16 = false;
     bool clamp_7e3_render_targets = false;
+    uint32_t alpha_7e3_companions = 0;
+    uint32_t alpha_7e3_companion_blends = 0;
+    uint32_t color_float16_as_unorm16 = 0;
     bool alpha_to_coverage_as_test = false;
     bool texture_point_snap = false;
     bool primitive_polygonal = false;

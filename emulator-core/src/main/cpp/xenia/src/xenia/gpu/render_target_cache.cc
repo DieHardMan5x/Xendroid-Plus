@@ -254,6 +254,14 @@ DEFINE_bool(
     "values, at the expense of multiplicative blending correctness.",
     "GPU");
 DEFINE_bool(
+    snorm16_full_range_blending, false,
+    "With snorm16_render_target_full_range, blend with the source color and "
+    "alpha as they are, not 32 times smaller: an alpha the render target "
+    "doesn't store is never remapped, and render target 0 alone is blended "
+    "with dual-source factors where the GPU has them (e.g. the menu text in "
+    "Split/Second). Read once, when the game starts.",
+    "GPU");
+DEFINE_bool(
     value_convert_7e3_8888_reuse, true,
     "Decode (HDR float to LDR unorm) instead of bit-reinterpreting when a 7e3 "
     "(2_10_10_10_FLOAT) EDRAM tile is reused in place as 8_8_8_8 and the "

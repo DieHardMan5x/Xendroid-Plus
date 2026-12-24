@@ -685,8 +685,9 @@ void TestSourceContracts(const fs::path& repo_root) {
   }
   {
     // IssueCopy MUST guard uma_readback_signal_submission_ updates with
-    // aspect-scoped cpu_read_observed so GPU-only / unwatched resolves (< 256
-    // KB) and opposite-aspect reuse never hold guest signals or stall fences.
+    // ShouldHoldSignalsForUmaReadback (its rules: v051_wave_a_logic_test.cc) so
+    // watched GPU-only resolves and opposite-aspect reuse never hold guest
+    // signals or stall fences.
     const auto enqueue_pos =
         vk_cp_cc.find("pending_uma_readbacks_.EnqueueOrUpdate(");
     W7_3F_CHECK(enqueue_pos != std::string::npos);
@@ -696,7 +697,8 @@ void TestSourceContracts(const fs::path& repo_root) {
                 assign_pos < enqueue_pos + 900);
     const std::string slice =
         vk_cp_cc.substr(enqueue_pos, assign_pos - enqueue_pos);
-    W7_3F_CHECK(slice.find("if (cpu_read_observed)") != std::string::npos);
+    W7_3F_CHECK(slice.find("if (draw_cuts::ShouldHoldSignalsForUmaReadback(") !=
+                std::string::npos);
   }
   {
     const auto take_pos = vk_cp_cc.find(

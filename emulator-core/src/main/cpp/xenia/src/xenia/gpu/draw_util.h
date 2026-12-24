@@ -337,6 +337,9 @@ struct GetViewportInfoArgs {
           // Apply fractional viewport origin in VkViewport (post-clip) when
           // host viewportSubPixelBits >= 4 (has207/xenia-edge 96ae4318c).
           uint32_t fractional_viewport_origin : 1;
+          xenos::MsaaSamples msaa_samples : xenos::kMsaaSamplesBits;
+          // The host rasterizes this draw at the Xenos sample positions.
+          uint32_t xenos_sample_positions : 1;
         };
         uint32_t packed_portions;
       };
@@ -383,7 +386,8 @@ struct GetViewportInfoArgs {
              reg::RB_DEPTHCONTROL _normalized_depth_control,
              bool _convert_z_to_float24, bool _full_float24_in_0_to_1,
              bool _pixel_shader_writes_depth,
-             bool _fractional_viewport_origin = false) {
+             bool _fractional_viewport_origin = false,
+             bool _xenos_sample_positions = false) {
     packed_portions = 0;
     padding_set_to_0 = 0;  // important to zero this
     draw_resolution_scale_x = _draw_resolution_scale_x;
@@ -399,6 +403,7 @@ struct GetViewportInfoArgs {
     full_float24_in_0_to_1 = _full_float24_in_0_to_1;
     pixel_shader_writes_depth = _pixel_shader_writes_depth;
     fractional_viewport_origin = _fractional_viewport_origin;
+    xenos_sample_positions = _xenos_sample_positions;
   }
 
   void SetupRegisterValues(const RegisterFile& regs) {
@@ -414,6 +419,7 @@ struct GetViewportInfoArgs {
     PA_CL_VPORT_ZOFFSET = regs.Get<float>(XE_GPU_REG_PA_CL_VPORT_ZOFFSET);
     pa_sc_window_offset = regs.Get<reg::PA_SC_WINDOW_OFFSET>();
     depth_format = regs.Get<reg::RB_DEPTH_INFO>().depth_format;
+    msaa_samples = regs.Get<reg::RB_SURFACE_INFO>().msaa_samples;
   }
   XE_FORCEINLINE
   bool operator==(const GetViewportInfoArgs& prev) const {

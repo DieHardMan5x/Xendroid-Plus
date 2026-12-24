@@ -73,21 +73,18 @@ uint32_t SpirvShaderTranslator::GetHostPixelTextureFetchAxes(
 }
 
 spv::Id SpirvShaderTranslator::NormalizedToFloat(
-    spv::Id value, bool is_signed,
-    xenos::SignedRepeatingFractionMode signed_rf_mode, const int* widths,
+    spv::Id value, bool is_signed, const int* widths,
     uint32_t component_count) {
-  const bool is_signed_no_zero =
-      is_signed &&
-      signed_rf_mode == xenos::SignedRepeatingFractionMode::kNoZero;
+  // Vertex fetch converts signed values the same way with
+  // SignedRepeatingFractionMode::kNoZero (has207/xenia-edge 49a63c978).
   spv::Id type_uint = type_uint_vectors_[component_count - 1];
-  spv::Id type_int = type_int_vectors_[component_count - 1];
   spv::Id type_bool = type_bool_vectors_[component_count - 1];
   uint32_t magnitude_max[4], msb_max[4], exponent_bias[4],
       repeat_multipliers[4], repeat_shifts[4];
   for (uint32_t i = 0; i < component_count; ++i) {
     assert_true(widths[i] >= 2);
     const uint32_t bits = rb_vfetch::GetNormalizedMagnitudeBits(
-        uint32_t(widths[i]), is_signed, is_signed_no_zero);
+        uint32_t(widths[i]), is_signed);
     rb_vfetch::ComputeNormalizedRepeatParams(
         bits, magnitude_max[i], msb_max[i], exponent_bias[i],
         repeat_multipliers[i], repeat_shifts[i]);
@@ -116,31 +113,11 @@ spv::Id SpirvShaderTranslator::NormalizedToFloat(
     sign = uint_op(spv::OpBitwiseAnd,
                    builder_->createUnaryOp(spv::OpBitcast, type_uint, value),
                    splat(UINT32_C(0x80000000)));
-    if (is_signed_no_zero) {
-      // kNoZero maps v in [-2^(w-1), 2^(w-1)-1] to (2*v + 1) / (2^w - 1).
-      // With sign_mask = v >> 31, |2*v + 1| = ((v ^ sign_mask) << 1) | 1 stays
-      // strictly in [1, 2^w - 1] across all widths 2..32 with no overflow.
-      spv::Id sign_shift = builder_->makeIntConstant(31);
-      if (component_count > 1) {
-        id_vector_temp_.clear();
-        id_vector_temp_.resize(component_count, sign_shift);
-        sign_shift = builder_->makeCompositeConstant(type_int, id_vector_temp_);
-      }
-      spv::Id sign_mask = builder_->createBinOp(spv::OpShiftRightArithmetic,
-                                                type_int, value, sign_shift);
-      spv::Id flipped = builder_->createUnaryOp(
-          spv::OpBitcast, type_uint,
-          builder_->createBinOp(spv::OpBitwiseXor, type_int, value, sign_mask));
-      magnitude = uint_op(spv::OpBitwiseOr,
-                          uint_op(spv::OpShiftLeftLogical, flipped, splat(1)),
-                          splat(1));
-    } else {
-      magnitude = builder_->createUnaryOp(
-          spv::OpBitcast, type_uint,
-          builder_->createUnaryBuiltinCall(builder_->getTypeId(value),
-                                           ext_inst_glsl_std_450_,
-                                           GLSLstd450SAbs, value));
-    }
+    magnitude = builder_->createUnaryOp(
+        spv::OpBitcast, type_uint,
+        builder_->createUnaryBuiltinCall(builder_->getTypeId(value),
+                                         ext_inst_glsl_std_450_, GLSLstd450SAbs,
+                                         value));
   }
   spv::Id msb = builder_->createUnaryBuiltinCall(
       type_uint, ext_inst_glsl_std_450_, GLSLstd450FindUMsb, magnitude);
@@ -160,12 +137,10 @@ spv::Id SpirvShaderTranslator::NormalizedToFloat(
       builder_->createBinOp(spv::OpUGreaterThanEqual, type_bool, magnitude,
                             constant(magnitude_max)),
       splat(0x3F800000), result);
-  if (!is_signed_no_zero) {
-    result = builder_->createTriOp(
-        spv::OpSelect, type_uint,
-        builder_->createBinOp(spv::OpIEqual, type_bool, magnitude, splat(0)),
-        splat(0), result);
-  }
+  result = builder_->createTriOp(
+      spv::OpSelect, type_uint,
+      builder_->createBinOp(spv::OpIEqual, type_bool, magnitude, splat(0)),
+      splat(0), result);
   if (sign != spv::NoResult) {
     result = uint_op(spv::OpBitwiseOr, result, sign);
   }
@@ -406,9 +381,6 @@ void SpirvShaderTranslator::ProcessVertexFetchInstruction(
 
     case xenos::VertexFormat::k_16_16_FLOAT:
     case xenos::VertexFormat::k_16_16_16_16_FLOAT: {
-      // FIXME(Triang3l): This converts from GLSL float16 with NaNs instead of
-      // Xbox 360 float16 with extended range. However, haven't encountered
-      // games relying on that yet.
       spv::Id word_needed_component_values[2] = {};
       for (uint32_t i = 0; i < 2; ++i) {
         uint32_t word_needed_components =
@@ -423,9 +395,9 @@ void SpirvShaderTranslator::ProcessVertexFetchInstruction(
         } else {
           word = words;
         }
-        word = builder_->createUnaryBuiltinCall(type_float2_,
-                                                ext_inst_glsl_std_450_,
-                                                GLSLstd450UnpackHalf2x16, word);
+        // Xbox 360 float16 has no infinity or NaN, exponent 31 is a large
+        // finite value.
+        word = UnpackFloat16x2ExtendedRange(word);
         if (word_needed_components != 0b11) {
           // If only one of two components is needed, extract it.
           word = builder_->createCompositeExtract(
@@ -542,7 +514,6 @@ void SpirvShaderTranslator::ProcessVertexFetchInstruction(
           result_type, result);
     } else {
       result = NormalizedToFloat(result, instr.attributes.is_signed,
-                                 instr.attributes.signed_rf_mode,
                                  extracted_widths, used_format_component_count);
     }
   }
@@ -1021,10 +992,22 @@ void SpirvShaderTranslator::ProcessTextureFetchInstruction(
     // For 1D textures, we need to save the original uint size before it gets
     // converted to float, so we can check if the texture is "wide" (> 8192).
     spv::Id size_1d_width_minus_1_uint = spv::NoResult;
+    // HZB reducers in 555308B6 and 5553080B lock the sampler to one mip
+    // and address it with unnormalized coordinates. Those coordinates are
+    // in the locked mip's grid, but the denominator below was always the
+    // base level size, so each reduction after the first read garbage.
+    // Limit this to 2D unnormalized fetches with a locked mip. This changes
+    // only the denominator.
+    bool selected_mip_grid_possible =
+        instr.opcode == ucode::FetchOpcode::kTextureFetch &&
+        instr.dimension == xenos::FetchOpDimension::k2D &&
+        instr.attributes.unnormalized_coordinates;
     if (size_needed_components && texture_fetch_constants_decoded_ &&
-        instr.dimension != xenos::FetchOpDimension::k1D) {
+        instr.dimension != xenos::FetchOpDimension::k1D &&
+        !selected_mip_grid_possible) {
       // Decoded on the CPU, as floats - 2D and cube, or 3D or 2D stacked as
-      // the data dimension says, the same values as below.
+      // the data dimension says, the same values as below. Only the base level
+      // size is there.
       uint32_t size_first_word =
           instr.dimension == xenos::FetchOpDimension::k3DOrStacked ? 4 : 0;
       uint32_t size_remaining_components = size_needed_components;
@@ -1152,18 +1135,8 @@ void SpirvShaderTranslator::ProcessTextureFetchInstruction(
           }
         } break;
       }
-      // HZB reducers in 555308B6 and 5553080B lock the sampler to one mip
-      // and address it with unnormalized coordinates. Those coordinates are
-      // in the locked mip's grid, but the denominator below was always the
-      // base level size, so each reduction after the first read garbage.
-      // Limit this to 2D unnormalized fetches with a locked mip. This changes
-      // only the denominator.
       spv::Id selected_mip_level = spv::NoResult;
       spv::Id selected_mip_locked = spv::NoResult;
-      bool selected_mip_grid_possible =
-          instr.opcode == ucode::FetchOpcode::kTextureFetch &&
-          instr.dimension == xenos::FetchOpDimension::k2D &&
-          instr.attributes.unnormalized_coordinates;
       if (selected_mip_grid_possible) {
         // Word 4 has MipMinLevel in bits 2:5 and MipMaxLevel in bits 6:9.
         id_vector_temp_.clear();
@@ -1177,12 +1150,16 @@ void SpirvShaderTranslator::ProcessTextureFetchInstruction(
                                      spv::StorageClassUniform,
                                      uniform_fetch_constants_, id_vector_temp_),
                                  spv::NoPrecision);
-        selected_mip_level = builder_->createTriOp(
-            spv::OpBitFieldUExtract, type_uint_, fetch_constant_word_4_mips,
-            builder_->makeUintConstant(2), builder_->makeUintConstant(4));
         spv::Id mip_max_level = builder_->createTriOp(
             spv::OpBitFieldUExtract, type_uint_, fetch_constant_word_4_mips,
             builder_->makeUintConstant(6), builder_->makeUintConstant(4));
+        // A MipMinLevel above MipMaxLevel reads MipMaxLevel.
+        selected_mip_level = builder_->createBinBuiltinCall(
+            type_uint_, ext_inst_glsl_std_450_, GLSLstd450UMin,
+            builder_->createTriOp(
+                spv::OpBitFieldUExtract, type_uint_, fetch_constant_word_4_mips,
+                builder_->makeUintConstant(2), builder_->makeUintConstant(4)),
+            mip_max_level);
         selected_mip_locked = builder_->createBinOp(
             spv::OpIEqual, type_bool_, selected_mip_level, mip_max_level);
       }
@@ -3257,25 +3234,32 @@ void SpirvShaderTranslator::ProcessTextureFetchInstruction(
         }
 
         // Apply the exponent bias from the bits 13:18 of the fetch constant
-        // word 3.
-        spv::Id result_exponent_bias =
-            texture_fetch_constants_decoded_
-                ? LoadDecodedTextureFetchConstantFloat(fetch_constant_index, 2)
-                : builder_->createBinBuiltinCall(
-                      type_float_, ext_inst_glsl_std_450_, GLSLstd450Ldexp,
-                      const_float_1_,
-                      builder_->createTriOp(spv::OpBitFieldSExtract, type_int_,
-                                            fetch_constant_word_3_signed,
-                                            builder_->makeUintConstant(13),
-                                            builder_->makeUintConstant(6)));
-        // spirv_texture_exp_adjust_specialization: 1 where the pipeline knows
-        // every exponent adjustment is zero, so x * 1 folds.
+        // word 3. Without a bias the texel passes unchanged, which a
+        // multiplication by 1 doesn't guarantee for NaN.
+        spv::Id result_exponent_bias, result_exponent_zero;
+        if (texture_fetch_constants_decoded_) {
+          result_exponent_bias =
+              LoadDecodedTextureFetchConstantFloat(fetch_constant_index, 2);
+          result_exponent_zero =
+              builder_->createBinOp(spv::OpFOrdEqual, type_bool_,
+                                    result_exponent_bias, const_float_1_);
+        } else {
+          spv::Id result_exponent = builder_->createTriOp(
+              spv::OpBitFieldSExtract, type_int_, fetch_constant_word_3_signed,
+              builder_->makeUintConstant(13), builder_->makeUintConstant(6));
+          result_exponent_bias = builder_->createBinBuiltinCall(
+              type_float_, ext_inst_glsl_std_450_, GLSLstd450Ldexp,
+              const_float_1_, result_exponent);
+          result_exponent_zero = builder_->createBinOp(
+              spv::OpIEqual, type_bool_, result_exponent, const_int_0_);
+        }
+        // spirv_texture_exp_adjust_specialization: true where the pipeline
+        // knows every exponent adjustment is zero, so only the texel remains.
         if (is_pixel_shader() &&
             cvars::spirv_texture_exp_adjust_specialization) {
-          result_exponent_bias = builder_->createTriOp(
-              spv::OpSelect, type_float_,
-              GetTextureExpAdjustZeroSpecConstant(), const_float_1_,
-              result_exponent_bias);
+          result_exponent_zero = builder_->createBinOp(
+              spv::OpLogicalOr, type_bool_,
+              GetTextureExpAdjustZeroSpecConstant(), result_exponent_zero);
         }
         {
           uint32_t result_remaining_components = used_result_nonzero_components;
@@ -3284,9 +3268,12 @@ void SpirvShaderTranslator::ProcessTextureFetchInstruction(
                                       &result_component_index)) {
             result_remaining_components &=
                 ~(UINT32_C(1) << result_component_index);
-            result[result_component_index] = builder_->createNoContractionBinOp(
-                spv::OpFMul, type_float_, result[result_component_index],
-                result_exponent_bias);
+            result[result_component_index] = builder_->createTriOp(
+                spv::OpSelect, type_float_, result_exponent_zero,
+                result[result_component_index],
+                builder_->createNoContractionBinOp(
+                    spv::OpFMul, type_float_, result[result_component_index],
+                    result_exponent_bias));
           }
         }
       }

@@ -138,6 +138,20 @@ void TestBug09UmaReadWatchSmallTargetProbe(const fs::path& repo_root) {
   // If min_kb = 0, arm_min is 0 and even 4 KB targets are probe-eligible.
   WAVEA_CHECK(dc::IsUmaReadWatchProbeEligible(4u * 1024u, 0u));
 
+  // Guest signals wait for a resolve the CPU reads, and for every one too small
+  // to be watched (nothing would tell): Fable II's 4 KB morph mips. A watched
+  // one with no CPU read (GPU-only) never holds them.
+  WAVEA_CHECK(dc::ShouldHoldSignalsForUmaReadback(4u * 1024u, kArmMin64, false));
+  WAVEA_CHECK(
+      dc::ShouldHoldSignalsForUmaReadback(64u * 1024u - 1u, kArmMin64, false));
+  WAVEA_CHECK(
+      !dc::ShouldHoldSignalsForUmaReadback(64u * 1024u, kArmMin64, false));
+  WAVEA_CHECK(
+      !dc::ShouldHoldSignalsForUmaReadback(4u << 20, kArmMin64, false));
+  WAVEA_CHECK(dc::ShouldHoldSignalsForUmaReadback(4u << 20, kArmMin64, true));
+  // Watching from the first byte: only what the CPU reads holds them.
+  WAVEA_CHECK(!dc::ShouldHoldSignalsForUmaReadback(4u * 1024u, 0u, false));
+
   // Case A: 11 Fable II [64, 256) KB targets (R0 = 128 KB + 10x 216 KB) read
   // once during loading at frame 10, then never read again in gameplay.
   // All 11 MUST demote at frame 10 + 120 + 32 = 162, and once demoted and

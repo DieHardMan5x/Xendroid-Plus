@@ -1,6 +1,6 @@
 // Pure C++20 unit & source-contract tests for Xendroid+ 0.6.0 Wave 1 GPU
 // accuracy quick wins:
-// - f60b85d0c: RegisterFile placement-new
+// - f60b85d0c: RegisterFile placement-new, and the reset values it brings
 // - d8572d792: Reverse dp4/dp3/dp2add summation ((w+z)+y)+x
 // - d4406a27a: Clamp MipMinLevel to MipMaxLevel when MipMinLevel > MipMaxLevel
 // - 4044b6c46: Swap ONE_MINUS_DST blends on 16-bit remapped targets
@@ -13,12 +13,22 @@
 #include "xenia/gpu/vulkan/vulkan_driver_quirks.h"
 #include "xenia/ui/vulkan/vulkan_capability_tier.h"
 
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wattributes"
+#pragma GCC diagnostic ignored "-Wsign-compare"
+#pragma GCC diagnostic ignored "-Wunused-function"
+#include "xenia/gpu/register_file.cc"
+#pragma GCC diagnostic pop
+
 #include <algorithm>
+#include <bitset>
 #include <cassert>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <fstream>
+#include <new>
 #include <sstream>
 #include <string>
 
@@ -33,6 +43,62 @@ std::string ReadFileText(const std::string& path) {
   std::ostringstream oss;
   oss << ifs.rdbuf();
   return oss.str();
+}
+
+// What a title reads of the registers nothing has written yet: the registers
+// are constructed in raw memory, which GraphicsSystem::Setup once left at 0.
+void TestRegisterResetValues() {
+  using namespace xe::gpu;
+  alignas(RegisterFile) static uint8_t memory[sizeof(RegisterFile)];
+  std::memset(memory, 0xCD, sizeof(memory));
+  const RegisterFile& regs = *new (memory) RegisterFile();
+
+  // The guard band: clipping at twice the viewport, discarding at its edges.
+  assert(regs.Get<float>(XE_GPU_REG_PA_CL_GB_VERT_CLIP_ADJ) == 2.0f);
+  assert(regs.Get<float>(XE_GPU_REG_PA_CL_GB_HORZ_CLIP_ADJ) == 2.0f);
+  assert(regs.Get<float>(XE_GPU_REG_PA_CL_GB_VERT_DISC_ADJ) == 1.0f);
+  assert(regs.Get<float>(XE_GPU_REG_PA_CL_GB_HORZ_DISC_ADJ) == 1.0f);
+
+  // The rest of what is not 0, by address: of the hardware, not of whatever the
+  // register table calls it.
+  const struct {
+    uint32_t index;
+    uint32_t value;
+  } kOthers[] = {
+      {0x200F, 0x20002000},  // PA_SC_SCREEN_SCISSOR_BR, 8192 x 8192
+      {0x2100, 0x0000FFFF},  // VGT_MAX_VTX_INDX
+      {0x2103, 0x0000FFFF},  // VGT_MULTI_PRIM_IB_RESET_INDX
+      {0x210C, 0x00FFFF00},  // RB_STENCILREFMASK_BF, all bits, reference 0
+      {0x2280, 0x00080008},  // PA_SU_POINT_SIZE, half extents of 0.5
+      {0x2281, 0x04000010},  // PA_SU_POINT_MINMAX, 1 to 64
+      {0x2282, 0x00000008},  // PA_SU_LINE_CNTL, half a width of 1
+      {0x2288, 0x0000000E},  // VGT_HOS_REUSE_DEPTH
+      {0x2300, 0x00000400},  // PA_SC_LINE_CNTL
+      {0x2312, 0x0000FFFF},  // PA_SC_AA_MASK, every sample
+      {0x2316, 0x0000000E},  // VGT_VERTEX_REUSE_BLOCK_CNTL
+      {0x2317, 0x00000010},  // VGT_OUT_DEALLOC_CNTL
+  };
+  std::bitset<RegisterFile::kRegisterCount> not_zero;
+  for (const auto& other : kOthers) {
+    if (regs[other.index] != other.value) {
+      std::fprintf(stderr, "Register %04X resets to %08X, expected %08X\n",
+                   other.index, regs[other.index], other.value);
+    }
+    assert(regs[other.index] == other.value);
+    not_zero.set(other.index);
+  }
+  for (uint32_t index = 0x2303; index <= 0x2306; ++index) {
+    not_zero.set(index);
+  }
+
+  // Including the tessellation levels, see RegisterFile::RegisterFile.
+  for (uint32_t index = 0; index < RegisterFile::kRegisterCount; ++index) {
+    if (!not_zero[index] && regs[index]) {
+      std::fprintf(stderr, "Register %04X resets to %08X, expected 0\n", index,
+                   regs[index]);
+      assert(false);
+    }
+  }
 }
 
 void TestReverseDotProductSymmetry() {
@@ -318,6 +384,7 @@ void TestSourceContracts(const std::string& cpp_root) {
 }  // namespace
 
 int main(int argc, char** argv) {
+  TestRegisterResetValues();
   TestReverseDotProductSymmetry();
   TestInvertedMipRangeClamp();
   TestRemapped16BitBlendSwap();

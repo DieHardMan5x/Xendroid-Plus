@@ -12,6 +12,8 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <string>
+#include <utility>
 
 namespace xe {
 namespace ui {
@@ -205,6 +207,17 @@ inline constexpr VulkanCapabilityProfile ComputeVulkanCapabilityTier(
   out.needs_clip_distance_warning = !in.has_shader_clip_distance;
   out.qcom_tile_shading_detected = in.qcom_tile_shading_advertised;
   return out;
+}
+
+// The "key=value;..." identity of the driver in use, with "minimal=true" where
+// the device is in the compatibility mode (kTier11Minimal), for the app to say
+// so. An empty one, before the presenter starts, stays empty.
+inline std::string DriverIdentityWithTier(std::string identity,
+                                          VulkanCapabilityTier tier) {
+  if (!identity.empty() && tier == VulkanCapabilityTier::kTier11Minimal) {
+    identity += ";minimal=true";
+  }
+  return identity;
 }
 
 }  // namespace vulkan

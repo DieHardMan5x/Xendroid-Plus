@@ -340,9 +340,6 @@ class CommandProcessor {
   virtual void WaitUntilGpuIdleForBench() {}
 
   TraceWriter& trace_writer() { return trace_writer_; }
-  const Pm4NopSkipStats& pm4_nop_skip_stats() const {
-    return pm4_nop_skip_stats_;
-  }
 
   SharedPageWatchRefcount* shared_page_watch_refcount() {
     return &shared_page_watch_refcount_;
@@ -384,7 +381,7 @@ class CommandProcessor {
 
   // Throttle presentation based on framerate_limit cvar.
   // Called after IssueSwap to limit host frame rate without affecting guest
-  // vblank timing.
+  // vblank timing, when DeferredSwapThrottle says.
   void ThrottlePresentation();
 
   // May be called not only from the command processor thread when the command
@@ -470,8 +467,17 @@ class CommandProcessor {
   BlockingPacketTelemetry SnapshotBlockingPacketTelemetry() const noexcept {
     return blocking_packet_telemetry_.Snapshot();
   }
+  // For the waits of the command processor's threads outside of it.
+  AtomicBlockingPacketTelemetry& blocking_packet_telemetry() noexcept {
+    return blocking_packet_telemetry_;
+  }
 
  protected:
+  // From any thread, for the log of a pause that times out.
+  virtual HostSubmissionProgress GetHostSubmissionProgress() const {
+    return {};
+  }
+
   struct IndexBufferInfo {
     xenos::IndexFormat format = xenos::IndexFormat::kInt16;
     xenos::Endian endianness = xenos::Endian::kNone;
@@ -518,6 +524,8 @@ class CommandProcessor {
     // Intervals over 37, 50 and 70 ms (1.1x, 1.5x and 2.1x the 33.3 ms of a
     // 30 fps frame): the stutter an average hides.
     uint64_t long_intervals[3] = {};
+    // PM4 type 2 and zero packets not executed (gpu_skip_type2_nop_runs).
+    Pm4NopSkipStats nop_skips;
     uint64_t last_swap_ns = 0;
     uint64_t last_report_ns = 0;
   };
@@ -549,9 +557,8 @@ class CommandProcessor {
   int (*frame_hint_report_)(void*, int64_t) = nullptr;
   int (*frame_hint_update_target_)(void*, int64_t) = nullptr;
 
-  // The swap whose ThrottlePresentation is still to be done, once the guest has
-  // seen the ring buffer read pointer move.
-  bool pending_presentation_throttle_ = false;
+  // The swap whose ThrottlePresentation is still to be done.
+  DeferredSwapThrottle swap_throttle_;
 
   // prime_core_arbiter: keeps the GPU Commands thread or the guest scheduler's
   // dispatch threads off the Prime core. Called at each swap.
@@ -1192,12 +1199,11 @@ class CommandProcessor {
 
   std::atomic<bool> paused_{false};
   std::atomic<uint32_t> resume_count_{0};
-  // A8 (v0.6.0): 5 lock-free atomics written ONLY upon entering a blocking
-  // packet wait (PM4_WAIT_REG_MEM / fence wait) so Pause() timeout & passive
-  // >2s watchdog can report the exact blocking packet/address/ref/mask/val.
+  // A8 (v0.6.0): lock-free atomics written ONLY upon entering a blocking
+  // packet wait (PM4_WAIT_REG_MEM) or a wait of the host (HostWaitScope) so
+  // Pause() timeout & passive >2s watchdog can report the exact blocking
+  // packet/address/ref/mask/val, and what the host was waiting for.
   AtomicBlockingPacketTelemetry blocking_packet_telemetry_;
-  // v0.6.0: PM4 Type-2 / zero NOP bulk skip diagnostic counters.
-  Pm4NopSkipStats pm4_nop_skip_stats_;
   std::unique_ptr<xe::threading::Event> pause_resume_event_;
   std::mutex pause_checkpoint_mutex_;
   std::condition_variable pause_checkpoint_cv_;

@@ -15,6 +15,7 @@
 #include <string>
 
 #pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wattributes"
 #pragma GCC diagnostic ignored "-Wsign-compare"
 #pragma GCC diagnostic ignored "-Wunused-function"
 #include "xenia/gpu/presentation_throttle.h"
@@ -140,6 +141,49 @@ void TestInterruptibleThrottleSlices() {
           .action == ThrottleSliceAction::kInterrupt);
 }
 
+void TestDeferredSwapThrottle() {
+  xe::gpu::DeferredSwapThrottle throttle;
+  std::string log;
+  const auto publish = [&](uint32_t read_index) {
+    log += "publish " + std::to_string(read_index) + ";";
+  };
+  const auto wait = [&] { log += "wait;"; };
+
+  // A swap owes one wait: to the end of the burst...
+  throttle.AfterDrain(wait);
+  throttle.BeginPrimaryPacket(3);
+  throttle.BeforeSwap(publish, wait);
+  throttle.AfterSwap();
+  throttle.EndPrimaryDrain();
+  V060_CP_CHECK(log.empty());
+  throttle.AfterDrain(wait);
+  throttle.AfterDrain(wait);
+  V060_CP_CHECK(log == "wait;");
+
+  // ...or to the next swap, with what the ring is done with published first.
+  log.clear();
+  throttle.BeginPrimaryPacket(0);
+  throttle.BeforeSwap(publish, wait);
+  throttle.AfterSwap();
+  throttle.BeginPrimaryPacket(12);
+  throttle.BeforeSwap(publish, wait);
+  V060_CP_CHECK(log == "publish 12;wait;");
+  throttle.AfterSwap();
+  throttle.EndPrimaryDrain();
+
+  // Outside a drain there is no read pointer.
+  log.clear();
+  throttle.BeforeSwap(publish, wait);
+  V060_CP_CHECK(log == "wait;");
+  throttle.AfterSwap();
+
+  log.clear();
+  throttle.Reset();
+  throttle.BeforeSwap(publish, wait);
+  throttle.AfterDrain(wait);
+  V060_CP_CHECK(log.empty());
+}
+
 void TestPerfmonClock() {
   xe::gpu::PerfmonClock clock;
   // Stopped until CP_PERFMON_CNTL is 1.
@@ -232,12 +276,22 @@ void TestGpuIntegrationContracts() {
   V060_CP_CHECK(has(gs_cc, "AutofillGammaRamp256EntryTable(write_enable_mask)"));
   V060_CP_CHECK(has(cp_cc, "FillLinearGammaRamp(gamma_ramp_256_entry_table_"));
 
-  // A7 + 250e02169 in command_processor.cc and pm4_command_processor_implement.h
+  // A7: v060_pm4_drain_test.cc runs the packets. The rest is the worker's: the
+  // wait after the burst's final read pointer, and none after a pause or a
+  // restored state for the frame before it.
   V060_CP_CHECK(cp_cc.find("PlanThrottleWaitSlice") != std::string::npos);
-  V060_CP_CHECK(cp_cc.find("pending_presentation_throttle_") !=
-                std::string::npos);
-  V060_CP_CHECK(pm4_h.find("pending_presentation_throttle_ = true") !=
-                std::string::npos);
+  const size_t drain = cp_cc.find("read_ptr_index_ = ExecutePrimaryBuffer(");
+  const size_t final_read_pointer =
+      cp_cc.find("NotifyGuestGpuProgress();", drain);
+  const size_t wait = cp_cc.find("swap_throttle_.AfterDrain(", drain);
+  V060_CP_CHECK(drain != std::string::npos && wait != std::string::npos);
+  V060_CP_CHECK(final_read_pointer < wait);
+  const size_t reset =
+      cp_cc.find("void CommandProcessor::ResetFrameStatsAfterResume()");
+  V060_CP_CHECK(reset != std::string::npos);
+  V060_CP_CHECK(cp_cc.find("swap_throttle_.Reset();", reset) <
+                cp_cc.find("\n}\n", reset));
+  // 250e02169.
   V060_CP_CHECK(cp_cc.find("ReadVIZQueryStatus") != std::string::npos);
   V060_CP_CHECK(pm4_h.find("ReadVIZQueryStatus") != std::string::npos);
   V060_CP_CHECK(cp_cc.find("occlusion_query_viz, false") !=
@@ -249,6 +303,7 @@ void TestGpuIntegrationContracts() {
 int main() {
   TestEffectiveVblankAndThrottleHz();
   TestInterruptibleThrottleSlices();
+  TestDeferredSwapThrottle();
   TestPerfmonClock();
   TestGammaRampAutofill();
   TestGpuIntegrationContracts();

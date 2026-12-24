@@ -24,7 +24,8 @@ namespace vulkan {
 // an active render pass on TBDR GPUs (Adreno/Mali/Xclipse). It arms
 // `early_submit_pending_` instead, and the first draw to begin outside a pass
 // ends it. The limits of draws a submission (ShouldSubmitAtDrawLimit) don't wait
-// for that. On Mali and PanVK, both keep to a number of submissions a second.
+// for that. On Mali and PanVK, both keep to a number of submissions a second,
+// and so do the ends of primary buffers (ShouldSubmitAtPrimaryBufferEnd).
 static constexpr uint32_t kEarlySubmitMinDraws = 96u;
 static constexpr uint32_t kEarlySubmitMaxDraws = 512u;
 static constexpr uint32_t kEarlySubmitDefaultDraws = 128u;
@@ -199,6 +200,16 @@ inline bool CanSubmitMidFrame(const TbdrEarlySubmitInput& in) {
 inline bool ShouldSubmitAtDrawLimit(const TbdrEarlySubmitInput& in) {
   return in.threshold_draws && in.draws_since_submission >= in.threshold_draws &&
          CanSubmitMidFrame(in);
+}
+
+// Whether to end the submission at the end of a primary buffer. What the
+// guest's CPU gets from it can't wait for the next one: the ring may stay empty
+// until the CPU has it. The rest can, and does on Mali and PanVK.
+inline bool ShouldSubmitAtPrimaryBufferEnd(const TbdrEarlySubmitInput& in,
+                                           bool has_output_for_cpu) {
+  TbdrEarlySubmitInput input = in;
+  input.is_mali_or_panvk &= !has_output_for_cpu;
+  return CanSubmitMidFrame(input);
 }
 
 // Whether to end the submission because the GPU is about to run out of work.

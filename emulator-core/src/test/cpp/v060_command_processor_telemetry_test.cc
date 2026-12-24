@@ -3,7 +3,8 @@
 //   resolve burst cap (default 24), FH2 quirk cleanup.
 // - A8: Lock-free 5-atomic CommandProcessor WAIT_REG_MEM telemetry,
 //   ReadVIZQueryStatus (250e02169) with occlusion_query_viz=false, and
-//   gpu_skip_type2_nop_runs integration with pm4_nop_skipper.h.
+//   gpu_skip_type2_nop_runs integration with pm4_nop_skipper.h. What the log of
+//   a pause that times out makes of it is in v060_pause_report_test.cc.
 
 #include "xenia/gpu/command_processor_telemetry.h"
 #include "xenia/gpu/pm4_nop_skipper.h"
@@ -150,6 +151,25 @@ void TestLockFreeBlockingPacketTelemetry() {
   assert(t.Snapshot().opcode == 0u);
 }
 
+// Every such call is within a HostWaitScope opened before it in the function.
+void AssertWaitsAreArmed(const std::string& source, const std::string& call) {
+  size_t position = source.find(call);
+  assert(position != std::string::npos);
+  for (; position != std::string::npos;
+       position = source.find(call, position + 1)) {
+    const size_t scope = source.rfind("HostWaitScope", position);
+    const size_t previous_function = source.rfind("\n}", position);
+    const bool armed = scope != std::string::npos &&
+                       (previous_function == std::string::npos ||
+                        scope > previous_function);
+    if (!armed) {
+      std::fprintf(stderr, "Not known to be a wait: %s\n",
+                   source.substr(position, 200).c_str());
+    }
+    assert(armed);
+  }
+}
+
 void TestSourceContracts(const std::string& cpp_root) {
   const std::string gs_h =
       ReadFileText(cpp_root + "/xenia/src/xenia/gpu/graphics_system.h");
@@ -163,6 +183,8 @@ void TestSourceContracts(const std::string& cpp_root) {
       cpp_root + "/xenia/src/xenia/gpu/pm4_command_processor_implement.h");
   const std::string vcp_cc = ReadFileText(
       cpp_root + "/xenia/src/xenia/gpu/vulkan/vulkan_command_processor.cc");
+  const std::string vpc_cc = ReadFileText(
+      cpp_root + "/xenia/src/xenia/gpu/vulkan/vulkan_pipeline_cache.cc");
   const std::string quirks_cc =
       ReadFileText(cpp_root + "/xenia/src/xenia/game_quirks.cc");
   const std::string gpu_flags_cc =
@@ -189,13 +211,28 @@ void TestSourceContracts(const std::string& cpp_root) {
   // A8: 5 lock-free atomics via AtomicBlockingPacketTelemetry + Pause dump +
   // ReadVIZQueryStatus + occlusion_query_viz kept false + gpu_skip_type2_nop_runs wired.
   assert(cp_h.find("blocking_packet_telemetry_") != std::string::npos);
-  assert(cp_h.find("pm4_nop_skip_stats()") != std::string::npos);
-  assert(cp_cc.find("Skipped") != std::string::npos ||
-         cp_cc.find("skipped") != std::string::npos);
+  // In the periodic report of the frames.
+  assert(cp_cc.find("s.nop_skips.skipped_words / f") != std::string::npos);
   assert(cp_h.find("ReadVIZQueryStatus(") != std::string::npos);
   assert(cp_cc.find("SnapshotBlockingPacketTelemetry()") != std::string::npos);
+  assert(cp_cc.find("DescribeBlockedWorker(") != std::string::npos);
   assert(pm4_h.find("blocking_packet_telemetry_.ArmWaitRegMem(") !=
          std::string::npos);
+  // Whatever may keep the command processor's thread or the submit worker from
+  // going on is known to the log of a pause that times out.
+  AssertWaitsAreArmed(vcp_cc, "completion_timeline_.WaitUntilSubmitted(");
+  AssertWaitsAreArmed(vcp_cc, "completion_timeline_.PollPendingFences(");
+  AssertWaitsAreArmed(vcp_cc, "completion_timeline_.AcquireFenceAndSubmit(");
+  AssertWaitsAreArmed(vcp_cc, "completion_timeline_.SubmitReservedSubmission(");
+  AssertWaitsAreArmed(vcp_cc, "presenter->RefreshGuestOutput(");
+  AssertWaitsAreArmed(cp_cc, "graphics_system_->DispatchInterruptCallback(");
+  AssertWaitsAreArmed(vpc_cc, "xe::threading::Wait(creation_completion_event_");
+  AssertWaitsAreArmed(vpc_cc, "creation_done_cond_.wait");
+  // Only through submission_waits.h, which arms them.
+  assert(vcp_cc.find(".AwaitSubmissionAndUpdateCompleted(") ==
+         std::string::npos);
+  assert(vcp_cc.find("submit_ring_.AcquireWritableSlot(") == std::string::npos);
+  assert(vcp_cc.find("submit_ring_.WaitUntilIdle(") == std::string::npos);
   assert(pm4_h.find("PlanType2OrZeroNopSkip(") != std::string::npos);
   assert(pm4_h.find("gpu_skip_type2_nop_runs") != std::string::npos);
   assert(pm4_h.find("ReadVIZQueryStatus(reg_addr)") != std::string::npos);
