@@ -716,6 +716,9 @@ class XThread : public XObject, public cpu::Thread {
     bool wait_gated = false;        // skip re-polls until something below fires
     bool wait_alertable = false;    // also re-poll on a pending user APC
     uint32_t wait_epoch = 0;        // object epoch sampled before the last poll
+    // A signal of the object went to another waiter, so a moved epoch does not
+    // mean that this one missed a wake.
+    bool wake_withheld = false;
     uint64_t wait_deadline_ms = 0;  // absolute host uptime, 0 = none
     // What this fiber parked in and the guest handles it named. Handles, not
     // XObject pointers: safe to print if the object is released mid-dump, and

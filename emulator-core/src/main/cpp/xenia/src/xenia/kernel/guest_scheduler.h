@@ -302,6 +302,21 @@ inline constexpr bool ShouldDeferCpuMigration(
   return host_cpu_pin_depth > 0;
 }
 
+// True for a pinned fiber whose guest affinity already names another CPU. It
+// is only here until its host call returns, so it must not queue by priority: a
+// thread of this CPU that never gives it up would keep it from ever reaching
+// its own (#245, #272).
+inline constexpr bool MustEvacuateCpu(uint32_t host_cpu_pin_depth,
+                                      int current_cpu,
+                                      int affinity_cpu) noexcept {
+  return host_cpu_pin_depth > 0 && current_cpu >= 0 &&
+         current_cpu != affinity_cpu;
+}
+
+// The ready level of such a fiber, above every other. DequeueReady looks for
+// them there first.
+inline constexpr int kEvacuationReadyLevel = 31;
+
 #if !defined(XENIA_KERNEL_GUEST_SCHEDULER_PURE_LOGIC_ONLY)
 
 // Cooperative, in-kernel scheduler for guest threads.
@@ -353,7 +368,8 @@ class GuestScheduler {
   void RequeueForPriority(XThread* thread);
 
   // Moves a ready thread to the CPU its guest affinity now names, which the
-  // dispatch loop only does once the old CPU dequeues it.
+  // dispatch loop only does once the old CPU dequeues it. A pinned one goes to
+  // the front of the old CPU instead (see MustEvacuateCpu).
   void MigrateForAffinity(XThread* thread);
 
   // Pins/unpins a fiber to its current dispatch CPU across blocking/wait
@@ -659,10 +675,16 @@ class GuestScheduler {
   static void LinkTailLocked(XThread*& head, XThread*& tail, XThread* thread);
   // Prepends to a singly-linked list (ready_next), fixing up tail.
   static void LinkHeadLocked(XThread*& head, XThread*& tail, XThread* thread);
-  // Links a thread into a CPU's ready list at its priority level, sets the
+  // Links a thread into a CPU's ready list at its ready level, sets the
   // summary bit, and preempts the CPU's running fiber if outranked. Caller
   // holds lock_ and has set links.queued and links.cpu.
   void LinkReadyLocked(Cpu& cpu, XThread* thread, bool at_head);
+  static void UnlinkReadyLocked(Cpu& cpu, XThread* thread);
+  // See MustEvacuateCpu.
+  bool IsEvacuatingLocked(XThread* thread) const;
+  // Moves |thread| to the CPU its affinity names if it is ready on another one
+  // and free to leave it. Returns the CPU to wake, or -1.
+  int RehomeReadyLocked(XThread* thread);
   // Clears one priority bit of a CPU's ready summary. Callers hold lock_; the
   // atomic exists only for the lock-free test in YieldCurrentThread.
   static void ClearReadyLevel(Cpu& cpu, int level) {
