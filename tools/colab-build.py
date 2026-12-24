@@ -25,6 +25,11 @@ REPO_DIR = pathlib.Path("/content/xendroid")
 CCACHE_DIR = pathlib.Path("/root/.cache/ccache")
 GRADLE_HOME = pathlib.Path("/root/.gradle")
 DEFAULT_REPO_URL = "https://github.com/phforner0/Xendroid-Plus.git"
+# Host JVM tests: the unit tests, and the Compose screens under Robolectric (only in the uitest variant).
+JVM_TEST_TASKS = ["testDebugUnitTest", "testUitestUnitTest"]
+# The suite listed 319 cases when this was set; far fewer means the binary lost some of them.
+JIT_TESTS_MIN_CASES = 315
+JIT_RESULTS_DIR = pathlib.Path("/content/jit-results")
 
 APT_TOOLS = [
     "openjdk-21-jdk-headless",
@@ -37,6 +42,7 @@ APT_TOOLS = [
     "curl",
     "git",
     "python3",
+    "qemu-user-static",
 ]
 
 
@@ -143,6 +149,7 @@ def build_env() -> tuple[dict[str, str], int]:
     env["CCACHE_NOHASHDIR"] = "true"
     env["CCACHE_SLOPPINESS"] = "time_macros,pch_defines,include_file_mtime,include_file_ctime"
     env["XENDROID_NINJA_JOBS"] = str(jobs)
+    env.pop("XENDROID_BUILD_TESTS", None)
     return env, jobs
 
 
@@ -240,11 +247,11 @@ def apply_patch_file(patch_path: pathlib.Path) -> None:
     run(["git", "status", "-sb"], cwd=REPO_DIR)
 
 
-def dump_failed_junit_tests(repo: pathlib.Path) -> None:
-    """Print failed/errored JUnit test cases from testDebugUnitTest XML output."""
-    results_dir = repo / "app/build/test-results/testDebugUnitTest"
+def dump_failed_junit_tests(repo: pathlib.Path, task: str) -> None:
+    """Print failed/errored JUnit test cases from a Gradle test task's XML output."""
+    results_dir = repo / "app/build/test-results" / task
     if not results_dir.is_dir():
-        print("No testDebugUnitTest XML results directory found.", flush=True)
+        print(f"No {task} XML results directory found.", flush=True)
         return
     for xml_file in sorted(results_dir.glob("TEST-*.xml")):
         try:
@@ -315,6 +322,15 @@ def print_cache_summary(tools_dir: pathlib.Path, cache_dir: pathlib.Path) -> Non
             print(f"  {p}: missing", flush=True)
 
 
+def find_cxx_build_dir(with_jit_tests: bool) -> pathlib.Path:
+    """The Debug arm64 CMake directory; Gradle keeps one per set of arguments, so match the tests option."""
+    dirs = [db.parent for db in (REPO_DIR / "emulator-core/.cxx").glob("Debug/*/arm64-v8a/compile_commands.json")]
+    wanted = [d for d in dirs if ("XENIA_BUILD_TESTS:BOOL=ON" in (d / "CMakeCache.txt").read_text()) == with_jit_tests]
+    if not wanted:
+        raise RuntimeError(f"Missing Debug arm64-v8a CMake directory (JIT tests: {with_jit_tests}) among {dirs}")
+    return max(wanted, key=lambda d: (d / "compile_commands.json").stat().st_mtime)
+
+
 def run_verify(
     env: dict[str, str],
     jobs: int,
@@ -323,12 +339,15 @@ def run_verify(
     mode: str,
     skip_jvm_tests: bool,
     skip_native: bool,
+    skip_jit_tests: bool,
     skip_save: bool,
 ) -> bool:
-    """Run script checks, native logic tests, JVM unit tests, and ARM64 libe.so build."""
+    """Run script checks, native logic tests, JVM unit tests, ARM64 libe.so build, and JIT tests."""
     run(["python3", "tools/check-cvar-updates.py"], cwd=REPO_DIR, env=env)
+    run(["python3", "tools/check-settings-cvar-parity.py"], cwd=REPO_DIR, env=env)
     run(["python3", "tools/check-jni-selftest.py"], cwd=REPO_DIR, env=env)
     run(["python3", "tools/check-jni.py"], cwd=REPO_DIR, env=env)
+    run(["python3", "tools/run-jit-tests-selftest.py"], cwd=REPO_DIR, env=env)
 
     ndk_env = dict(env, XENDROID_NDK=env["ANDROID_NDK_HOME"])
     run(["bash", "tools/test-native-logic.sh"], cwd=REPO_DIR, env=ndk_env)
@@ -338,7 +357,9 @@ def run_verify(
         rc = run(
             [
                 "./gradlew",
-                ":app:testDebugUnitTest",
+                *(f":app:{task}" for task in JVM_TEST_TASKS),
+                # A failure in one task must not hide the other's.
+                "--continue",
                 "--no-daemon",
                 "--console=plain",
                 gradle_jvm,
@@ -348,8 +369,9 @@ def run_verify(
             check=False,
         )
         if rc != 0:
-            dump_failed_junit_tests(REPO_DIR)
-            raise RuntimeError(f":app:testDebugUnitTest failed ({rc})")
+            for task in JVM_TEST_TASKS:
+                dump_failed_junit_tests(REPO_DIR, task)
+            raise RuntimeError(f"JVM tests failed ({rc}): {', '.join(JVM_TEST_TASKS)}")
 
         gradle_archive = cache_dir / "xendroid-gradle.tar.zst"
         if not skip_save and (mode == "seed" or not gradle_archive.is_file()):
@@ -357,6 +379,7 @@ def run_verify(
             gradle_saved = True
 
     if not skip_native:
+        native_env = dict(env, XENDROID_BUILD_TESTS="true") if not skip_jit_tests else env
         run(
             [
                 "./gradlew",
@@ -366,12 +389,9 @@ def run_verify(
                 gradle_jvm,
             ],
             cwd=REPO_DIR,
-            env=env,
+            env=native_env,
         )
-        cc_dbs = list((REPO_DIR / "emulator-core/.cxx").glob("Debug/*/arm64-v8a/compile_commands.json"))
-        if not cc_dbs:
-            raise RuntimeError("Missing Debug arm64-v8a compile_commands.json")
-        cxx_build_dir = cc_dbs[0].parent
+        cxx_build_dir = find_cxx_build_dir(with_jit_tests=not skip_jit_tests)
         ninja_bin = shutil.which("ninja") or str(SDK_ROOT / "cmake" / CMAKE_VERSION / "bin" / "ninja")
 
         if mode == "seed":
@@ -391,14 +411,14 @@ def run_verify(
                     "xenia-gpu-vulkan",
                 ],
                 cwd=REPO_DIR,
-                env=env,
+                env=native_env,
             )
             if not skip_save:
                 save_ccache(cache_dir)
         else:
-            run([ninja_bin, "-C", str(cxx_build_dir), f"-j{jobs}", "xendroid-color-shader"], cwd=REPO_DIR, env=env)
+            run([ninja_bin, "-C", str(cxx_build_dir), f"-j{jobs}", "xendroid-color-shader"], cwd=REPO_DIR, env=native_env)
 
-        run([ninja_bin, "-C", str(cxx_build_dir), f"-j{jobs}", "emu"], cwd=REPO_DIR, env=env)
+        run([ninja_bin, "-C", str(cxx_build_dir), f"-j{jobs}", "emu"], cwd=REPO_DIR, env=native_env)
 
         libs = list((REPO_DIR / "emulator-core").rglob("libe.so"))
         if not libs:
@@ -409,7 +429,47 @@ def run_verify(
                 raise RuntimeError(f"Empty libe.so at {lib}")
             print(f"BUILT LIB: {lib} ({size / (1024 * 1024):.2f} MiB)", flush=True)
 
+        jit_bin: pathlib.Path | None = None
+        if not skip_jit_tests:
+            run(
+                [ninja_bin, "-C", str(cxx_build_dir), f"-j{jobs}", "xenia-cpu-tests"],
+                cwd=REPO_DIR,
+                env=native_env,
+            )
+            jit_bins = sorted(p for p in cxx_build_dir.rglob("xenia-cpu-tests") if p.is_file())
+            if not jit_bins:
+                raise RuntimeError(f"Missing built xenia-cpu-tests executable under {cxx_build_dir}")
+            if len(jit_bins) > 1:
+                found = ", ".join(str(p) for p in jit_bins)
+                raise RuntimeError(
+                    f"Expected 1 xenia-cpu-tests executable under {cxx_build_dir}, "
+                    f"found {len(jit_bins)}: {found}"
+                )
+            jit_bin = jit_bins[0]
+            size = jit_bin.stat().st_size
+            if size <= 0:
+                raise RuntimeError(f"Empty xenia-cpu-tests executable at {jit_bin}")
+            print(f"BUILT TEST: {jit_bin} ({size / (1024 * 1024):.2f} MiB)", flush=True)
+
         run(["ccache", "-s"], env=env, check=False)
+
+        if jit_bin is not None:
+            run(
+                [
+                    "python3",
+                    "tools/run-jit-tests.py",
+                    "--exe",
+                    str(jit_bin),
+                    "--min-cases",
+                    str(JIT_TESTS_MIN_CASES),
+                    "--jobs",
+                    str(os.cpu_count() or 1),
+                    "--out",
+                    str(JIT_RESULTS_DIR),
+                ],
+                cwd=REPO_DIR,
+                env=env,
+            )
 
     return gradle_saved
 
@@ -458,8 +518,13 @@ def parse_args() -> argparse.Namespace:
         help="Execution mode (default: verify)",
     )
     parser.add_argument("--patch", type=pathlib.Path, help="Optional .patch or .patch.gz to apply")
-    parser.add_argument("--skip-jvm-tests", action="store_true", help="Skip :app:testDebugUnitTest")
+    parser.add_argument("--skip-jvm-tests", action="store_true", help=f"Skip {' and '.join(JVM_TEST_TASKS)}")
     parser.add_argument("--skip-native", action="store_true", help="Skip native CMake/Ninja ARM64 build")
+    parser.add_argument(
+        "--skip-jit-tests",
+        action="store_true",
+        help="Skip building and running xenia-cpu-tests under qemu",
+    )
     parser.add_argument("--skip-save", action="store_true", help="Do not write updated caches back to Drive")
     parser.add_argument(
         "--force-refresh-sdk",
@@ -520,6 +585,7 @@ def main() -> None:
             args.mode,
             args.skip_jvm_tests,
             args.skip_native,
+            args.skip_jit_tests,
             args.skip_save,
         )
     elif args.mode == "build-apk":

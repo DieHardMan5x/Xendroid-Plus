@@ -56,6 +56,9 @@ android {
                 if (System.getenv('XENDROID_GPU_TRACE') == 'true') {
                     arguments '-DXENIA_ENABLE_GPU_TRACE=ON'
                 }
+                if (System.getenv('XENDROID_BUILD_TESTS') == 'true') {
+                    arguments '-DXENIA_BUILD_TESTS=ON'
+                }
                 if (System.getenv('USE_CCACHE') == 'true') {
                     arguments '-DCMAKE_C_COMPILER_LAUNCHER=ccache',
                               '-DCMAKE_CXX_COMPILER_LAUNCHER=ccache'
