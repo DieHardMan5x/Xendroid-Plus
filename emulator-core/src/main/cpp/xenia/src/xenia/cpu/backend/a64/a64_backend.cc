@@ -3212,7 +3212,6 @@ void A64Backend::InitializeBackendContext(void* ctx) {
   a64_ctx->fpcr_fpu = DEFAULT_FPU_FPCR;
   a64_ctx->fpcr_vmx = DEFAULT_VMX_FPCR;
   a64_ctx->flags = (1U << kA64BackendNJMOn);  // NJM on by default
-  a64_ctx->guest_tick_count = Clock::GetGuestTickCountPointer();
   a64_ctx->guest_to_host_thunk_address =
       reinterpret_cast<uint64_t>(guest_to_host_thunk_);
   a64_ctx->guest_to_host_thunk_no_vec_address =

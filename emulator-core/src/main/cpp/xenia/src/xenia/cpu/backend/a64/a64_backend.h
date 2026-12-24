@@ -142,7 +142,6 @@ struct A64BackendContext {
   };
   ReserveHelper* reserve_helper_;
   uint64_t cached_reserve_value_;
-  uint64_t* guest_tick_count;
   A64BackendStackpoint* stackpoints;
   // allocated by the first dynamic call resolve on this thread
   A64DynamicCallCacheEntry* dynamic_call_cache;

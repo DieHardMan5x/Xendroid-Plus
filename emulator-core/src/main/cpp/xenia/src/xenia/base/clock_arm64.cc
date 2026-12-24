@@ -47,6 +47,9 @@ uint64_t Clock::host_tick_count_raw() {
   if (!CachedCntfrqEl0()) {
     return host_tick_count_platform();
   }
+  // The counter may be read ahead of earlier instructions, a previous read of it
+  // included, without the barrier.
+  __isb(0xF);
   return xe_cpu_mrs(CNTVCT_EL0);
 }
 
