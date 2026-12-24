@@ -138,19 +138,49 @@ void TestBug09UmaReadWatchSmallTargetProbe(const fs::path& repo_root) {
   // If min_kb = 0, arm_min is 0 and even 4 KB targets are probe-eligible.
   WAVEA_CHECK(dc::IsUmaReadWatchProbeEligible(4u * 1024u, 0u));
 
-  // Guest signals wait for a resolve the CPU reads, and for every one too small
-  // to be watched (nothing would tell): Fable II's 4 KB morph mips. A watched
-  // one with no CPU read (GPU-only) never holds them.
-  WAVEA_CHECK(dc::ShouldHoldSignalsForUmaReadback(4u * 1024u, kArmMin64, false));
-  WAVEA_CHECK(
-      dc::ShouldHoldSignalsForUmaReadback(64u * 1024u - 1u, kArmMin64, false));
-  WAVEA_CHECK(
-      !dc::ShouldHoldSignalsForUmaReadback(64u * 1024u, kArmMin64, false));
-  WAVEA_CHECK(
-      !dc::ShouldHoldSignalsForUmaReadback(4u << 20, kArmMin64, false));
-  WAVEA_CHECK(dc::ShouldHoldSignalsForUmaReadback(4u << 20, kArmMin64, true));
+  // Guest signals wait for a resolve the CPU reads, and for one too small to be
+  // watched where the CPU reads the larger ones. GPU-only ones never hold them,
+  // whatever their size.
+  WAVEA_CHECK(!dc::ShouldHoldSignalsForUmaReadback(4u * 1024u, kArmMin64, false,
+                                                   false));
+  WAVEA_CHECK(dc::ShouldHoldSignalsForUmaReadback(4u * 1024u, kArmMin64, false,
+                                                  true));
+  WAVEA_CHECK(dc::ShouldHoldSignalsForUmaReadback(64u * 1024u - 1u, kArmMin64,
+                                                  false, true));
+  WAVEA_CHECK(!dc::ShouldHoldSignalsForUmaReadback(64u * 1024u, kArmMin64,
+                                                   false, true));
+  WAVEA_CHECK(!dc::ShouldHoldSignalsForUmaReadback(4u << 20, kArmMin64, false,
+                                                   false));
+  WAVEA_CHECK(dc::ShouldHoldSignalsForUmaReadback(4u << 20, kArmMin64, true,
+                                                  true));
   // Watching from the first byte: only what the CPU reads holds them.
-  WAVEA_CHECK(!dc::ShouldHoldSignalsForUmaReadback(4u * 1024u, 0u, false));
+  WAVEA_CHECK(!dc::ShouldHoldSignalsForUmaReadback(4u * 1024u, 0u, false, true));
+  {
+    // The second bake of Fable II's morph mips, whose first the CPU read, and a
+    // 4 KB resolve elsewhere that only the GPU uses.
+    constexpr uint32_t kScratch = 0x12704000u;
+    dc::UmaCpuReadDestinations destinations;
+    dc::UmaReadWatchState watch;
+    watch.last_copied_aspect = 0u;
+    const auto holds = [&](uint32_t address, uint32_t length, uint64_t frame) {
+      return dc::ShouldHoldSignalsForUmaReadback(
+          length, kArmMin64, false, destinations.IsCpuRead(address, frame));
+    };
+    WAVEA_CHECK(!holds(kScratch, 4096u, 9u));
+    WAVEA_CHECK(
+        dc::EvaluateUmaReadWatch(watch, 0u, true, 10u, true).cpu_read_observed);
+    destinations.NoteCpuRead(kScratch, 10u);
+    WAVEA_CHECK(holds(kScratch, 4096u, 10u));
+    WAVEA_CHECK(!holds(kScratch + 0x100000u, 4096u, 10u));
+    // The next bake can take a few frames, but not reuse with no CPU read.
+    constexpr uint64_t kCredit =
+        dc::kUmaCpuReadProbeIntervalFrames + dc::kUmaCpuReadProbeGraceFrames;
+    WAVEA_CHECK(holds(kScratch, 4096u, 10u + kCredit));
+    WAVEA_CHECK(!holds(kScratch, 4096u, 11u + kCredit));
+    destinations.NoteCpuRead(kScratch, 500u);
+    destinations.Clear();
+    WAVEA_CHECK(!holds(kScratch, 4096u, 500u));
+  }
 
   // Case A: 11 Fable II [64, 256) KB targets (R0 = 128 KB + 10x 216 KB) read
   // once during loading at frame 10, then never read again in gameplay.

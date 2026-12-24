@@ -1538,6 +1538,7 @@ bool VulkanCommandProcessor::Restore(ByteStream* stream) {
   uma_readback_last_copied_.clear();
   uma_readback_recent_sigs_.clear();
   uma_readback_read_watch_state_.clear();
+  uma_readback_cpu_read_destinations_.Clear();
   uma_readback_last_read_frame_.clear();
   uma_readbacks_in_submission_ = false;
   uma_readback_signal_submission_ = 0;
@@ -3511,6 +3512,7 @@ void VulkanCommandProcessor::ShutdownContext() {
   uma_readback_last_copied_.clear();
   uma_readback_recent_sigs_.clear();
   uma_readback_read_watch_state_.clear();
+  uma_readback_cpu_read_destinations_.Clear();
   uma_readback_last_read_frame_.clear();
   uma_readbacks_in_submission_ = false;
   uma_readback_signal_submission_ = 0;
@@ -11925,6 +11927,10 @@ bool VulkanCommandProcessor::IssueCopy() {
                 draw_cuts::IsUmaReadWatchProbeEligible(written_length,
                                                        uma_arm_min_bytes));
         cpu_read_observed = rw_decision.cpu_read_observed;
+        if (cpu_read_observed) {
+          uma_readback_cpu_read_destinations_.NoteCpuRead(written_address,
+                                                          frame_current_);
+        }
         if (rw_decision.clear_and_rearm) {
           ClearResolvePagesRead(written_address, written_length);
           memory_->EnablePhysicalMemoryAccessCallbacks(written_address,
@@ -12036,7 +12042,9 @@ bool VulkanCommandProcessor::IssueCopy() {
       // CPU-read resolves take this async path and still hold guest signals
       // until the readback drains.
       if (draw_cuts::ShouldHoldSignalsForUmaReadback(
-              written_length, uma_arm_min_bytes, cpu_read_observed)) {
+              written_length, uma_arm_min_bytes, cpu_read_observed,
+              uma_readback_cpu_read_destinations_.IsCpuRead(written_address,
+                                                            frame_current_))) {
         uma_readback_signal_submission_ =
             std::max(uma_readback_signal_submission_, resolve_submission);
       }

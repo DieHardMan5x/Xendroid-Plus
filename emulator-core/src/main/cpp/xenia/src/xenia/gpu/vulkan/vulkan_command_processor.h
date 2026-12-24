@@ -852,16 +852,40 @@ inline bool ShouldSkipUnreadUmaResolve(uint32_t written_length,
          !force_reseed && prev_write && !cpu_read_observed;
 }
 
+// Destinations whose watched resolves the CPU was seen reading, by address
+// alone: a title bakes textures of several sizes in one scratch buffer, and the
+// resolves below uma_arm_min_bytes have no watch of their own to tell.
+class UmaCpuReadDestinations {
+ public:
+  void NoteCpuRead(uint32_t address, uint64_t current_frame) {
+    last_read_frames_[address] = current_frame;
+  }
+  // For as long as a watch keeps its credit without a new read.
+  bool IsCpuRead(uint32_t address, uint64_t current_frame) const {
+    const auto it = last_read_frames_.find(address);
+    return it != last_read_frames_.end() &&
+           current_frame - it->second <=
+               kUmaCpuReadProbeIntervalFrames + kUmaCpuReadProbeGraceFrames;
+  }
+  void Clear() { last_read_frames_.clear(); }
+
+ private:
+  std::unordered_map<uint32_t, uint64_t> last_read_frames_;
+};
+
 // Whether guest fences and interrupts issued after this resolve wait for its
 // asynchronous copy into guest RAM. A resolve the CPU was not seen reading does
-// not hold them (GPU-only targets must never stall the guest). Below
-// uma_arm_min_bytes pages are not watched, so nothing tells whether the CPU
-// reads them: the guest must not be told that such a resolve is done before its
-// bytes are there (Fable II's 4 KB morph mip resolves at 0x12704000).
+// not hold them (GPU-only targets must never stall the guest). One below
+// uma_arm_min_bytes is not watched: it holds them where the CPU reads the larger
+// ones (Fable II's morph mips of 208, 72 and 4 KB at 0x12704000). Holding them
+// for every small one costs a wait for the GPU in each frame of the titles that
+// have such resolves for the GPU alone (GTA IV: 20 ms, half of its frame rate).
 inline bool ShouldHoldSignalsForUmaReadback(uint32_t written_length,
                                             uint32_t uma_arm_min_bytes,
-                                            bool cpu_read_observed) {
-  return cpu_read_observed || written_length < uma_arm_min_bytes;
+                                            bool cpu_read_observed,
+                                            bool destination_cpu_read) {
+  return cpu_read_observed ||
+         (written_length < uma_arm_min_bytes && destination_cpu_read);
 }
 
 // Post-drain submission kickstart window and per-frame cooldown (BUG-10):
@@ -3347,6 +3371,7 @@ class VulkanCommandProcessor final : public CommandProcessor {
   // permanent sync stalls.
   std::unordered_map<uint64_t, draw_cuts::UmaReadWatchState>
       uma_readback_read_watch_state_;
+  draw_cuts::UmaCpuReadDestinations uma_readback_cpu_read_destinations_;
   // Pending async UMA resolves waiting for submission retirement (#163).
   draw_cuts::PendingUmaReadbackQueue pending_uma_readbacks_;
   // True when the open submission recorded at least one pending UMA resolve
