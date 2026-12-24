@@ -36,6 +36,9 @@ class Emulator {
 DEFINE_bool(upnp, false, "", "Live");
 DEFINE_int32(network_mode, 0, "", "Live");
 // The ones of game_quirks.cc.
+#if XE_PLATFORM_xendroid
+DEFINE_string(vulkan_lib_path, "", "", "Vulkan");
+#endif
 DEFINE_bool(memexport_enable, false, "", "GPU");
 DEFINE_bool(force_depth_clamp, false, "", "GPU");
 DEFINE_bool(vulkan_depth_clamp_without_depth, false, "", "Vulkan");

@@ -34,6 +34,9 @@ class Emulator {
 
 // As in command_processor.cc, gpu_flags.cc and vulkan_pipeline_cache.cc, which
 // need the rest of the emulator (TestDefaults compares them).
+#if XE_PLATFORM_xendroid
+DEFINE_string(vulkan_lib_path, "", "", "Vulkan");
+#endif
 DEFINE_bool(memexport_enable, false, "", "GPU");
 DEFINE_bool(force_depth_clamp, false, "", "GPU");
 DEFINE_bool(vulkan_depth_clamp_without_depth, false, "", "Vulkan");

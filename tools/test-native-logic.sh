@@ -364,7 +364,7 @@ fi
     "$cpp/xenia/src/xenia/kernel/guest_scheduler.cc" \
     "$cpp/xenia/src/xenia/base/threading_fiber.cc" \
     "$cpp/xenia/src/xenia/base/mutex.cc" \
-    "$fiber_asm/make_$fiber_abi" "$fiber_asm/jump_$fiber_abi" -o "$build/guest_scheduler_fiber_test"
+    "$fiber_asm/make_$fiber_abi" "$fiber_asm/jump_$fiber_abi" -ldl -o "$build/guest_scheduler_fiber_test"
 "$build/guest_scheduler_fiber_test"
 for wave2_name in \
     "v060_texture_hash_compare_test" \

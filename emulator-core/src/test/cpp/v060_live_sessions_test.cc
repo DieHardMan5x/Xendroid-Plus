@@ -292,9 +292,12 @@ KernelState* KernelState::shared() {
 }
 KernelState* kernel_state() { return KernelState::shared(); }
 
-// Off Android the client of http_client_android.cc never answers. The test's
-// server takes its place; the rest of the file is what is in use.
+// The client of http_client_android.cc never answers: there is no Java here. The
+// test's server takes its place; the rest of the file is what is in use.
 struct HostHttpClient {
+#if defined(__ANDROID__)
+  static void InitJni(JNIEnv*);
+#endif
   static HttpResponse Get(const std::string&, uint32_t);
   static HttpResponse PostJson(const std::string&, const std::string&);
   static HttpResponse PostBinary(const std::string&, const uint8_t*, size_t);
@@ -309,6 +312,9 @@ struct HostHttpClient {
 }  // namespace kernel
 }  // namespace xe
 
+#if defined(__ANDROID__)
+JavaVM* g_jvm = nullptr;
+#endif
 #define HttpClient HostHttpClient
 #include "xenia/kernel/util/http_client_android.cc"
 #undef HttpClient

@@ -41,8 +41,8 @@ class Emulator {
   on_launch_new_title() const {
     return {};
   }
-  void RelaunchTitle(std::string, std::string, uint32_t, std::vector<uint8_t>) {
-  }
+  void RelaunchTitle(std::string, std::string, uint32_t, std::vector<uint8_t>,
+                     uint32_t = 0) {}
 };
 
 namespace kernel {
@@ -171,6 +171,10 @@ uint32_t NtWaitForSingleObjectEx(uint32_t, uint32_t, uint32_t, uint64_t*) {
 #include "xenia/kernel/xam/user_data.cc"
 #include "xenia/kernel/xam/user_settings.cc"
 #include "xenia/kernel/xam/xam_info.cc"
+
+#if defined(__ANDROID__)
+JavaVM* g_jvm = nullptr;
+#endif
 
 // What xam_info.cc asks of the rest of the emulator, for the exports no case
 // calls.
