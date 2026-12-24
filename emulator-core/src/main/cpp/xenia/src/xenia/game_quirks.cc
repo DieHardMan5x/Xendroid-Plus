@@ -587,6 +587,17 @@ static const Quirk kQuirks[] = {
      "float24 depth once per pixel instead of once per sample"},
     {0x4D5307F1, "vulkan_float24_substitute_sample_shading", false,
      "float24 depth once per pixel instead of once per sample"},
+    // Fable II's slave-trader camp scene is pixel-shader bound (9.5 ms of
+    // rasterization a frame at 1280x720, 1x, MSAA off). Bit 32 skips the
+    // Shader Model 3 "0 * x = 0" handling in products of finite values while
+    // keeping it for products that can meet a non-finite reciprocal (rcp):
+    // the loading screen's text shader unpremultiplies alpha with rcp and
+    // needs 0 * Inf = 0. GPU time 27.2 -> 25.6 ms a frame, frame interval
+    // 31.1 -> 29.3 ms, 32.4 -> 34.4 fps (HUD overlay off; Turnip Gen8 V39 /
+    // Mesa 27.0, Adreno 830, 144 Hz, 2026-12-25). Full relaxed math (bit 1)
+    // reached 35.9 fps but made the loading screen text bold/corrupted.
+    {0x4D5307F1, "spirv_ps_relaxed_math", int64_t(32),
+     "SM3 zero-multiply kept only for reciprocal (rcp) products"},
     // Fable II's memexport output (terrain tessellation, and the dog's skinned
     // fur-shell vertices read by VS 7C5710DEF3EE33C4) is consumed only by
     // later GPU draws, so with memexport_enable off it is never read back into

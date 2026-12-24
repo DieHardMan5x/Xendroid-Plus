@@ -140,9 +140,13 @@ inline constexpr NonFiniteClass EvalConstantFloat(
 }
 
 // Unspecialized texture/vertex fetches (HDR FP16, 7e3, R32F, depth, float VB)
-// may produce +-Inf or NaN.
-inline constexpr NonFiniteClass EvalFetch() {
-  return NonFiniteClass::kMayBeNonFinite;
+// may produce +-Inf or NaN. With |assume_finite|, fetched values are taken as
+// finite (relaxed multiply-zero mode for pixel shaders: only values the
+// shader's own arithmetic can make non-finite keep the SM3 zero-multiply
+// handling).
+inline constexpr NonFiniteClass EvalFetch(bool assume_finite = false) {
+  return assume_finite ? NonFiniteClass::kFiniteUnbounded
+                       : NonFiniteClass::kMayBeNonFinite;
 }
 
 // Compact 2-bit-per-component register state (64 bytes for 64 vec4 temps).
@@ -179,6 +183,7 @@ struct DomainState {
   // Initializes shader entry registers:
   // - Pixel shader: interpolants r0..r(ps_interpolant_count-1) (up to r15)
   //   may arrive non-finite from degenerate triangles / VS RTZ overflow.
+  //   With |assume_finite_inputs| they are taken as finite (unbounded) instead.
   // - Vertex shader (including Xenos tessellation domain shaders such as
   //   kQuadDomainCPIndexed / kTriangleDomain*, which run as kVertex):
   //   r0.x holds the vertex index and r0.xyz / r1.xyz receive finite
@@ -186,15 +191,19 @@ struct DomainState {
   //   (kFiniteUnbounded); vertex attributes arrive via vfetch.
   void InitializeForEntry(bool is_pixel_shader,
                           uint32_t ps_interpolant_count =
-                              kMaxPsInterpolantRegisters) {
+                              kMaxPsInterpolantRegisters,
+                          bool assume_finite_inputs = false) {
     temps.fill(kAllComponentsBounded);
     prev = NonFiniteClass::kBounded;
     relative = NonFiniteClass::kBounded;
     if (is_pixel_shader) {
       const uint32_t count =
           std::min<uint32_t>(ps_interpolant_count, kMaxPsInterpolantRegisters);
+      const uint8_t interpolant_class =
+          assume_finite_inputs ? kAllComponentsFiniteUnbounded
+                               : kAllComponentsMayBeNonFinite;
       for (uint32_t r = 0; r < count; ++r) {
-        temps[r] = kAllComponentsMayBeNonFinite;
+        temps[r] = interpolant_class;
       }
     } else {
       temps[0] = kAllComponentsFiniteUnbounded;
@@ -318,8 +327,14 @@ struct DomainState {
 // Where both operands of a product are proven finite (bits == 0), native IEEE
 // OpFMul can be emitted without the Shader Model 3 zero-select; where only one
 // operand may be non-finite, only the finite operand needs to be tested for 0.
+// With |assume_finite_inputs|, interpolants, float constants, fetches, ordinary
+// arithmetic and sqrt/rsq/log/exp are taken as finite and non-overflowing, so
+// only products that can meet a non-finite result of a reciprocal (rcp,
+// 1 / 0 = Inf) keep the emulation (keeps unpremultiply divisions in UI shaders
+// exact while finite products emit native OpFMul).
 void AnalyzeShaderNonFiniteOperands(const Shader& shader,
-                                    std::vector<uint8_t>& out);
+                                    std::vector<uint8_t>& out,
+                                    bool assume_finite_inputs = false);
 
 }  // namespace gpu
 }  // namespace xe

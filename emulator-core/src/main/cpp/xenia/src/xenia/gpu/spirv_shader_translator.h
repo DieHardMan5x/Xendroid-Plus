@@ -772,6 +772,13 @@ class SpirvShaderTranslator : public ShaderTranslator {
     // Texture fetches read 0 for the fetch constant words they decode (size,
     // LOD bias, exponent bias, dimensions) - experiment, WRONG textures.
     kMathRelaxationTextureFetchConstants = 16,
+    // Without kMathRelaxationMultiplyZero: keep the SM3 "0 * anything = 0"
+    // handling only for products that can meet a non-finite value produced by
+    // a reciprocal (rcp, 1 / 0 = Inf); interpolants, float constants, fetches,
+    // ordinary arithmetic and sqrt/rsq/log/exp on them are assumed finite and
+    // non-overflowing. Keeps unpremultiply divides in UI shaders exact while
+    // the finite products of scene shaders emit native OpFMul.
+    kMathRelaxationMultiplyZeroFiniteInputs = 32,
   };
 
   // spirv_texture_sign_specialization: the swizzled signs (2 bits for each of
