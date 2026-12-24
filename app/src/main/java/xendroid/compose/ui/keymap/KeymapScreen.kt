@@ -59,6 +59,7 @@ import xendroid.compose.data.GameButtons
 import xendroid.compose.gamepad.AnalogTriggers
 import xendroid.compose.gamepad.ButtonGlyphStyle
 import xendroid.compose.gamepad.ButtonGlyphs
+import xendroid.compose.gamepad.SonyPadLayout
 import xendroid.compose.ui.design.Gamepads
 import xendroid.compose.ui.design.LocalButtonGlyphStyle
 import xendroid.compose.ui.design.LocalSwapConfirm
@@ -333,7 +334,7 @@ private fun KeyCaptureSheet(label: String, current: String, onKey: (Int) -> Unit
                     // Back from the phone itself (not a controller's Select) leaves without binding.
                     if (native.keyCode == AndroidKeyEvent.KEYCODE_BACK && !Gamepads.isController(InputDevice.getDevice(native.deviceId))) {
                         onDismiss()
-                    } else if (native.repeatCount == 0) take(native.keyCode)
+                    } else if (native.repeatCount == 0) take(SonyPadLayout.remapKeyEvent(native).keyCode)
                     true
                 }
                 .padding(vertical = 10.dp),
@@ -353,7 +354,7 @@ private fun KeyCaptureSheet(label: String, current: String, onKey: (Int) -> Unit
 private fun triggerKeyOf(event: MotionEvent): Int? {
     if (event.source and InputDevice.SOURCE_JOYSTICK != InputDevice.SOURCE_JOYSTICK) return null
     val half = AnalogTriggers.BUTTON_THRESHOLD
-    val axes = AnalogTriggers.readPadAxes(event)
+    val axes = SonyPadLayout.readPadAxes(event)
     return when {
         axes.lt > half -> AndroidKeyEvent.KEYCODE_BUTTON_L2
         axes.rt > half -> AndroidKeyEvent.KEYCODE_BUTTON_R2

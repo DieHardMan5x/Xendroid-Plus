@@ -61,7 +61,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlin.math.hypot
 import kotlinx.coroutines.launch
 import xendroid.compose.R
-import xendroid.compose.gamepad.AnalogTriggers
 import xendroid.compose.gamepad.ButtonGlyphStyle
 import xendroid.compose.gamepad.ButtonGlyphs
 import xendroid.compose.gamepad.ControlOptions
@@ -71,6 +70,7 @@ import xendroid.compose.gamepad.ControllerUse
 import xendroid.compose.gamepad.GamepadCapture
 import xendroid.compose.gamepad.PadAxes
 import xendroid.compose.gamepad.RumbleIntensity
+import xendroid.compose.gamepad.SonyPadLayout
 import xendroid.compose.gamepad.StickRange
 import xendroid.compose.gamepad.TestedDevice
 import xendroid.compose.gamepad.usesSystemRumbleFallback
@@ -269,15 +269,17 @@ private fun handle(event: InputEvent, model: ControllerTestModel, onBack: () -> 
     if (!controller) return false   // the phone's own Back and touch keep working
     when (event) {
         is KeyEvent -> {
-            if (event.action == KeyEvent.ACTION_DOWN && event.keyCode == KeyEvent.KEYCODE_BUTTON_B &&
-                event.eventTime - event.downTime >= HOLD_TO_LEAVE_MS) {
+            // What the game gets: a Sony pad on the generic layout is corrected there, so it is here too (#281).
+            val key = SonyPadLayout.remapKeyEvent(event)
+            if (key.action == KeyEvent.ACTION_DOWN && key.keyCode == KeyEvent.KEYCODE_BUTTON_B &&
+                key.eventTime - key.downTime >= HOLD_TO_LEAVE_MS) {
                 onBack()
                 return true
             }
-            if (event.repeatCount == 0) model.key(event.deviceId, event.keyCode, event.action == KeyEvent.ACTION_DOWN)
+            if (key.repeatCount == 0) model.key(key.deviceId, key.keyCode, key.action == KeyEvent.ACTION_DOWN)
         }
         is MotionEvent -> if (event.action == MotionEvent.ACTION_MOVE) {
-            model.motion(event.deviceId, AnalogTriggers.readPadAxes(event))
+            model.motion(event.deviceId, SonyPadLayout.readPadAxes(event))
         }
     }
     return true

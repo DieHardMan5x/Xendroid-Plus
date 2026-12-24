@@ -74,4 +74,8 @@
         <item quantity="other">%1$d perfis com saves</item>
     </plurals>
     <string name="xd_sv_trashed_profile">Perfil na lixeira</string>
+    <string name="xd_sv_memory_unit">Unidade de memória</string>
+    <string name="xd_sv_restore_memory_unit">Os saves da unidade de memória voltam para ela.</string>
+    <string name="ud_mu_profile_data">Unidade de memória · perfil %1$s</string>
+    <string name="ud_mu_console_data">Unidade de memória · conteúdo comum</string>
 </resources>

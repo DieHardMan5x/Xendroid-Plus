@@ -22,6 +22,7 @@
 #include "xenia/kernel/xam/xam_private.h"
 #include "xenia/ui/file_picker.h"
 #include "xenia/ui/host_message_box.h"
+#include "xenia/ui/host_signin.h"
 #include "xenia/ui/host_text_input.h"
 #include "xenia/ui/imgui_dialog.h"
 #include "xenia/ui/imgui_drawer.h"
@@ -485,7 +486,7 @@ static dword_result_t XamShowMessageBoxUi(
     request.text = text;
     request.buttons = buttons;
     request.active_button = static_cast<uint32_t>(active_button);
-    request.flags = flags;
+    request.flags = flags & ~xe::ui::kHostSigninFlag;
 
     auto ui_scope = std::make_shared<HostDialogScope>(
         kernel_state()->emulator()->input_system());
@@ -611,8 +612,8 @@ dword_result_t XNotifyQueueUI_entry(dword_t exnq, dword_t dwUserIndex,
   const Emulator* emulator = kernel_state()->emulator();
   xe::ui::ImGuiDrawer* imgui_drawer = emulator->imgui_drawer();
 
-  new xe::ui::XNotifyWindow(imgui_drawer, "", displayText, dwUserIndex,
-                            position_id);
+  xe::ui::ShowGuestNotification(imgui_drawer, displayText,
+                                static_cast<uint8_t>(dwUserIndex), position_id);
 
   // XNotifyQueueUI -> XNotifyQueueUIEx -> XMsgProcessRequest ->
   // XMsgStartIORequestEx & XMsgInProcessCall
@@ -650,7 +651,7 @@ dword_result_t XamShowKeyboardUI_entry(
     // The ImGui dialog clamps its prefill too; keep both front-ends the same.
     request.default_text =
         XeClampToUtf16Units(request.default_text, request.max_length);
-    request.flags = flags;
+    request.flags = flags & ~xe::ui::kHostSigninFlag;
 
     // On the guest thread, where the ImGui path takes it. Deferred into the run
     // lambda the game would read live pad state for another ~25ms.
@@ -812,6 +813,8 @@ void XamShowDirtyDiscErrorUI_entry(dword_t user_index) {
       "XamShowDirtyDiscErrorUI: the title reported a dirty disc and is "
       "terminating. Usually an unimplemented disc IO call (sector info, volume "
       "device type, dismount) rather than a real media error.");
+  // Before the dialog too, the user may kill the process from there.
+  xe::FlushLog();
   if (cvars::headless) {
     // quick_exit skips the static destructors that turned this into an abort.
     std::quick_exit(1);
@@ -830,6 +833,7 @@ void XamShowDirtyDiscErrorUI_entry(dword_t user_index) {
       new MessageBoxDialog(imgui_drawer, input_system, title, desc, {"OK"}, 0),
       [](MessageBoxDialog*) -> X_RESULT { return X_ERROR_SUCCESS; }, 0);
   // This is death, and should never return.
+  xe::FlushLog();
   std::quick_exit(1);
 }
 DECLARE_XAM_EXPORT1(XamShowDirtyDiscErrorUI, kUI, kImplemented);
@@ -1189,6 +1193,84 @@ bool xeDrawProfileContent(xe::ui::ImGuiDrawer* imgui_drawer,
   return true;
 }
 
+// The sign-in without xam's own dialog. The frontend asks who plays (Android)
+// or, when it can't, the first profile out of the game signs in. It has to be on
+// the controller that asked: a title that only hears that whoever was in is still
+// in asks again, for ever (#281). It's for this session: who plays first in the
+// next game doesn't change.
+static X_RESULT xeXamSignInWithoutDialog(uint32_t user_index,
+                                         uint32_t users_needed) {
+  static_assert(xe::ui::kHostSigninUserCount == XUserMaxUserCount);
+  const auto xam_state = kernel_state()->xam_state();
+  const auto input_system = kernel_state()->emulator()->input_system();
+
+  xe::ui::HostSigninRequest request;
+  request.user_index = user_index;
+  request.users_needed = users_needed;
+  {
+    auto lock = input_system->lock();
+    // Before the controllers are read, which updates it.
+    request.last_used_user = input_system->GetLastUsedSlot();
+    for (uint32_t i = 0; i < XUserMaxUserCount; ++i) {
+      hid::X_INPUT_STATE state;
+      request.connected[i] =
+          input_system->GetStateForUI(i, hid::InputType::Controller, &state) ==
+          X_ERROR_SUCCESS;
+    }
+  }
+  for (uint32_t i = 0; i < XUserMaxUserCount; ++i) {
+    const UserProfile* profile = xam_state->GetUserProfile(i);
+    request.signed_in[i] = profile ? profile->xuid() : 0;
+  }
+  for (const auto& [xuid, account] :
+       *xam_state->profile_manager()->GetAccounts()) {
+    request.profiles.push_back({xuid, account.GetGamertagString()});
+  }
+  const bool any_profile = !request.profiles.empty();
+  xe::ui::HostSigninPlan plan(std::move(request));
+
+  if (plan.HasUserToAsk() && xe::ui::HasHostMessageBoxProvider()) {
+    if (xam_state->IsUIActive()) {
+      return X_ERROR_ACCESS_DENIED;
+    }
+    xe::ui::HostSigninPrompt::Kernel kernel;
+    kernel.open_ui = []() -> std::shared_ptr<void> {
+      auto scope = std::make_shared<HostDialogScope>(
+          kernel_state()->emulator()->input_system());
+      kernel_state()->BroadcastNotification(kXNotificationSystemUI, true);
+      return scope;
+    };
+    kernel.is_gamertag_valid = &ProfileManager::IsGamertagValid;
+    kernel.create_profile = [](const std::string& gamertag) -> uint64_t {
+      uint64_t xuid = 0;
+      return kernel_state()->xam_state()->profile_manager()->CreateProfile(
+                 gamertag, false, false, 0, &xuid)
+                 ? xuid
+                 : 0;
+    };
+    kernel.sign_in = [](const std::map<uint8_t, uint64_t>& users) {
+      kernel_state()->xam_state()->profile_manager()->LoginMultiple(users,
+                                                                    false);
+    };
+    kernel.close_ui = []() {
+      kernel_state()->BroadcastNotification(kXNotificationSystemUI, false);
+    };
+    return xe::ui::HostSigninPrompt::Open(std::move(plan), std::move(kernel),
+                                          kUIDelayMillis)
+               ? X_ERROR_SUCCESS
+               : X_ERROR_ACCESS_DENIED;
+  }
+
+  for (const uint32_t user : plan.SignInFirstFree()) {
+    XELOGW("XamShowSigninUI: nobody signs in on controller {}, {}", user + 1,
+           any_profile ? "every profile is already in the game"
+                       : "there are no profiles");
+  }
+  return xeXamDispatchHeadlessAsync([users = plan.signed_in()]() {
+    kernel_state()->xam_state()->profile_manager()->LoginMultiple(users, false);
+  });
+}
+
 X_RESULT xeXamShowSigninUI(uint32_t user_index, uint32_t users_needed,
                            uint32_t flags) {
   // Mask values vary. Probably matching user types? Local/remote?
@@ -1197,22 +1279,9 @@ X_RESULT xeXamShowSigninUI(uint32_t user_index, uint32_t users_needed,
     return X_ERROR_INVALID_PARAMETER;
   }
 
-  if (cvars::headless) {
-    return xeXamDispatchHeadlessAsync([users_needed]() {
-      std::map<uint8_t, uint64_t> xuids;
-
-      for (uint32_t i = 0; i < XUserMaxUserCount; i++) {
-        UserProfile* profile = kernel_state()->xam_state()->GetUserProfile(i);
-        if (profile) {
-          xuids[i] = profile->xuid();
-          if (xuids.size() >= users_needed) {
-            break;
-          }
-        }
-      }
-
-      kernel_state()->xam_state()->profile_manager()->LoginMultiple(xuids);
-    });
+  // As for the message boxes, a provider is a UI to ask with.
+  if (cvars::headless || xe::ui::HasHostMessageBoxProvider()) {
+    return xeXamSignInWithoutDialog(user_index, users_needed);
   }
 
   if (kernel_state()->xam_state()->IsUIActive()) {

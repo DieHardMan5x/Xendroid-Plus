@@ -36,7 +36,8 @@ data class TestedDevice(
  * U05: the state of the controller test screen, fed with plain values (the screen turns
  * Android events into calls), so what it shows, the dead zone included, is tested on the JVM.
  * A controller that comes back (same descriptor, new id) is recognized as a reconnection and
- * keeps its checklist.
+ * keeps its checklist. Keys and axes come as the game gets them, through [SonyPadLayout] (#281):
+ * the raw ones showed a pad as right while the game got other buttons.
  */
 class ControllerTestModel(private val deadzone: Float = 0.08f, private val maxLog: Int = 30) {
     private val devices = LinkedHashMap<Int, TestedDevice>()
@@ -52,6 +53,7 @@ class ControllerTestModel(private val deadzone: Float = 0.08f, private val maxLo
     val events: List<Event> get() = log.toList()
 
     fun connected(device: TestedDevice) {
+        SonyPadLayout.refreshDevice(device.id)
         val previous = devices.values.firstOrNull { it.descriptor == device.descriptor && it.id != device.id }
         if (previous != null) {
             devices.remove(previous.id)
@@ -65,6 +67,7 @@ class ControllerTestModel(private val deadzone: Float = 0.08f, private val maxLo
     }
 
     fun disconnected(id: Int) {
+        SonyPadLayout.forgetDevice(id)
         val device = devices[id] ?: return
         devices[id] = device.copy(connected = false, pressed = emptySet(), axes = PadAxes())
         note(Event(device.name, Event.Kind.DISCONNECTED))

@@ -404,7 +404,7 @@ std::vector<uint8_t> ProfileManager::GetAccountIcon(const uint64_t xuid,
 }
 
 void ProfileManager::Login(const uint64_t xuid, const uint8_t user_index,
-                           bool notify) {
+                           bool notify, bool persist) {
   if (user_index < XUserMaxUserCount) {
     const auto& profile = logged_profiles_.find(user_index);
     if (profile != logged_profiles_.cend()) {
@@ -424,12 +424,13 @@ void ProfileManager::Login(const uint64_t xuid, const uint8_t user_index,
       logged_profiles_.begin(), logged_profiles_.end(),
       [xuid](const auto& entry) { return entry.second->xuid() == xuid; });
   if (it != logged_profiles_.end()) {
-    Logout(it->first);
+    // Silent when the caller sends one notification for everything (Edge).
+    Logout(it->first, notify, persist);
   }
 
   // Whoever holds the slot asked for leaves it.
   if (user_index < XUserMaxUserCount) {
-    Logout(user_index, notify);
+    Logout(user_index, notify, persist);
   }
 
   if (logged_profiles_.size() >= XUserMaxUserCount) {
@@ -463,7 +464,7 @@ void ProfileManager::Login(const uint64_t xuid, const uint8_t user_index,
     kernel_state_->BroadcastNotification(kXNotificationSystemSignInChanged,
                                          GetUsedUserSlots().to_ulong());
   }
-  UpdateConfig(xuid, assigned_user_slot);
+  UpdateConfig(xuid, assigned_user_slot, persist);
 
   if (kernel_state_->GetXboxLiveAPI()->IsConnectedToServer()) {
     if (assigned_user_slot == 0) {
@@ -475,7 +476,8 @@ void ProfileManager::Login(const uint64_t xuid, const uint8_t user_index,
   logged_profiles_[assigned_user_slot]->LoadFriends();
 }
 
-void ProfileManager::Logout(const uint8_t user_index, bool notify) {
+void ProfileManager::Logout(const uint8_t user_index, bool notify,
+                            bool persist) {
   auto profile = logged_profiles_.find(user_index);
   if (profile == logged_profiles_.cend()) {
     return;
@@ -491,7 +493,7 @@ void ProfileManager::Logout(const uint8_t user_index, bool notify) {
     kernel_state_->BroadcastNotification(kXNotificationSystemSignInChanged,
                                          GetUsedUserSlots().to_ulong());
   }
-  UpdateConfig(0, user_index);
+  UpdateConfig(0, user_index, persist);
 }
 
 void ProfileManager::LogoutMultiple(
@@ -504,16 +506,15 @@ void ProfileManager::LogoutMultiple(
                                        GetUsedUserSlots().to_ulong());
 }
 
-void ProfileManager::LoginMultiple(
-    const std::map<uint8_t, uint64_t>& profiles) {
-  int slots_mask = 0;
+void ProfileManager::LoginMultiple(const std::map<uint8_t, uint64_t>& profiles,
+                                   bool persist) {
   for (auto [slot, xuid] : profiles) {
-    Login(xuid, slot, false);
-    slots_mask |= (1 << slot);
+    Login(xuid, slot, false, persist);
   }
 
+  // Like every sign-in notification, with all of the signed in slots (Edge).
   kernel_state_->BroadcastNotification(kXNotificationSystemSignInChanged,
-                                       slots_mask);
+                                       GetUsedUserSlots().to_ulong());
 }
 
 std::vector<uint64_t> ProfileManager::FindProfiles() const {
@@ -653,7 +654,10 @@ bool ProfileManager::CreateProfile(const std::string gamertag, bool autologin,
                                    uint64_t* out_xuid) {
   const auto xuid = !default_xuid ? GenerateXuid() : 0xB13EBABEBABEBABE;
 
-  if (!std::filesystem::create_directories(GetProfilePath(xuid))) {
+  // Without the error code, a full disk would throw through whoever asked.
+  std::error_code ec;
+  if (!std::filesystem::create_directories(GetProfilePath(xuid), ec)) {
+    XELOGE("Cannot create the profile directory: {}", ec.message());
     return false;
   }
 
@@ -849,7 +853,8 @@ bool ProfileManager::SetLiveDefaults(X_XAMACCOUNTINFO* account) const {
   return std::memcmp(&original, account, sizeof(X_XAMACCOUNTINFO)) != 0;
 }
 
-void ProfileManager::UpdateConfig(const uint64_t xuid, const uint8_t slot) {
+void ProfileManager::UpdateConfig(const uint64_t xuid, const uint8_t slot,
+                                  bool persist) {
   if (slot >= XUserMaxUserCount) {
     return;
   }
@@ -873,7 +878,9 @@ void ProfileManager::UpdateConfig(const uint64_t xuid, const uint8_t slot) {
   }
 
   // Save config immediately to persist login/logout changes
-  config::SaveConfig();
+  if (persist) {
+    config::SaveConfig();
+  }
   return;
 }
 

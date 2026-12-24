@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="signin_title">Quem vai jogar no controle %1$d?</string>
+    <string name="signin_text">O jogo pediu um perfil. A escolha vale até você fechar o jogo.</string>
+    <string name="signin_held">Está no controle %1$d. Escolher traz para este.</string>
+    <string name="signin_new_profile">Novo perfil</string>
+    <string name="signin_name">Nome do novo perfil: 1 a 15 letras ou números, começando com uma letra.</string>
+</resources>

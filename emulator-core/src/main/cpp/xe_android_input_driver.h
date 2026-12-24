@@ -18,6 +18,7 @@
 #include <string>
 #include <vector>
 
+#include "xe_android_keystrokes.h"
 #include "xenia/base/cvar.h"
 #include "xenia/base/mutex.h"
 #include "xenia/hid/input_driver.h"
@@ -41,15 +42,11 @@ class AndroidInputDriver final : public InputDriver {
     ui::VirtualKey id;
     bool pressed;
     int value;
-    // Pressed as keystrokes see it: an analog trigger past XInput's
-    // threshold (#97), the key's own state otherwise.
-    bool stroke;
   };
 
   struct Slot {
     std::array<KeyStatus, 24> keys;
-    std::array<KeyStatus, 24> prev_keys;
-    uint32_t mask = 0;
+    PadKeystrokes keystrokes;
     uint32_t packet_number = 1;
     bool connected = false;
     std::string name;
