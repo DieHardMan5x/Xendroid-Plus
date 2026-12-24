@@ -110,7 +110,13 @@ DEFINE_int32(
     "rcp (it skipped rounding them to the 21 mantissa bits of the Xenos); 8 - "
     "allow fused multiply-add (results may differ in the last bits between "
     "shaders, so multipass effects repeating a calculation may not match "
-    "exactly; no change in the code Turnip generates). 11 (all) measured -6% "
+    "exactly; no change in the code Turnip generates); 32 - keep the SM3 "
+    "'0 * anything = 0' handling only for products that can meet a non-finite "
+    "value produced by a reciprocal (rcp, 1 / 0 = Inf): interpolants, float "
+    "constants, fetches, ordinary arithmetic and sqrt/rsq/log/exp on them are "
+    "assumed finite and non-overflowing, so unpremultiply divides in UI "
+    "shaders stay exact while the finite products of scene shaders emit "
+    "native multiplications (do not combine with 1). 11 (all) measured -6% "
     "GPU time in the Forza Horizon main pass on Adreno 825 with no visible "
     "difference. The same bits as spirv_ps_math_experiment, without its "
     "texture sign bit (4).",
@@ -719,7 +725,9 @@ void SpirvShaderTranslator::StartTranslation() {
   builder_->SetRewriteScalarVectorSelect(features_.rewrite_scalar_select);
   if (!is_depth_only_fragment_shader_ && cvars::spirv_nonfinite_safe_fmul &&
       !(math_relaxations_ & kMathRelaxationMultiplyZero)) {
-    AnalyzeShaderNonFiniteOperands(current_shader(), mul_taint_);
+    AnalyzeShaderNonFiniteOperands(
+        current_shader(), mul_taint_,
+        (math_relaxations_ & kMathRelaxationMultiplyZeroFiniteInputs) != 0);
   }
   use_shared_memory_bda_ =
       !is_depth_only_fragment_shader_ && features_.buffer_device_address &&

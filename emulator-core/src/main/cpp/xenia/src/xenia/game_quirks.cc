@@ -599,6 +599,17 @@ static const Quirk kQuirks[] = {
     // for one frame (white bars at the lake, dark overlays in the cave).
     {0x4D5307F1, "shared_memory_preserve_gpu_writes", true,
      "CPU writes keep GPU-written memexport pages in guest memory"},
+    // Fable II's slave-trader camp scene is pixel-shader bound (9.5 ms of
+    // rasterization a frame at 1280x720, 1x, MSAA off). Bit 32 skips the
+    // Shader Model 3 "0 * x = 0" handling in products of finite values while
+    // keeping it for products that can meet a non-finite reciprocal (rcp):
+    // the loading screen's text shader unpremultiplies alpha with rcp and
+    // needs 0 * Inf = 0. GPU time 27.2 -> 25.6 ms a frame, frame interval
+    // 31.1 -> 29.3 ms, 32.4 -> 34.4 fps (HUD overlay off; Turnip Gen8 V39 /
+    // Mesa 27.0, Adreno 830, 144 Hz, 2026-12-25). Full relaxed math (bit 1)
+    // reached 35.9 fps but made the loading screen text bold/corrupted.
+    {0x4D5307F1, "spirv_ps_relaxed_math", int64_t(32),
+     "SM3 zero-multiply kept only for reciprocal (rcp) products"},
     // Spider-Man titles: screen-space / post-FX quads outside [0, 1] clip Z
     // require depth clamping rather than near/far clipping. Near plane clipping
     // drops the alpha some passes of Shattered Dimensions rely on (Xenia Edge

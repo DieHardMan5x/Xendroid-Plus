@@ -67,9 +67,83 @@ struct ExecEntry {
 struct NonFiniteAnalyzer {
   nonfinite::DomainState state{};
   bool assume_constants_finite = false;
+  // Relaxed multiply-zero mode for pixel shaders: inputs (interpolants, float
+  // constants, fetches), ordinary arithmetic and sqrt/rsq/log/exp on them are
+  // assumed finite and non-overflowing; only reciprocals (rcp, 1 / 0 = Inf)
+  // taint their results. Products of finite values emit native OpFMul;
+  // products that can meet a reciprocal's non-finite result keep the SM3
+  // zero-multiply handling.
+  bool assume_finite_inputs = false;
 
   bool operator==(const NonFiniteAnalyzer& other) const {
     return state == other.state;
+  }
+
+  // Under assume_finite_inputs, the result of ordinary arithmetic is treated
+  // as finite so a reciprocal's taint does not spread through the scene
+  // shaders' lighting chains. Products() (evaluated on the operands before
+  // the write) still gives a product that directly consumes a reciprocal's
+  // result its SM3 zero-multiply handling, which is what the unpremultiply
+  // in the UI shaders needs.
+  NonFiniteClass AddSub(NonFiniteClass a, NonFiniteClass b) const {
+    if (assume_finite_inputs) {
+      return NonFiniteClass::kFiniteUnbounded;
+    }
+    return nonfinite::EvalAddOrSub(a, b);
+  }
+
+  NonFiniteClass Mul(NonFiniteClass a, NonFiniteClass b) const {
+    if (assume_finite_inputs) {
+      return NonFiniteClass::kFiniteUnbounded;
+    }
+    return nonfinite::EvalMul(a, b);
+  }
+
+  NonFiniteClass Mad(NonFiniteClass a, NonFiniteClass b,
+                     NonFiniteClass c) const {
+    if (assume_finite_inputs) {
+      return NonFiniteClass::kFiniteUnbounded;
+    }
+    return nonfinite::EvalMad(a, b, c);
+  }
+
+  NonFiniteClass Dot(NonFiniteClass joined) const {
+    if (assume_finite_inputs) {
+      return NonFiniteClass::kFiniteUnbounded;
+    }
+    return nonfinite::EvalDot(joined);
+  }
+
+  NonFiniteClass Cube(NonFiniteClass a, NonFiniteClass b) const {
+    if (assume_finite_inputs) {
+      return NonFiniteClass::kFiniteUnbounded;
+    }
+    return nonfinite::EvalCube(a, b);
+  }
+
+  // Under assume_finite_inputs, operations on finite (valid-domain) inputs
+  // yield finite results; only values already tainted by a reciprocal stay
+  // may-be-non-finite.
+  NonFiniteClass PropagateOrFinite(NonFiniteClass a) const {
+    return a == NonFiniteClass::kMayBeNonFinite
+               ? NonFiniteClass::kMayBeNonFinite
+               : NonFiniteClass::kFiniteUnbounded;
+  }
+
+  NonFiniteClass Exp(NonFiniteClass a) const {
+    return assume_finite_inputs ? PropagateOrFinite(a) : nonfinite::EvalExp(a);
+  }
+
+  NonFiniteClass Trig(NonFiniteClass a) const {
+    if (assume_finite_inputs) {
+      if (a == NonFiniteClass::kMayBeNonFinite) {
+        return NonFiniteClass::kMayBeNonFinite;
+      }
+      return a == NonFiniteClass::kBounded
+                 ? NonFiniteClass::kBounded
+                 : NonFiniteClass::kFiniteUnbounded;
+    }
+    return nonfinite::EvalTrig(a);
   }
 
   NonFiniteClass Operand(const InstructionOperand& op, uint32_t comps) const {
@@ -107,9 +181,8 @@ struct NonFiniteAnalyzer {
       case AluVectorOpcode::kAdd: {
         std::array<NonFiniteClass, 4> out{};
         for (uint32_t c = 0; c < 4u; ++c) {
-          out[c] = nonfinite::EvalAddOrSub(
-              OperandComp(instr.vector_operands[0], c),
-              OperandComp(instr.vector_operands[1], c));
+          out[c] = AddSub(OperandComp(instr.vector_operands[0], c),
+                          OperandComp(instr.vector_operands[1], c));
         }
         return out;
       }
@@ -117,9 +190,8 @@ struct NonFiniteAnalyzer {
       case AluVectorOpcode::kMul: {
         std::array<NonFiniteClass, 4> out{};
         for (uint32_t c = 0; c < 4u; ++c) {
-          out[c] = nonfinite::EvalMul(
-              OperandComp(instr.vector_operands[0], c),
-              OperandComp(instr.vector_operands[1], c));
+          out[c] = Mul(OperandComp(instr.vector_operands[0], c),
+                       OperandComp(instr.vector_operands[1], c));
         }
         return out;
       }
@@ -127,10 +199,9 @@ struct NonFiniteAnalyzer {
       case AluVectorOpcode::kMad: {
         std::array<NonFiniteClass, 4> out{};
         for (uint32_t c = 0; c < 4u; ++c) {
-          out[c] = nonfinite::EvalMad(
-              OperandComp(instr.vector_operands[0], c),
-              OperandComp(instr.vector_operands[1], c),
-              OperandComp(instr.vector_operands[2], c));
+          out[c] = Mad(OperandComp(instr.vector_operands[0], c),
+                       OperandComp(instr.vector_operands[1], c),
+                       OperandComp(instr.vector_operands[2], c));
         }
         return out;
       }
@@ -178,25 +249,24 @@ struct NonFiniteAnalyzer {
       }
 
       case AluVectorOpcode::kDp4:
-        return Splat(nonfinite::EvalDot(nonfinite::Join(
-            Operand(instr.vector_operands[0], 0b1111u),
-            Operand(instr.vector_operands[1], 0b1111u))));
+        return Splat(
+            Dot(nonfinite::Join(Operand(instr.vector_operands[0], 0b1111u),
+                                Operand(instr.vector_operands[1], 0b1111u))));
 
       case AluVectorOpcode::kDp3:
-        return Splat(nonfinite::EvalDot(nonfinite::Join(
-            Operand(instr.vector_operands[0], 0b0111u),
-            Operand(instr.vector_operands[1], 0b0111u))));
+        return Splat(
+            Dot(nonfinite::Join(Operand(instr.vector_operands[0], 0b0111u),
+                                Operand(instr.vector_operands[1], 0b0111u))));
 
       case AluVectorOpcode::kDp2Add:
-        return Splat(nonfinite::EvalDot(nonfinite::Join3(
-            Operand(instr.vector_operands[0], 0b0011u),
-            Operand(instr.vector_operands[1], 0b0011u),
-            Operand(instr.vector_operands[2], 0b0001u))));
+        return Splat(
+            Dot(nonfinite::Join3(Operand(instr.vector_operands[0], 0b0011u),
+                                 Operand(instr.vector_operands[1], 0b0011u),
+                                 Operand(instr.vector_operands[2], 0b0001u))));
 
       case AluVectorOpcode::kCube:
-        return Splat(nonfinite::EvalCube(
-            Operand(instr.vector_operands[0], 0b1111u),
-            Operand(instr.vector_operands[1], 0b1111u)));
+        return Splat(Cube(Operand(instr.vector_operands[0], 0b1111u),
+                          Operand(instr.vector_operands[1], 0b1111u)));
 
       case AluVectorOpcode::kMax4:
         return Splat(Operand(instr.vector_operands[0], 0b1111u));
@@ -205,15 +275,14 @@ struct NonFiniteAnalyzer {
       case AluVectorOpcode::kSetpNePush:
       case AluVectorOpcode::kSetpGtPush:
       case AluVectorOpcode::kSetpGePush:
-        return Splat(nonfinite::EvalAddOrSub(
-            Operand(instr.vector_operands[0], 0b0001u),
-            NonFiniteClass::kBounded));
+        return Splat(AddSub(Operand(instr.vector_operands[0], 0b0001u),
+                            NonFiniteClass::kBounded));
 
       case AluVectorOpcode::kDst:
         return {
             NonFiniteClass::kBounded,
-            nonfinite::EvalMul(OperandComp(instr.vector_operands[0], 1u),
-                               OperandComp(instr.vector_operands[1], 1u)),
+            Mul(OperandComp(instr.vector_operands[0], 1u),
+                OperandComp(instr.vector_operands[1], 1u)),
             OperandComp(instr.vector_operands[0], 2u),
             OperandComp(instr.vector_operands[1], 3u),
         };
@@ -243,32 +312,29 @@ struct NonFiniteAnalyzer {
 
       case AluScalarOpcode::kAdds:
       case AluScalarOpcode::kSubs:
-        return nonfinite::EvalAddOrSub(Operand(op0, 0b0001u),
-                                       Operand(op0, 0b0010u));
+        return AddSub(Operand(op0, 0b0001u), Operand(op0, 0b0010u));
 
       case AluScalarOpcode::kAddsPrev:
       case AluScalarOpcode::kSubsPrev:
-        return nonfinite::EvalAddOrSub(Operand(op0, 0b0001u), state.prev);
+        return AddSub(Operand(op0, 0b0001u), state.prev);
 
       case AluScalarOpcode::kMuls:
-        return nonfinite::EvalMul(Operand(op0, 0b0001u), Operand(op0, 0b0010u));
+        return Mul(Operand(op0, 0b0001u), Operand(op0, 0b0010u));
 
       case AluScalarOpcode::kMulsPrev:
-        return nonfinite::EvalMul(Operand(op0, 0b0001u), state.prev);
+        return Mul(Operand(op0, 0b0001u), state.prev);
 
       case AluScalarOpcode::kMulsc0:
       case AluScalarOpcode::kMulsc1:
-        return nonfinite::EvalMul(
-            Operand(op0, 0b0001u),
-            Operand(instr.scalar_operands[1], 0b0001u));
+        return Mul(Operand(op0, 0b0001u),
+                   Operand(instr.scalar_operands[1], 0b0001u));
 
       case AluScalarOpcode::kAddsc0:
       case AluScalarOpcode::kAddsc1:
       case AluScalarOpcode::kSubsc0:
       case AluScalarOpcode::kSubsc1:
-        return nonfinite::EvalAddOrSub(
-            Operand(op0, 0b0001u),
-            Operand(instr.scalar_operands[1], 0b0001u));
+        return AddSub(Operand(op0, 0b0001u),
+                      Operand(instr.scalar_operands[1], 0b0001u));
 
       case AluScalarOpcode::kMaxs:
       case AluScalarOpcode::kMins:
@@ -281,32 +347,38 @@ struct NonFiniteAnalyzer {
 
       case AluScalarOpcode::kSin:
       case AluScalarOpcode::kCos:
-        return nonfinite::EvalTrig(Operand(op0, 0b0001u));
+        return Trig(Operand(op0, 0b0001u));
 
       case AluScalarOpcode::kTruncs:
       case AluScalarOpcode::kFloors:
         return nonfinite::EvalFloorOrTrunc(Operand(op0, 0b0001u));
 
       case AluScalarOpcode::kExp:
-        return nonfinite::EvalExp(Operand(op0, 0b0001u));
+        return Exp(Operand(op0, 0b0001u));
 
       case AluScalarOpcode::kSetpInv:
       case AluScalarOpcode::kSetpRstr:
         return Operand(op0, 0b0001u);
 
       case AluScalarOpcode::kSetpPop:
-        return nonfinite::EvalAddOrSub(Operand(op0, 0b0001u),
-                                       NonFiniteClass::kBounded);
+        return AddSub(Operand(op0, 0b0001u), NonFiniteClass::kBounded);
 
       case AluScalarOpcode::kLog:
       case AluScalarOpcode::kLogc:
-      case AluScalarOpcode::kRcp:
-      case AluScalarOpcode::kRcpc:
-      case AluScalarOpcode::kRcpf:
       case AluScalarOpcode::kRsq:
       case AluScalarOpcode::kRsqc:
       case AluScalarOpcode::kRsqf:
       case AluScalarOpcode::kSqrt:
+        return assume_finite_inputs ? PropagateOrFinite(Operand(op0, 0b0001u))
+                                    : NonFiniteClass::kMayBeNonFinite;
+
+      // Reciprocals are the one operation whose non-finite result (1 / 0) the
+      // SM3 zero-multiply handling is kept for in assume_finite_inputs mode:
+      // UI shaders unpremultiply with rcp(alpha) and multiply zero texels by
+      // it, needing 0 * Inf = 0.
+      case AluScalarOpcode::kRcp:
+      case AluScalarOpcode::kRcpc:
+      case AluScalarOpcode::kRcpf:
       case AluScalarOpcode::kSetpClr:
       case AluScalarOpcode::kMulsPrev2:
         return NonFiniteClass::kMayBeNonFinite;
@@ -420,7 +492,8 @@ struct NonFiniteAnalyzer {
   void Step(const ExecEntry& entry, bool union_only) {
     const bool keep = union_only || entry.may_skip;
     if (entry.is_fetch) {
-      Write(entry.fetch_result, Splat(nonfinite::EvalFetch()), keep);
+      Write(entry.fetch_result,
+            Splat(nonfinite::EvalFetch(assume_finite_inputs)), keep);
       return;
     }
     const ParsedAluInstruction& instr = entry.alu;
@@ -439,7 +512,8 @@ struct NonFiniteAnalyzer {
 }  // namespace
 
 void AnalyzeShaderNonFiniteOperands(const Shader& shader,
-                                    std::vector<uint8_t>& out) {
+                                    std::vector<uint8_t>& out,
+                                    bool assume_finite_inputs) {
   const std::vector<uint32_t>& ucode = shader.ucode_data();
   const uint32_t address_count = static_cast<uint32_t>(ucode.size() / 3u);
   out.assign(address_count, kAllMayBeNonFinite);
@@ -521,13 +595,16 @@ void AnalyzeShaderNonFiniteOperands(const Shader& shader,
   }
 
   NonFiniteAnalyzer analyzer;
+  analyzer.assume_finite_inputs = assume_finite_inputs;
+  analyzer.assume_constants_finite = assume_finite_inputs;
   const bool is_pixel_shader = shader.type() == xenos::ShaderType::kPixel;
   const uint32_t ps_interpolant_count =
       (shader.uses_register_dynamic_addressing() || !shader.is_ucode_analyzed())
           ? nonfinite::kMaxPsInterpolantRegisters
           : std::min<uint32_t>(nonfinite::kMaxPsInterpolantRegisters,
                                shader.register_static_address_bound());
-  analyzer.state.InitializeForEntry(is_pixel_shader, ps_interpolant_count);
+  analyzer.state.InitializeForEntry(is_pixel_shader, ps_interpolant_count,
+                                    assume_finite_inputs);
 
   if (loopy) {
     uint32_t iteration = 0u;
