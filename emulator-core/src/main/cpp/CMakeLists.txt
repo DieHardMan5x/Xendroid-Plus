@@ -28,7 +28,7 @@ else()
   message(FATAL_ERROR
       "Invalid XENDROID_ARM64_MARCH='${XENDROID_ARM64_MARCH}' (expected 'armv8-a' or 'armv8.2-a')")
 endif()
-add_compile_options(-stdlib=libc++)
+add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-stdlib=libc++>)
 add_compile_options(-fno-omit-frame-pointer)
 add_compile_options(-funwind-tables)
 
