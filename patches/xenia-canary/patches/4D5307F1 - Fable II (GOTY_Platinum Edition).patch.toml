@@ -73,14 +73,25 @@ hash = "4145F96D2DEE2AB5" # default.xex
         value = 0x42800028
 
 [[patch]]
-    name = "Unlock Collectors Edition Content"
-    desc = "Unlocks Hal's items in the Guild chest, and enables the Hall of the Dead dungeon."
+    name = "Unlock Collectors Edition Content v2"
+    desc = "Unlocks Hal's items in the Guild chest, and enables the Hall of the Dead dungeon. Fixes the freeze when collecting experience orbs."
     author = "Guy"
     is_enabled = false
 
+    # Force both gates of the Stats.IsCollectorsEdition check thunk to pass and
+    # make Stats.IsCollectorsEdition (0x824acae0) return 1. The old write
+    # (li r9,1 at 0x824b366c) replaced lwz r9,0x10(r3) in the thunk, so the
+    # following mtctr r9 / bctrl called address 1 when the game collected XP
+    # orbs with RT/R2.
     [[patch.be32]]
-        address = 0x824b366c
+        address = 0x824b3540
+        value = 0x39400001
+    [[patch.be32]]
+        address = 0x824b3568
         value = 0x39200001
+    [[patch.be32]]
+        address = 0x824acae0
+        value = 0x38600001
 
 [[patch]]
     name = "21:9 Widescreen"
