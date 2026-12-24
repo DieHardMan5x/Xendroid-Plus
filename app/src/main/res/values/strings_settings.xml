@@ -323,4 +323,6 @@
     <string name="st_d_cpu_adpf_cpu_performance_hint">Registers live guest CPU worker threads with an Android ADPF performance hint session to stabilize clocks under heavy CPU load.</string>
     <string name="st_t_cpu_jit_warmup_jprof">JIT warmup profile (.jprof)</string>
     <string name="st_d_cpu_jit_warmup_jprof">Saves discovered PowerPC function addresses per game (.jprof) and pre-translates them in the background on next launch to cut gameplay JIT stutter.</string>
+    <string name="st_t_cpu_spin_park_mode">Battery saver for CPU waits</string>
+    <string name="st_d_cpu_spin_park_mode" formatted="false">Lets the CPU rest during the game\'s long waits, such as those for the GPU. In three games on a POCO F7 it drew 15 to 22% less current for up to 3% less FPS and up to 6% less in the slowest moments. Some games gain nothing. Applies from next launch.</string>
 </resources>

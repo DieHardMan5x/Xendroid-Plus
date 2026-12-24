@@ -28,8 +28,8 @@ class SettingCatalogTest {
         assertEquals(SettingsSchema.allSettings.size, x.size)
     }
 
-    @Test fun thirty_five_new_cvars_and_two_new_values() {
-        assertEquals(35, SettingCatalog.newCount)
+    @Test fun thirty_six_new_cvars_and_two_new_values() {
+        assertEquals(36, SettingCatalog.newCount)
         assertEquals(2, SettingCatalog.newOptionCount)
         listOf("GPU|gpu_texture_lod_bias", "Vulkan|vulkan_android_present_divisor").forEach { key ->
             val meta = SettingCatalog.meta(key)
@@ -41,6 +41,7 @@ class SettingCatalogTest {
             "GPU|vulkan_auto_vrs_thermal",
             "CPU|adpf_cpu_performance_hint",
             "CPU|jit_warmup_jprof",
+            "CPU|spin_park_mode",
         ).forEach { key ->
             val meta = SettingCatalog.meta(key)
             assertEquals(SettingGroup.PERFORMANCE, meta.group)
@@ -84,6 +85,10 @@ class SettingCatalogTest {
         val interp = SettingsSchema.byKey["GPU|async_shader_vs_interpreter"]!!
         assertTrue(SettingCatalog.applies(interp) { "true" })
         assertFalse(SettingCatalog.applies(interp) { "false" })
+        // The core only builds the resting waits under the guest scheduler, which some profiles turn off.
+        val saver = SettingsSchema.byKey["CPU|spin_park_mode"]!!
+        assertTrue(SettingCatalog.applies(saver) { if (it == "Kernel|guest_scheduler") "true" else null })
+        assertFalse(SettingCatalog.applies(saver) { if (it == "Kernel|guest_scheduler") "false" else null })
         // Unknown value of the other setting: shown as applying, never hidden by a guess.
         assertTrue(SettingCatalog.applies(interp) { null })
     }

@@ -323,4 +323,6 @@
     <string name="st_d_cpu_adpf_cpu_performance_hint">Registra threads ativas de CPU guest em uma sessão ADPF do Android para estabilizar clocks sob carga pesada de CPU.</string>
     <string name="st_t_cpu_jit_warmup_jprof">Perfil de aquecimento JIT (.jprof)</string>
     <string name="st_d_cpu_jit_warmup_jprof">Salva por jogo os endereços de funções PowerPC descobertas (.jprof) e as pré-traduz em segundo plano na próxima abertura para reduzir engasgos do JIT.</string>
+    <string name="st_t_cpu_spin_park_mode">Economia de bateria nas esperas da CPU</string>
+    <string name="st_d_cpu_spin_park_mode" formatted="false">Deixa a CPU descansar nas esperas longas do jogo, como as da GPU. Em três jogos num POCO F7, gastou de 15 a 22% menos corrente e perdeu até 3% de FPS e até 6% nos momentos mais lentos. Alguns jogos não ganham nada. Vale a partir da próxima abertura.</string>
 </resources>

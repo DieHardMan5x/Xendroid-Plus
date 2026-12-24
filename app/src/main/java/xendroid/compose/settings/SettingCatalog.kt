@@ -106,6 +106,7 @@ object SettingCatalog {
             e("CPU|enable_early_precompilation", A),
             e("CPU|jit_warmup_jprof", A, isNew = true),
             e("CPU|adpf_cpu_performance_hint", A, isNew = true),
+            e("CPU|spin_park_mode", A, isNew = true, dependsOn = "Kernel|guest_scheduler" to "true"),
             e("Memory|shm_coalesce_writewatch_pages", A),
             e("Storage|iso_stream_pread", A),
             e("GPU|vulkan_mid_frame_submission_draws", X),

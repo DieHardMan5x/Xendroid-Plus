@@ -32,10 +32,11 @@ class SettingsSchemaTest {
     // plus v0.5.2 online/P2P Network (5) + Live (9) CVars: 222,
     // plus v0.6.0 Onda 1 CVars (5): 227.
     // Minus the D24S8 aliasing fallback and Live|xhttp, which no longer do anything: 225.
-    @Test fun total_entry_count_is_225() {
-        assertEquals(225, all.size)
+    // Plus the battery saver CPU|spin_park_mode: 226.
+    @Test fun total_entry_count_is_226() {
+        assertEquals(226, all.size)
         assertEquals(
-            225,
+            226,
             all.count { it is Setting.Bool } + all.count { it is Setting.IntRange } +
                 all.count { it is Setting.ListChoice } + all.count { it is Setting.Action } + all.count { it is Setting.Text },
         )
@@ -44,7 +45,7 @@ class SettingsSchemaTest {
     @Test fun counts_by_type_match_verified_inventory() {
         assertEquals(154, all.count { it is Setting.Bool })        // 156 - D24S8 fallback - xhttp
         assertEquals(20, all.count { it is Setting.IntRange })     // 19 + Network|systemlink_port_offset
-        assertEquals(38, all.count { it is Setting.ListChoice })   // 36 + Network|systemlink_mode + Live|network_mode
+        assertEquals(39, all.count { it is Setting.ListChoice })   // 36 + Network|systemlink_mode + Live|network_mode + CPU|spin_park_mode
         assertEquals(2, all.count { it is Setting.Action })
         assertEquals(11, all.count { it is Setting.Text })          // 7 + systemlink_signaling_url, systemlink_stun_server, api_address, api_list
     }
@@ -243,6 +244,15 @@ class SettingsSchemaTest {
         assertWave2Bool("GPU|vulkan_auto_vrs_thermal", false)
         assertWave2Bool("CPU|adpf_cpu_performance_hint", true)
         assertNull(SettingsSchema.byKey["Kernel|kernel_delay0_backoff"])
+    }
+
+    /** Off, or automatic (3): 1 does nothing without a quirk's list of functions and 2 only measures. */
+    @Test fun battery_saver_is_off_by_default_and_offers_only_the_automatic_mode() {
+        val saver = SettingsSchema.byKey["CPU|spin_park_mode"] as Setting.ListChoice
+        assertEquals("0", saver.default)
+        assertEquals(listOf("0", "3"), saver.options.map { it.value })
+        assertFalse(saver.key in SettingsSchema.playerKeys)
+        assertTrue(saver.desc.isNotBlank())
     }
 
     @Test fun wave4_jprof_and_toml_only_contract() {

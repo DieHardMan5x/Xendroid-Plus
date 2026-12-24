@@ -141,6 +141,7 @@ private val TITLES: Map<String, Int> = mapOf(
     "GPU|vulkan_auto_vrs_thermal" to R.string.st_t_gpu_vulkan_auto_vrs_thermal,
     "CPU|adpf_cpu_performance_hint" to R.string.st_t_cpu_adpf_cpu_performance_hint,
     "CPU|jit_warmup_jprof" to R.string.st_t_cpu_jit_warmup_jprof,
+    "CPU|spin_park_mode" to R.string.st_t_cpu_spin_park_mode,
 )
 
 private val DESCRIPTIONS: Map<String, Int> = mapOf(
@@ -269,6 +270,7 @@ private val DESCRIPTIONS: Map<String, Int> = mapOf(
     "GPU|vulkan_auto_vrs_thermal" to R.string.st_d_gpu_vulkan_auto_vrs_thermal,
     "CPU|adpf_cpu_performance_hint" to R.string.st_d_cpu_adpf_cpu_performance_hint,
     "CPU|jit_warmup_jprof" to R.string.st_d_cpu_jit_warmup_jprof,
+    "CPU|spin_park_mode" to R.string.st_d_cpu_spin_park_mode,
 )
 
 private val CATEGORIES: Map<String, Int> = mapOf(
@@ -292,6 +294,11 @@ fun categoryTitle(category: SettingsCategory): String = CATEGORIES[category.titl
 
 /** String resource for a translated ListChoice option shared by [optionLabel] and [optionText]. */
 internal fun listOptionStringRes(key: String, value: String): Int? = when (key) {
+    "CPU|spin_park_mode" -> when (value) {
+        "0" -> R.string.xd_set_off
+        "3" -> R.string.xd_set_on
+        else -> null
+    }
     "GPU|gpu_texture_lod_bias" -> when (value) {
         "0" -> R.string.xd_opt_lod_off
         "1" -> R.string.xd_opt_lod_1
