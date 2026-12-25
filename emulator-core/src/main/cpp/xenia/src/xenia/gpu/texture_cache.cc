@@ -402,7 +402,14 @@ void TextureCache::MarkRangeAsResolved(uint32_t start_unscaled,
 
   // Invalidate textures. Toggling individual textures between scaled and
   // unscaled also relies on invalidation through shared memory.
-  shared_memory().RangeWrittenByGpu(start_unscaled, length_unscaled);
+  //
+  // A scaled resolve writes its texels to the scaled resolve buffer, not to
+  // the shared memory host copy, so these pages have no GPU-authoritative data
+  // in shared memory for shared_memory_preserve_gpu_writes to copy back to
+  // guest memory (the pages are watched for invalidation only): mark them
+  // preserve-exempt, like the pages of exports read back into guest memory.
+  shared_memory().RangeWrittenByGpu(start_unscaled, length_unscaled,
+                                    true, resolution_scaled);
 }
 
 uint32_t TextureCache::GuestToHostSwizzle(uint32_t guest_swizzle,

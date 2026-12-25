@@ -776,9 +776,11 @@ class SharedMemory {
   // read_back: a memory export whose output the backend reads back into guest
   // memory itself (only the bytes the export changed) - the rest of the bytes
   // of its pages are the CPU's, and the GPU buffer's copy of them may be older
-  // than guest memory (an upload or the export recorded but not executed yet),
-  // so shared_memory_preserve_gpu_writes doesn't copy those pages over guest
-  // memory. Marked with the GPU write itself, so a guest write faulting in
+  // than guest memory (an upload or the export recorded but not executed yet) -
+  // or a scaled resolve whose texels live in the scaled resolve buffer rather
+  // than in the shared memory host copy. shared_memory_preserve_gpu_writes
+  // doesn't copy those pages over guest memory. Marked with the GPU write
+  // itself, so a guest write faulting in
   // between can't see the pages as preserved. Another GPU write of the pages
   // makes them preserved again, and pages that one (a resolve) left valid only
   // in the GPU's copy stay preserved under an export.
@@ -960,6 +962,20 @@ class SharedMemory {
   uint64_t* system_page_flags_invalidated_in_submission_ = nullptr;
   // Pages of exports read back (RangeWrittenByGpu read_back).
   uint64_t* system_page_flags_preserve_exempt_ = nullptr;
+  // shared_memory_preserve_gpu_writes: exact ranges written to the host copy by
+  // the GPU, as one bit per 4-byte unit of the 512 MB space. A CPU write to a
+  // page that the GPU only partly wrote copies only these bytes from the host
+  // copy back to guest memory - the rest of the page can hold CPU data newer
+  // than the host copy (for example the game's heap metadata next to a
+  // memexport buffer), which must not be overwritten with older bytes.
+  static constexpr uint32_t kGpuWrittenUnitLog2 = 2;
+  static constexpr uint32_t kGpuWrittenUnitSize = 1u << kGpuWrittenUnitLog2;
+  static constexpr uint32_t kGpuWrittenBitmapWordsLog2 =
+      kBufferSizeLog2 - kGpuWrittenUnitLog2 - 6;
+  std::unique_ptr<uint64_t[]> gpu_written_units_;
+  void EnsureGpuWrittenUnits();
+  void SetGpuWrittenUnits(uint32_t start, uint32_t length);
+  void ClearGpuWrittenUnits(uint32_t start, uint32_t length);
   // Pages accessed by GPU commands in the current open submission.
   std::vector<uint64_t> system_page_flags_used_in_submission_;
 

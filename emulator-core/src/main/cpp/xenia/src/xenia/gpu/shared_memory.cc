@@ -114,6 +114,10 @@ bool SharedMemory::InitializeCommon() {
 
   memset(system_page_flags_base, 0, 4 * 8 * num_system_page_flags_entries);
 
+  if (cvars::shared_memory_preserve_gpu_writes) {
+    EnsureGpuWrittenUnits();
+  }
+
   system_page_flags_used_in_submission_.assign(num_system_page_flags_,
                                                UINT64_MAX);
   page_upload_hash_.assign(size_t(num_system_page_flags_) * 64, 0);
@@ -221,6 +225,7 @@ void SharedMemory::ShutdownCommon() {
   system_page_flags_valid_and_gpu_written_ = nullptr;
   system_page_flags_invalidated_in_submission_ = nullptr;
   system_page_flags_preserve_exempt_ = nullptr;
+  gpu_written_units_.reset();
   system_page_flags_used_in_submission_.clear();
   page_upload_hash_.clear();
   page_upload_hash_valid_.clear();
@@ -250,6 +255,10 @@ void SharedMemory::InvalidateAllPages() {
               num_system_page_flags_ * sizeof(uint64_t));
   std::memset(system_page_flags_preserve_exempt_, 0,
               num_system_page_flags_ * sizeof(uint64_t));
+  if (gpu_written_units_) {
+    std::memset(gpu_written_units_.get(), 0,
+                (size_t(1) << kGpuWrittenBitmapWordsLog2) * sizeof(uint64_t));
+  }
   std::memset(system_page_flags_invalidated_in_submission_, 0xFF,
               num_system_page_flags_ * sizeof(uint64_t));
   std::fill(system_page_flags_used_in_submission_.begin(),
@@ -680,6 +689,67 @@ void SharedMemory::NoteGuestCopy(uint32_t start, uint32_t length,
   }
 }
 
+void SharedMemory::EnsureGpuWrittenUnits() {
+  if (!gpu_written_units_) {
+    gpu_written_units_ = std::make_unique<uint64_t[]>(
+        size_t(1) << kGpuWrittenBitmapWordsLog2);
+  }
+}
+
+void SharedMemory::SetGpuWrittenUnits(uint32_t start, uint32_t length) {
+  if (!gpu_written_units_ || !length || start >= kBufferSize) {
+    return;
+  }
+  const uint64_t end =
+      std::min<uint64_t>(uint64_t(start) + length, uint64_t(kBufferSize));
+  if (end <= start) {
+    return;
+  }
+  const uint32_t first = start >> kGpuWrittenUnitLog2;
+  const uint32_t last = uint32_t((end - 1) >> kGpuWrittenUnitLog2);
+  const uint32_t word_first = first >> 6;
+  const uint32_t word_last = last >> 6;
+  const uint64_t first_mask = ~uint64_t(0) << (first & 63);
+  const uint64_t last_mask = ~uint64_t(0) >> (63 - (last & 63));
+  if (word_first == word_last) {
+    gpu_written_units_[word_first] |= first_mask & last_mask;
+    return;
+  }
+  gpu_written_units_[word_first] |= first_mask;
+  if (word_last > word_first + 1) {
+    std::memset(&gpu_written_units_[word_first + 1], 0xFF,
+                size_t(word_last - word_first - 1) * sizeof(uint64_t));
+  }
+  gpu_written_units_[word_last] |= last_mask;
+}
+
+void SharedMemory::ClearGpuWrittenUnits(uint32_t start, uint32_t length) {
+  if (!gpu_written_units_ || !length || start >= kBufferSize) {
+    return;
+  }
+  const uint64_t end =
+      std::min<uint64_t>(uint64_t(start) + length, uint64_t(kBufferSize));
+  if (end <= start) {
+    return;
+  }
+  const uint32_t first = start >> kGpuWrittenUnitLog2;
+  const uint32_t last = uint32_t((end - 1) >> kGpuWrittenUnitLog2);
+  const uint32_t word_first = first >> 6;
+  const uint32_t word_last = last >> 6;
+  const uint64_t first_mask = ~uint64_t(0) << (first & 63);
+  const uint64_t last_mask = ~uint64_t(0) >> (63 - (last & 63));
+  if (word_first == word_last) {
+    gpu_written_units_[word_first] &= ~(first_mask & last_mask);
+    return;
+  }
+  gpu_written_units_[word_first] &= ~first_mask;
+  if (word_last > word_first + 1) {
+    std::memset(&gpu_written_units_[word_first + 1], 0,
+                size_t(word_last - word_first - 1) * sizeof(uint64_t));
+  }
+  gpu_written_units_[word_last] &= ~last_mask;
+}
+
 void SharedMemory::MakeRangeValid(uint32_t start, uint32_t length,
                                   bool written_by_gpu, bool read_back) {
   if (length == 0 || start >= kBufferSize) {
@@ -694,6 +764,25 @@ void SharedMemory::MakeRangeValid(uint32_t start, uint32_t length,
 
   {
     auto global_lock = global_critical_region_.Acquire();
+
+    if (written_by_gpu) {
+      if (read_back) {
+        // The readback delivers the bytes the export changed to guest memory
+        // itself; the host copy of this range may be older than guest memory.
+        ClearGpuWrittenUnits(start, length);
+      } else {
+        if (cvars::shared_memory_preserve_gpu_writes) {
+          EnsureGpuWrittenUnits();
+        }
+        if (gpu_written_units_) {
+          SetGpuWrittenUnits(start, length);
+        }
+      }
+    } else {
+      // The host copy was uploaded from guest memory, so there are no
+      // GPU-written bytes waiting to be preserved in this range.
+      ClearGpuWrittenUnits(start, length);
+    }
 
     if (written_by_gpu && memory_invalidation_callback_handle_) {
       // Protect before publishing the GPU-written bit so a racing CPU store
@@ -1754,7 +1843,59 @@ std::pair<uint32_t, uint32_t> SharedMemory::MemoryInvalidationCallbackImpl(
         const uint32_t run_end = (run_page_first + run_length)
                                  << page_size_log2_;
         uint32_t copied = 0;
-        if (subpage_tracker_.active()) {
+        if (gpu_written_units_ && !exact_range) {
+          // Copy only the bytes the GPU actually wrote, leaving the rest of
+          // each page's guest memory (CPU data, which may be newer than the
+          // host copy) untouched.
+          const uint32_t page_bytes = uint32_t(1) << page_size_log2_;
+          const uint32_t units_per_page = page_bytes >> kGpuWrittenUnitLog2;
+          const uint32_t words_per_page = units_per_page >> 6;
+          for (uint32_t page = run_page_first;
+               page < run_page_first + run_length; ++page) {
+            const uint32_t page_start = page << page_size_log2_;
+            const uint32_t first_word =
+                (page_start >> kGpuWrittenUnitLog2) >> 6;
+            uint32_t page_copied = 0;
+            for (uint32_t w = 0; w < words_per_page; ++w) {
+              uint64_t bits = gpu_written_units_[first_word + w];
+              while (bits) {
+                uint32_t bit = 0;
+                xe::bit_scan_forward(bits, &bit);
+                const uint64_t shifted = bits >> bit;
+                uint32_t run_bits = shifted == ~uint64_t(0)
+                                        ? 64u
+                                        : uint32_t(xe::tzcnt(~shifted));
+                if (run_bits > 64u - bit) {
+                  run_bits = 64u - bit;
+                }
+                const uint32_t unit_index = ((first_word + w) << 6) + bit;
+                const uint32_t byte_start =
+                    unit_index << kGpuWrittenUnitLog2;
+                const uint32_t byte_length =
+                    run_bits << kGpuWrittenUnitLog2;
+                if (CopyToGuestMemory(byte_start, byte_length)) {
+                  copied += byte_length;
+                  page_copied += byte_length;
+                  NoteGuestCopy(byte_start, byte_length,
+                                GuestCopySource::kPreserveGuestWrite);
+                }
+                const uint64_t run_mask =
+                    run_bits >= 64 ? ~uint64_t(0)
+                                   : ((uint64_t(1) << run_bits) - 1);
+                bits &= ~(run_mask << bit);
+              }
+            }
+            if (!page_copied) {
+              // No unit recorded for the page (for example preserve was
+              // enabled after the GPU write) - fall back to the whole page.
+              if (CopyToGuestMemory(page_start, page_bytes)) {
+                copied += page_bytes;
+                NoteGuestCopy(page_start, page_bytes,
+                              GuestCopySource::kPreserveGuestWrite);
+              }
+            }
+          }
+        } else if (subpage_tracker_.active()) {
           // Copy only subpages that were genuinely GPU-written so CPU writes
           // in neighboring 4 KB subpages are never overwritten.
           const uint32_t shift = subpage_tracker_.subpages_per_host_page_log2();
@@ -1840,6 +1981,11 @@ std::pair<uint32_t, uint32_t> SharedMemory::MemoryInvalidationCallbackImpl(
               << run_first);
       }
     }
+  }
+
+  if (gpu_written_units_) {
+    ClearGpuWrittenUnits(page_first << page_size_log2_,
+                         (page_last - page_first + 1) << page_size_log2_);
   }
 
   uint32_t dirty_blocks_mask = 0;
