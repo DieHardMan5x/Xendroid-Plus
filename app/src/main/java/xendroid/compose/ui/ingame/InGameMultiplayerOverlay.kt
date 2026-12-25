@@ -28,15 +28,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -56,6 +53,7 @@ import xendroid.compose.ui.design.XdKv
 import xendroid.compose.ui.design.XdNote
 import xendroid.compose.ui.design.XdText
 import xendroid.compose.ui.design.XdTextInput
+import xendroid.compose.ui.design.rememberLeaveTouchMode
 import xendroid.compose.ui.multiplayer.networkStateText
 import xendroid.compose.ui.multiplayer.networkSummary
 
@@ -64,7 +62,7 @@ import xendroid.compose.ui.multiplayer.networkSummary
  * Lets a running host/client generate `XDP2O:` offers, accept remote offers/answers, inspect ICE
  * peers, disconnect individual peers, or reset the active P2P session without leaving the game.
  */
-@OptIn(ExperimentalLayoutApi::class, ExperimentalComposeUiApi::class)
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun InGameMultiplayerOverlay(
     p2pStatus: P2pStatusSnapshot?,
@@ -92,7 +90,7 @@ fun InGameMultiplayerOverlay(
     val virtualIpLabel = stringResource(R.string.mp_overlay_virtual_ip)
     val onlineLabel = stringResource(R.string.mp_overlay_online)
     val controller = c.controller
-    val inputMode = LocalInputModeManager.current
+    val leaveTouchMode = rememberLeaveTouchMode()
     val offerFocus = remember { FocusRequester() }
     val closeFocus = remember { FocusRequester() }
     var held by remember { mutableStateOf(false) }
@@ -106,7 +104,7 @@ fun InGameMultiplayerOverlay(
         withFrameNanos { }
         // Read first: leaving touch mode puts the focus on the panel's first button.
         val goes = !held || (!busy && parked && atClose)
-        inputMode.requestInputMode(InputMode.Keyboard)
+        leaveTouchMode()
         if (goes) runCatching { (if (busy) closeFocus else offerFocus).requestFocus() }
         parked = busy && atClose
     }

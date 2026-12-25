@@ -96,6 +96,7 @@ import xendroid.compose.ui.design.XdText
 import xendroid.compose.ui.design.XdTextInput
 import xendroid.compose.ui.design.XdToastHost
 import xendroid.compose.ui.design.XdToastState
+import xendroid.compose.ui.design.rememberLeaveTouchMode
 import xendroid.compose.ui.design.xdRound
 
 private tailrec fun Context.findActivity(): Activity? = when (this) {
@@ -249,7 +250,13 @@ private fun GamepadEditorContent(controller: GamepadController, onDone: () -> Un
     var barFocused by remember { mutableStateOf(false) }
     var barHeight by remember { mutableIntStateOf(0) }
     val inUi = panelFocused || barFocused
-    LaunchedEffect(controllerMode) { if (controllerMode) runCatching { rootFocus.requestFocus() } }
+    val leaveTouchMode = rememberLeaveTouchMode()
+    LaunchedEffect(controllerMode) {
+        if (controllerMode) {
+            leaveTouchMode()
+            runCatching { rootFocus.requestFocus() }
+        }
+    }
     BackHandler {
         if (inUi) runCatching { rootFocus.requestFocus() } else onDone()
     }

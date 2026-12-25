@@ -5555,6 +5555,7 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
             globalGammaType = globalGamma,
             perGameGammaType = perGameGamma,
             fromExternalFrontend = external,
+            titleKnown = !titleId.isNullOrBlank(),
         )
     }
 

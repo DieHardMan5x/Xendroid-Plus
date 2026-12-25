@@ -54,6 +54,17 @@ class FrontendLaunchColorModeTest {
     }
 
     @Test
+    fun globalGammaIsNotForcedOnATitleWhoseOwnFileWasNotRead() {
+        val config = FrontendLaunch.resolveLaunchDisplayConfig(
+            globalGammaType = 1,
+            perGameGammaType = null,
+            fromExternalFrontend = true,
+            titleKnown = false,
+        )
+        assertEquals(emptyList<String>(), config.toLaunchArgs())
+    }
+
+    @Test
     fun shortcutMimeDoesNotMakeAndroidAppendAnExtension() {
         // text/plain made the document picker save "Game.xendroid.txt".
         assertEquals("application/octet-stream", FrontendLaunch.SHORTCUT_MIME)

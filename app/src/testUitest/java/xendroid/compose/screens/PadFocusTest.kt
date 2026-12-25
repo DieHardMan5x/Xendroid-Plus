@@ -11,11 +11,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotFocused
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.isSelected
@@ -28,7 +31,6 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performKeyPress
 import androidx.compose.ui.unit.Density
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import androidx.test.platform.app.InstrumentationRegistry
 import com.github.takahirom.roborazzi.ExperimentalRoborazziApi
 import com.github.takahirom.roborazzi.RoborazziOptions
 import com.github.takahirom.roborazzi.RoborazziTaskType
@@ -46,6 +48,7 @@ import org.robolectric.annotation.GraphicsMode
 import xendroid.compose.R
 import xendroid.compose.core.P2pPeerStatus
 import xendroid.compose.core.P2pStatusSnapshot
+import xendroid.compose.data.KeymapStore
 import xendroid.compose.savestate.SaveStateOpStatus
 import xendroid.compose.savestate.SaveStateRepository
 import xendroid.compose.savestate.SaveStateSlot
@@ -56,14 +59,12 @@ import xendroid.compose.shots.Phone
 import xendroid.compose.shots.ShotApp
 import xendroid.compose.shots.app
 import xendroid.compose.ui.design.InputMode
-import xendroid.compose.ui.design.LocalInputMode
-import xendroid.compose.ui.design.LocalXdToast
 import xendroid.compose.ui.design.Xd
 import xendroid.compose.ui.design.XdSkin
-import xendroid.compose.ui.design.XdToastState
 import xendroid.compose.ui.ingame.InGameMultiplayerOverlay
 import xendroid.compose.ui.ingame.SaveStatesOverlay
-import xendroid.compose.ui.theme.xendroidTheme
+import xendroid.compose.ui.keymap.KeymapScreen
+import xendroid.compose.ui.keymap.KeymapViewModel
 
 /**
  * The save states screens and the in-game multiplayer panel with a controller. The host turns the pad into
@@ -243,14 +244,7 @@ class PadFocusTest {
                 onRemovePeer = { done += "remove $it" }, onResetP2p = {}, onRefreshStatus = {}, onClose = { done += "close" },
             )
         }
-        if (touchMode) {
-            InstrumentationRegistry.getInstrumentation().setInTouchMode(true)
-            compose.setContent {
-                CompositionLocalProvider(LocalInputMode provides InputMode.CONTROLLER, LocalXdToast provides XdToastState()) {
-                    xendroidTheme(mode = InputMode.CONTROLLER) { overlay() }
-                }
-            }
-        } else compose.app(InputMode.CONTROLLER, keys = true) { overlay() }
+        compose.app(InputMode.CONTROLLER, keys = !touchMode, touchMode = touchMode) { overlay() }
         compose.waitForIdle()
     }
 
@@ -290,6 +284,42 @@ class PadFocusTest {
         compose.onNodeWithText(text(R.string.mp_p2p_generate_offer)).assertIsFocused()
         press(NativeKeyEvent.KEYCODE_DPAD_CENTER)
         assertEquals("offer", done.last())
+    }
+
+    @Test fun theKeyMapOverAGameTakesTheController() = keyMapOverAGame(x360 = false)
+
+    @Test fun theKeyMapOverAGameTakesTheControllerInTheMetroLook() = keyMapOverAGame(x360 = true)
+
+    /** The first button's row has the focus as the screen comes up, and the D-pad walks the list from there. */
+    private fun keyMapOverAGame(x360: Boolean) {
+        XdSkin.x360 = x360
+        val vm = KeymapViewModel(KeymapStore(Fixture.context))
+        compose.app(InputMode.CONTROLLER, touchMode = true) { KeymapScreen(vm, onBack = {}, inGame = true) }
+        Fixture.settle(40)
+        compose.waitForIdle()
+        fun rowText() = compose.onNode(isFocused()).fetchSemanticsNode().config[SemanticsProperties.Text].map { it.text }
+        val row = rowText()
+        assertEquals(2, row.size)
+        press(NativeKeyEvent.KEYCODE_DPAD_DOWN)
+        assertTrue("$row", rowText().size == 2 && rowText() != row)
+        // The confirm button given to this one: the sheet goes away only once it is let go, or the row opens it again.
+        press(NativeKeyEvent.KEYCODE_DPAD_CENTER)
+        val sheet = compose.onNode(isFocused() and hasAnyAncestor(isDialog()), useUnmergedTree = true)
+        fun send(action: Int) {
+            sheet.performKeyPress(KeyEvent(NativeKeyEvent(action, NativeKeyEvent.KEYCODE_BUTTON_A)))
+            compose.waitForIdle()
+        }
+        send(NativeKeyEvent.ACTION_DOWN)
+        sheet.assertExists()
+        send(NativeKeyEvent.ACTION_UP)
+        sheet.assertDoesNotExist()
+        // Written to the store and read back from it.
+        for (i in 1..40) {
+            if (rowText()[1].startsWith("BUTTON_A")) break
+            Fixture.settle(5)
+            compose.waitForIdle()
+        }
+        assertTrue(rowText().toString(), rowText()[1].startsWith("BUTTON_A"))
     }
 
     @Test fun theOfferGetsTheControllerBackOnceItIsMade() {

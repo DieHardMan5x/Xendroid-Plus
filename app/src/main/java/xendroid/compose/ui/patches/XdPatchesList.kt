@@ -57,6 +57,7 @@ import xendroid.compose.ui.design.XdSearchField
 import xendroid.compose.ui.design.XdSwitch
 import xendroid.compose.ui.design.XdText
 import xendroid.compose.ui.design.focusRing
+import xendroid.compose.ui.design.rememberLeaveTouchMode
 import xendroid.compose.ui.design.rememberReducedMotion
 import xendroid.compose.ui.design.xdRound
 
@@ -110,12 +111,14 @@ fun XdPatchesList(
     val visible = remember(items, labels, query, filter) { filterPatches(items, query, filter, labelOf) }
     val byFile = remember(visible) { visible.groupBy { it.fileName } }
     val controller = Xd.controller
+    val leaveTouchMode = rememberLeaveTouchMode()
     var held by remember { mutableStateOf(false) }
     // As the list comes up, or the focused row leaves it (a filter), a controller lands on a row.
     if (controller) LaunchedEffect(remember(visible) { visible.map { it.id } }) {
         withFrameNanos { }
         withFrameNanos { }
         if (!held) {
+            leaveTouchMode()
             val row = visible.isNotEmpty() && runCatching { focus.first.requestFocus() }.isSuccess
             if (!row) runCatching { focus.search.requestFocus() }
         }

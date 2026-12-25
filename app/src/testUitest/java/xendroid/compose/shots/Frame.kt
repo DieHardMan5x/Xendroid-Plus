@@ -21,12 +21,16 @@ import xendroid.compose.ui.theme.xendroidTheme
  * Composes [content] as the app does: theme in [mode], toasts, and waits for images to load.
  *
  * With [keys] the window is out of touch mode before [content] is there, as after a controller's first
- * press: until then nothing on it takes the focus, whatever asks for it.
+ * press: until then nothing on it takes the focus, whatever asks for it. With [touchMode] and a controller, the
+ * game took the presses itself and the window is still in it.
  */
-fun ComposeContentTestRule.app(mode: InputMode = InputMode.TOUCH, keys: Boolean = false, content: @Composable () -> Unit) {
+fun ComposeContentTestRule.app(
+    mode: InputMode = InputMode.TOUCH, keys: Boolean = false, touchMode: Boolean = mode == InputMode.TOUCH,
+    content: @Composable () -> Unit,
+) {
     // As on a phone: used by touch the screen is in touch mode, so nothing (a sheet's first field)
     // takes focus by itself; driven by a controller it is not.
-    androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().setInTouchMode(mode == InputMode.TOUCH)
+    androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().setInTouchMode(touchMode)
     var shown by mutableStateOf(!keys)
     lateinit var window: Pair<View, InputModeManager>
     setContent {

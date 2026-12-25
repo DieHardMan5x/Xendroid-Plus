@@ -79,6 +79,7 @@ import xendroid.compose.ui.design.XdLayout
 import xendroid.compose.ui.design.XdText
 import xendroid.compose.ui.design.padButtonOf
 import xendroid.compose.ui.design.part
+import xendroid.compose.ui.design.rememberLeaveTouchMode
 import xendroid.compose.ui.design.tapOnly
 import xendroid.compose.ui.patches.PatchListFocus
 import xendroid.compose.ui.patches.XdPatchesList
@@ -449,9 +450,11 @@ private fun PatchRows(
 private fun RestartButton(returning: Boolean, onAsk: (Boolean) -> Unit, compact: Boolean = false) {
     val focus = remember { FocusRequester() }
     val controller = Xd.controller
+    val leaveTouchMode = rememberLeaveTouchMode()
     LaunchedEffect(Unit) {
         if (!controller || !returning) return@LaunchedEffect
         withFrameNanos { }
+        leaveTouchMode()
         runCatching { focus.requestFocus() }
     }
     XdButton(
@@ -466,9 +469,11 @@ private fun RestartButton(returning: Boolean, onAsk: (Boolean) -> Unit, compact:
 private fun RestartQuestion(onCancel: () -> Unit, onRestart: () -> Unit) {
     val cancel = remember { FocusRequester() }
     val controller = Xd.controller
+    val leaveTouchMode = rememberLeaveTouchMode()
     LaunchedEffect(Unit) {
         if (!controller) return@LaunchedEffect
         withFrameNanos { }
+        leaveTouchMode()
         runCatching { cancel.requestFocus() }
     }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {

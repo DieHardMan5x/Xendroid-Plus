@@ -30,6 +30,7 @@ import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -75,11 +76,11 @@ class InGamePatchesOverlayTest {
 
     private fun show(
         vararg items: LivePatchItem, mp: String? = null, x360: Boolean = false, guide: Boolean = false,
-        mode: InputMode = InputMode.TOUCH,
+        mode: InputMode = InputMode.TOUCH, touchMode: Boolean = false,
     ) {
         XdSkin.x360 = x360
         state = PatchesOverlayState(gameName = "Halo 3").loaded(LivePatchCatalog("4D5307E6", mp, false, items.toList()))
-        compose.app(mode, keys = mode == InputMode.CONTROLLER) {
+        compose.app(mode, keys = mode == InputMode.CONTROLLER && !touchMode, touchMode = touchMode || mode == InputMode.TOUCH) {
             view = LocalView.current
             clear = WindowInsets.safeDrawing.getLeft(LocalDensity.current, LocalLayoutDirection.current)
             InGamePatchesOverlay(
@@ -211,5 +212,22 @@ class InGamePatchesOverlayTest {
         compose.onNodeWithText("Segundo").assertIsFocused()
         press(NativeKeyEvent.KEYCODE_BUTTON_Y)
         assertEquals("import", done.last())
+    }
+
+    /** In a game the host reads the D-pad, so the window is still in touch mode when the panel comes up. */
+    @Test fun thePanelTakesTheControllerOutOfTouchMode() {
+        show(item("Primeiro"), mode = InputMode.CONTROLLER, touchMode = true)
+        compose.onNodeWithText("Primeiro").assertIsFocused()
+        press(NativeKeyEvent.KEYCODE_DPAD_CENTER)
+        assertEquals(listOf("toggle Primeiro"), done)
+    }
+
+    @Test fun theRestartQuestionTakesTheControllerOutOfTouchMode() {
+        show(item("Tela larga", enabled = true, applied = false, scope = PatchApplyScope.NEXT_BOOT),
+            mode = InputMode.CONTROLLER, touchMode = true)
+        // A finger puts the window back in touch mode.
+        InstrumentationRegistry.getInstrumentation().setInTouchMode(true)
+        tap(text(R.string.patches_restart))
+        compose.onNodeWithText(text(R.string.common_cancel)).assertIsFocused()
     }
 }

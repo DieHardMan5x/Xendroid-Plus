@@ -33,6 +33,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -80,6 +81,7 @@ import xendroid.compose.ui.design.XdSingleScreen
 import xendroid.compose.ui.design.XdSkin
 import xendroid.compose.ui.design.XdText
 import xendroid.compose.ui.design.focusRing
+import xendroid.compose.ui.design.rememberLeaveTouchMode
 import xendroid.compose.ui.design.xdRound
 
 private val Warn = Color(0xFFE9A23B)
@@ -120,6 +122,17 @@ fun KeymapScreen(vm: KeymapViewModel, onBack: () -> Unit, inGame: Boolean = fals
             toast.show(message)
             vm.onSwapShown()
         }
+    }
+
+    // Over a game nothing gives this screen the focus, which stays on the picture.
+    val first = remember { FocusRequester() }
+    val controller = Xd.controller
+    val leaveTouchMode = rememberLeaveTouchMode()
+    if (inGame && controller && state.rows.isNotEmpty()) LaunchedEffect(Unit) {
+        withFrameNanos { }
+        withFrameNanos { }
+        leaveTouchMode()
+        runCatching { first.requestFocus() }
     }
 
     val swapConfirm = LocalSwapConfirm.current
@@ -185,9 +198,10 @@ fun KeymapScreen(vm: KeymapViewModel, onBack: () -> Unit, inGame: Boolean = fals
             }
         }
         val list: @Composable ColumnScope.() -> Unit = {
-            state.rows.forEach { row ->
+            state.rows.forEachIndexed { i, row ->
                 KeyRow(row, stateOf(state, row.button.index), bindingText(row.boundKey),
-                    onPick = { capturing = row }, onClear = { clear(row.button.index) }, onFocus = { focused = row.button.index })
+                    onPick = { capturing = row }, onClear = { clear(row.button.index) }, onFocus = { focused = row.button.index },
+                    focus = if (i == 0) Modifier.focusRequester(first) else Modifier)
             }
         }
         if (split) Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -258,7 +272,10 @@ private fun Legend() {
 }
 
 @Composable
-private fun KeyRow(row: KeymapRow, look: ButtonState, key: String, onPick: () -> Unit, onClear: () -> Unit, onFocus: () -> Unit) {
+private fun KeyRow(
+    row: KeymapRow, look: ButtonState, key: String, onPick: () -> Unit, onClear: () -> Unit, onFocus: () -> Unit,
+    focus: Modifier = Modifier,
+) {
     val c = Xd.colors
     val shape = xdRound(12.dp)
     val tint = when (look) {
@@ -274,7 +291,7 @@ private fun KeyRow(row: KeymapRow, look: ButtonState, key: String, onPick: () ->
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(
-            Modifier.weight(1f).focusRing(shape).clip(shape).clickable(role = Role.Button, onClick = onPick)
+            Modifier.weight(1f).then(focus).focusRing(shape).clip(shape).clickable(role = Role.Button, onClick = onPick)
                 .onFocusChanged { if (it.isFocused) onFocus() }.padding(horizontal = 12.dp, vertical = 9.dp),
         ) {
             Text(buttonLabel(row.button), style = XdText.label, color = c.fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -298,6 +315,7 @@ private fun KeyCaptureSheet(label: String, current: String, onKey: (Int) -> Unit
     LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
     // One capture per sheet: a pad may send a trigger both as its L2/R2 key and as an axis.
     val taken = remember { booleanArrayOf(false) }
+    val down = remember { intArrayOf(0) }
     val currentOnKey by rememberUpdatedState(onKey)
     fun take(key: Int) {
         if (taken[0]) return
@@ -329,12 +347,14 @@ private fun KeyCaptureSheet(label: String, current: String, onKey: (Int) -> Unit
         Column(
             Modifier.fillMaxWidth().focusRequester(focus).focusable()
                 .onKeyEvent { ev ->
-                    if (ev.type != KeyEventType.KeyDown) return@onKeyEvent false
                     val native = ev.nativeKeyEvent
+                    // Taken as it is let go: the row behind this sheet would take the rest of the press for its own.
+                    if (ev.type == KeyEventType.KeyUp && down[0] == native.keyCode) take(SonyPadLayout.remapKeyEvent(native).keyCode)
+                    if (ev.type != KeyEventType.KeyDown) return@onKeyEvent true
                     // Back from the phone itself (not a controller's Select) leaves without binding.
                     if (native.keyCode == AndroidKeyEvent.KEYCODE_BACK && !Gamepads.isController(InputDevice.getDevice(native.deviceId))) {
                         onDismiss()
-                    } else if (native.repeatCount == 0) take(SonyPadLayout.remapKeyEvent(native).keyCode)
+                    } else if (native.repeatCount == 0 && down[0] == 0) down[0] = native.keyCode
                     true
                 }
                 .padding(vertical = 10.dp),

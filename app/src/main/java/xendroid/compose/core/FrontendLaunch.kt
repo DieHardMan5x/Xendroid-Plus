@@ -68,8 +68,10 @@ object FrontendLaunch {
         globalGammaType: Int?,
         perGameGammaType: Int?,
         fromExternalFrontend: Boolean,
+        titleKnown: Boolean = true,
     ): LaunchDisplayConfig {
-        val gamma = perGameGammaType?.takeIf { it in VALID_GAMMA_RANGE }
+        // An argument wins over the game's own file, which only the core can find when the title is not known yet.
+        val gamma = if (!titleKnown) null else perGameGammaType?.takeIf { it in VALID_GAMMA_RANGE }
             ?: globalGammaType?.takeIf { it in VALID_GAMMA_RANGE }
         return LaunchDisplayConfig(
             windowColorMode = WINDOW_COLOR_MODE_DEFAULT,
