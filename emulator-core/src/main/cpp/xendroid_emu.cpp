@@ -729,7 +729,8 @@ void EmulatorApp::emu_thr_main() {
             auto* mod = proc->LookupModule(guest_addr);
             if (!mod) return false;
             if (auto* xex = dynamic_cast<xe::cpu::XexModule*>(mod)) {
-                return xex->IsCodeAddress(guest_addr);
+                // A be8/be16 patch may start inside an instruction; IsCodeAddress only takes its first byte.
+                return xex->IsCodeAddress(guest_addr & ~3u);
             }
             return mod->is_executable() && mod->ContainsAddress(guest_addr);
         };

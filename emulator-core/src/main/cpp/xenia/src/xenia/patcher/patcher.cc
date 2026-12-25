@@ -44,6 +44,38 @@ class Patcher::MemoryLivePatchHost final : public LivePatchHost {
     hooks_ = RuntimeHooks{};
   }
 
+  GuestRangeAccess QueryGuestRange(uint32_t guest_addr,
+                                   size_t size) const override {
+    Memory* memory = nullptr;
+    {
+      std::lock_guard<std::mutex> lk(cfg_mutex_);
+      memory = memory_;
+    }
+    if (!memory || size == 0 || size - 1 > UINT32_MAX - guest_addr) {
+      return GuestRangeAccess::kUnavailable;
+    }
+    const uint32_t last_addr = guest_addr + static_cast<uint32_t>(size - 1);
+    xe::BaseHeap* heap = memory->LookupHeap(guest_addr);
+    if (!heap || memory->LookupHeap(last_addr) != heap) {
+      return GuestRangeAccess::kUnavailable;
+    }
+    const uint32_t page_size = heap->page_size();
+    for (uint64_t page = guest_addr & ~(page_size - 1); page <= last_addr;
+         page += page_size) {
+      if (!heap->IsPageCommitted(static_cast<uint32_t>(page))) {
+        return GuestRangeAccess::kUnavailable;
+      }
+    }
+    switch (heap->QueryRangeAccess(guest_addr, last_addr)) {
+      case xe::memory::PageAccess::kReadWrite:
+        return GuestRangeAccess::kWritable;
+      case xe::memory::PageAccess::kReadOnly:
+        return GuestRangeAccess::kReadOnly;
+      default:
+        return GuestRangeAccess::kUnavailable;
+    }
+  }
+
   bool ReadGuestBytes(uint32_t guest_addr, uint8_t* out_buf,
                       size_t size) override {
     if (!out_buf || size == 0) {
@@ -280,7 +312,8 @@ void Patcher::DetachLiveRuntime() {
 }
 
 void Patcher::ApplyPatchesForTitle(Memory* memory, const uint32_t title_id,
-                                   const std::optional<uint64_t> hash) {
+                                   const std::optional<uint64_t> hash,
+                                   bool is_dll) {
   if (live_host_) {
     live_host_->SetMemoryIfUnset(memory);
   }
@@ -307,22 +340,7 @@ void Patcher::ApplyPatchesForTitle(Memory* memory, const uint32_t title_id,
           ToLivePatchRecord(patchFile.filename, idx, patchFile.patch_info[idx]));
     }
   }
-  const bool same_title = live_controller_.active_title_id() == title_id &&
-                          title_id != 0;
-  if (same_title && !live_catalog.empty()) {
-    for (const PatchFileEntry& patchFile : title_patches) {
-      std::vector<LivePatchRecord> file_recs;
-      for (size_t idx = 0; idx < patchFile.patch_info.size(); ++idx) {
-        file_recs.push_back(ToLivePatchRecord(patchFile.filename, idx,
-                                              patchFile.patch_info[idx]));
-      }
-      live_controller_.MergeImportedFile(title_id, patchFile.filename,
-                                         std::move(file_recs));
-    }
-  } else {
-    live_controller_.SetCatalog(title_id, std::move(live_catalog),
-                                /*preserve_snapshots=*/false);
-  }
+  live_controller_.RegisterModule(title_id, is_dll, std::move(live_catalog));
 
   for (const PatchFileEntry& patchFile : title_patches) {
     for (size_t idx = 0; idx < patchFile.patch_info.size(); ++idx) {

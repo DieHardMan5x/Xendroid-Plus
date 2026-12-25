@@ -305,6 +305,9 @@ EOF
 "${cxx[@]}" "${flags[@]}" -Werror "$test/v060_live_patch_controller_test.cc" \
     "$cpp/xenia/src/xenia/patcher/live_patch_controller.cc" -o "$build/v060_live_patch_controller_test"
 "$build/v060_live_patch_controller_test"
+"${cxx[@]}" "${flags[@]}" -Werror -pthread "$test/live_patch_restore_test.cc" \
+    "$cpp/xenia/src/xenia/patcher/live_patch_controller.cc" -o "$build/live_patch_restore_test"
+"$build/live_patch_restore_test"
 "${cxx[@]}" "${flags[@]}" -Werror "$test/v060_pm4_nop_skipper_test.cc" -o "$build/v060_pm4_nop_skipper_test"
 "$build/v060_pm4_nop_skipper_test"
 "${cxx[@]}" "${flags[@]}" -Werror "$test/v060_netplay_session_join_e2e_test.cc" -o "$build/v060_netplay_session_join_e2e_test"
@@ -514,6 +517,13 @@ fi
     "$cpp/xenia/src/xenia/base/utf8.cc" \
     -o "$build/v060_live_sessions_test"
 "$build/v060_live_sessions_test"
+# The profiles as the app lists them, with the online XUID a title is given.
+"${cxx[@]}" "${flags[@]}" -w -DFMT_HEADER_ONLY -pthread "$test/profile_standalone_test.cc" \
+    "$cpp/xenia/src/xenia/kernel/xam/profile_standalone.cc" \
+    "$cpp/xenia/src/xenia/base/string.cc" \
+    "$cpp/xenia/src/xenia/base/utf8.cc" \
+    -o "$build/profile_standalone_test"
+"$build/profile_standalone_test"
 # v0.6.0: gamer pictures read by image ID, within the title's texture.
 "${cxx[@]}" "${flags[@]}" -w "$test/v060_gamerpic_tile_test.cc" \
     -o "$build/v060_gamerpic_tile_test"

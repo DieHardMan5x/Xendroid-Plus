@@ -13,6 +13,7 @@
 #include "xenia/base/string_util.h"
 #include "xenia/kernel/title_id_utils.h"
 #include "xenia/kernel/xam/profile_manager.h"
+#include "xenia/kernel/xam/user_signin_util.h"
 #include "xenia/kernel/xam/xam.h"
 
 namespace xe {
@@ -139,6 +140,7 @@ std::vector<StandaloneProfile> ListStandaloneProfiles(
     profile.country = static_cast<uint32_t>(account.GetCountry());
     profile.has_avatar =
         std::filesystem::exists(profile_dir / "tile_64.png", ec);
+    profile.online_xuid = ResolveAccountOnlineXuid(profile.xuid, account, true);
     profiles.push_back(std::move(profile));
   }
 

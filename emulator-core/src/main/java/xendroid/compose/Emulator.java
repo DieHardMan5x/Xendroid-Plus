@@ -324,6 +324,7 @@ public class Emulator extends xendroid.emulator.Emulator{
         public int language;      // XLanguage
         public int country;       // XOnlineCountry
         public boolean hasAvatar; // tile_64.png present
+        public String onlineXuid; // 16-char uppercase hex: what a title sees while on Xbox Live
     }
 
     /** A pending guest text-entry prompt. */

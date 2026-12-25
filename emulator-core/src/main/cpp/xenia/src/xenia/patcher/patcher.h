@@ -32,8 +32,10 @@ class Patcher {
   ~Patcher();
 
   void ApplyPatch(Memory* memory, const PatchInfoEntry* patch);
+  // |is_dll| is true for DLLs and plugins, which never become the active title.
   void ApplyPatchesForTitle(Memory* memory, const uint32_t title_id,
-                            const std::optional<uint64_t> hash);
+                            const std::optional<uint64_t> hash,
+                            bool is_dll = false);
 
   bool IsAnyPatchApplied() { return is_any_patch_applied_; }
 

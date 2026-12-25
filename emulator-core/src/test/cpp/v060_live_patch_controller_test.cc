@@ -97,6 +97,16 @@ struct FakeHost final : public LivePatchHost {
            static_cast<uint64_t>(guest_addr) + size <= kTextBase + kTextSize;
   }
 
+  xe::patcher::GuestRangeAccess QueryGuestRange(uint32_t guest_addr,
+                                                size_t size) const override {
+    if (!const_cast<FakeHost*>(this)->Resolve(guest_addr, size)) {
+      return xe::patcher::GuestRangeAccess::kUnavailable;
+    }
+    return IsExecutableAddress(guest_addr, size)
+               ? xe::patcher::GuestRangeAccess::kReadOnly
+               : xe::patcher::GuestRangeAccess::kWritable;
+  }
+
   void BeginCodePatchSafepoint() override { ++safepoint_begins; }
   void EndCodePatchSafepoint() override { ++safepoint_ends; }
 
@@ -370,6 +380,89 @@ void TestBootPatchSnapshotAndRevert() {
                     host.data_mem.begin() + 0x500));
 }
 
+void TestModulesKeepTheTitlesCatalog() {
+  constexpr uint32_t kTitle = 0x4D530805u;
+  constexpr uint32_t kOtherTitle = 0x545408A7u;
+  const uint32_t addr = FakeHost::kDataBase + 0x600u;
+  auto cheat = [&](const char* file, uint32_t at) {
+    LivePatchRecord rec;
+    rec.id = std::string(file) + "#0";
+    rec.file_name = file;
+    rec.name = "God Mode";
+    rec.enabled = true;
+    rec.writes = {{at, {0x01}}};
+    return rec;
+  };
+  // What Patcher::ApplyPatchesForTitle does with an enabled patch.
+  auto boot = [](FakeHost& host, LivePatchController& ctrl,
+                 const LivePatchRecord& rec) {
+    uint8_t* p = host.Resolve(rec.writes[0].address, 1);
+    const uint8_t original = *p;
+    *p = 0x01;
+    ctrl.RecordBootAppliedPatch(rec.id, {{rec.writes[0].address, {original}}});
+  };
+
+  // A plugin or DLL without patches loads after the cheat was applied.
+  struct Module {
+    uint32_t title_id;
+    bool is_dll;
+  };
+  for (const Module module : {Module{0, true}, Module{kTitle, true},
+                              Module{kOtherTitle, true}, Module{0, false},
+                              Module{kTitle, false}}) {
+    FakeHost host;
+    LivePatchController ctrl(&host);
+    const uint8_t original = host.data_mem[0x600];
+    assert(original != 0x01);
+    ctrl.RegisterModule(kTitle, false, {cheat("a.patch.toml", addr)});
+    boot(host, ctrl, cheat("a.patch.toml", addr));
+
+    ctrl.RegisterModule(module.title_id, module.is_dll, {});
+    assert(ctrl.active_title_id() == kTitle);
+    assert(ctrl.achievements_tainted_by_cheat());
+    assert(ctrl.OriginalByteSnapshotCount() == 1u);
+    assert(ctrl.ListPatches().size() == 1u);
+    assert(ctrl.ListPatches()[0].applied_live);
+    assert(ctrl.OnMultiplayerSessionStateChanged(
+               MultiplayerSessionKind::kXboxLive) == 1u);
+    assert(host.data_mem[0x600] == original);
+  }
+
+  // The DLLs a title imports finish loading before it does.
+  {
+    FakeHost host;
+    LivePatchController ctrl(&host);
+    const uint8_t original = host.data_mem[0x600];
+    ctrl.RegisterModule(kOtherTitle, true, {cheat("dll.patch.toml", addr)});
+    boot(host, ctrl, cheat("dll.patch.toml", addr));
+    ctrl.RegisterModule(0, true, {});
+    ctrl.RegisterModule(kTitle, false, {});
+    assert(ctrl.active_title_id() == kTitle);
+    assert(ctrl.ListPatches().size() == 1u);
+    // One loaded later adds its patches to the title's.
+    ctrl.RegisterModule(kOtherTitle, true, {cheat("b.patch.toml", addr + 1)});
+    assert(ctrl.active_title_id() == kTitle);
+    assert(ctrl.ListPatches().size() == 2u);
+    ctrl.OnMultiplayerSessionStateChanged(MultiplayerSessionKind::kXboxLive);
+    assert(host.data_mem[0x600] == original);
+  }
+
+  // Another title replaces everything, even without patches of its own.
+  {
+    FakeHost host;
+    LivePatchController ctrl(&host);
+    ctrl.RegisterModule(kTitle, false, {cheat("a.patch.toml", addr)});
+    boot(host, ctrl, cheat("a.patch.toml", addr));
+    ctrl.RegisterModule(kOtherTitle, false, {});
+    assert(ctrl.active_title_id() == kOtherTitle);
+    assert(ctrl.ListPatches().empty());
+    assert(ctrl.OriginalByteSnapshotCount() == 0u);
+    assert(!ctrl.achievements_tainted_by_cheat());
+    assert(ctrl.SerializeListJson().find("\"titleId\":\"545408A7\"") !=
+           std::string::npos);
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -379,6 +472,7 @@ int main() {
   TestAddressConflictDetection();
   TestMultiplayerGuardAndAutoRevert();
   TestBootPatchSnapshotAndRevert();
+  TestModulesKeepTheTitlesCatalog();
   std::printf("v060_live_patch_controller_test: ALL PASSED\n");
   return 0;
 }

@@ -2003,6 +2003,7 @@ static jobjectArray j_list_profiles(JNIEnv* env, jobject self, jstring contentRo
     jfieldID fid_lang = env->GetFieldID(cls, "language", "I");
     jfieldID fid_country = env->GetFieldID(cls, "country", "I");
     jfieldID fid_avatar = env->GetFieldID(cls, "hasAvatar", "Z");
+    jfieldID fid_online = env->GetFieldID(cls, "onlineXuid", "Ljava/lang/String;");
 
     jobjectArray arr = env->NewObjectArray((jsize)profiles.size(), cls, nullptr);
     for (jsize i = 0; i < (jsize)profiles.size(); ++i) {
@@ -2013,6 +2014,8 @@ static jobjectArray j_list_profiles(JNIEnv* env, jobject self, jstring contentRo
         env->SetIntField(obj, fid_lang, (jint)profiles[i].language);
         env->SetIntField(obj, fid_country, (jint)profiles[i].country);
         env->SetBooleanField(obj, fid_avatar, (jboolean)profiles[i].has_avatar);
+        std::string online = fmt::format("{:016X}", profiles[i].online_xuid);
+        env->SetObjectField(obj, fid_online, env->NewStringUTF(online.c_str()));
         env->SetObjectArrayElement(arr, i, obj);
         env->DeleteLocalRef(obj);
     }

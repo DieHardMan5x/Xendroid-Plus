@@ -613,6 +613,16 @@ if (Test-Path $V060LivePatchSrc) {
   $Passed++
 }
 
+$LivePatchRestoreSrc = Join-Path $TestDir "live_patch_restore_test.cc"
+if (Test-Path $LivePatchRestoreSrc) {
+  $LivePatchRestoreExe = Join-Path $BuildDir "live_patch_restore_test.exe"
+  & $Compiler @CommonFlags "-Werror" "-pthread" $LivePatchRestoreSrc (Join-Path $XeniaSrc "xenia\patcher\live_patch_controller.cc") -o $LivePatchRestoreExe
+  if ($LASTEXITCODE -ne 0) { throw "Compile failed for live_patch_restore_test" }
+  & $LivePatchRestoreExe
+  if ($LASTEXITCODE -ne 0) { throw "Test failed: live_patch_restore_test" }
+  $Passed++
+}
+
 foreach ($Entry in @(
   @("v060_pm4_nop_skipper_test", $false, $false),
   @("v060_audio_pacer_exact_test", $false, $true),
@@ -1076,6 +1086,21 @@ if (Test-Path $V060LiveSessionsSrc) {
   if ($LASTEXITCODE -ne 0) { throw "Compile failed for v060_live_sessions_test" }
   & $V060LiveSessionsExe
   if ($LASTEXITCODE -ne 0) { throw "Test failed: v060_live_sessions_test" }
+  $Passed++
+}
+
+# The profiles as the app lists them, with the online XUID a title is given.
+$ProfileStandaloneSrc = Join-Path $TestDir "profile_standalone_test.cc"
+if (Test-Path $ProfileStandaloneSrc) {
+  $ProfileStandaloneExe = Join-Path $BuildDir "profile_standalone_test.exe"
+  & $Compiler @CommonFlags "-w" "-DFMT_HEADER_ONLY" "-pthread" $ProfileStandaloneSrc `
+    (Join-Path $XeniaSrc "xenia\kernel\xam\profile_standalone.cc") `
+    (Join-Path $XeniaSrc "xenia\base\string.cc") `
+    (Join-Path $XeniaSrc "xenia\base\utf8.cc") `
+    -o $ProfileStandaloneExe
+  if ($LASTEXITCODE -ne 0) { throw "Compile failed for profile_standalone_test" }
+  & $ProfileStandaloneExe
+  if ($LASTEXITCODE -ne 0) { throw "Test failed: profile_standalone_test" }
   $Passed++
 }
 

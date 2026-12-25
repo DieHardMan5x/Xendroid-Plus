@@ -2025,6 +2025,11 @@ bool Emulator::SaveToStream(ByteStream* stream) {
         [this](ByteStream* s) { return kernel_state_->Save(s); });
   }
   if (ok) {
+    // A patch switched meanwhile would be saved half applied.
+    std::unique_lock<std::recursive_mutex> live_patch_lock;
+    if (patcher_) {
+      live_patch_lock = patcher_->live_controller().LockGuestMemory();
+    }
     ok = write_section(kXsavSecMemo,
                        [this](ByteStream* s) { return memory_->Save(s); });
   }
@@ -2178,6 +2183,12 @@ bool Emulator::RestoreFromStream(ByteStream* stream) {
     exit_wait_cv_.wait(lock, [this]() { return !in_main_wait_; });
   }
 
+  // Before the global lock, the order in which switching a patch takes them.
+  std::unique_lock<std::recursive_mutex> live_patch_lock;
+  if (patcher_) {
+    live_patch_lock = patcher_->live_controller().LockGuestMemory();
+  }
+
   auto lock = global_critical_region::AcquireDirect();
   kernel_state_->PrepareForRestore();
 
@@ -2216,10 +2227,30 @@ bool Emulator::RestoreFromStream(ByteStream* stream) {
       })) {
     ok = false;
   }
-  if (ok && !restore_section(4, "memory", [this](ByteStream* s) {
-        return memory_->Restore(s);
-      })) {
-    ok = false;
+  if (ok) {
+    // After the kernel section, which can unload and load modules. The switches
+    // are reconciled after a failure too, and before anything translates code
+    // from the restored memory, as RelocateRestoredJitStacks does.
+    if (patcher_) {
+      patcher_->live_controller().BeginMemoryRestore();
+    }
+    ok = restore_section(4, "memory", [this](ByteStream* s) {
+      return memory_->Restore(s);
+    });
+    if (patcher_) {
+      const patcher::MemoryRestoreResult patches =
+          patcher_->live_controller().FinishMemoryRestore(ok);
+      XELOGI(
+          "Emulator::RestoreFromStream: live patches: {} range(s) kept from "
+          "this session, {} reapplied, {} reverted, {} failed; {} patch(es) "
+          "switched off, {} on",
+          patches.session_ranges, patches.reapplied_ranges,
+          patches.reverted_ranges, patches.failed_writes, patches.switched_off,
+          patches.switched_on);
+    }
+  }
+  if (live_patch_lock.owns_lock()) {
+    live_patch_lock.unlock();
   }
   if (ok) {
     stream->set_offset(base_offset +

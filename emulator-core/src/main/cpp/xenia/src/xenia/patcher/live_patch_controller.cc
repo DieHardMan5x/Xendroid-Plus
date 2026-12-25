@@ -19,6 +19,10 @@ namespace patcher {
 
 namespace {
 
+// How many bytes of a patch, none of them common in game data, must turn up in
+// a save state before a match stops looking like the game's own value.
+constexpr size_t kMinTellingBytes = 4;
+
 // Lowercases ASCII bytes and folds common UTF-8 Latin-1 accented letters used
 // in PT-BR and ES into plain ASCII so substring checks match both accented and
 // unaccented patch names/descriptions deterministically without locale issues.
@@ -354,10 +358,59 @@ std::string EscapeJsonString(std::string_view text) {
   return out;
 }
 
+RestoredRangeAction DecideRestoredRange(const RestoredRangeFacts& facts) {
+  if (!facts.patch || !facts.restored) {
+    return RestoredRangeAction::kKeep;
+  }
+  const std::vector<uint8_t>& patch = *facts.patch;
+  const std::vector<uint8_t>& restored = *facts.restored;
+  const bool original_differs = facts.original && *facts.original != patch;
+
+  if (facts.session && facts.session_read_only) {
+    // A module that was loaded again came without the patch.
+    if (facts.patch_active && original_differs &&
+        *facts.session == *facts.original) {
+      return restored == patch ? RestoredRangeAction::kKeep
+                               : RestoredRangeAction::kWritePatch;
+    }
+    return restored == *facts.session ? RestoredRangeAction::kKeep
+                                      : RestoredRangeAction::kWriteSession;
+  }
+
+  // The game may have written its own value here, which only a match with bytes
+  // this session knows rules out.
+  if (!original_differs) {
+    return RestoredRangeAction::kKeep;
+  }
+  if (facts.patch_active) {
+    return restored == *facts.original ? RestoredRangeAction::kWritePatch
+                                       : RestoredRangeAction::kKeep;
+  }
+  const bool load_brought_patch =
+      facts.saved_with_patch && restored == patch &&
+      !(facts.session && *facts.session == patch);
+  return load_brought_patch ? RestoredRangeAction::kWriteOriginal
+                            : RestoredRangeAction::kKeep;
+}
+
+RestoredPatchState DecideRestoredPatchState(const RestoredPatchFacts& facts) {
+  if (facts.was_active) {
+    // A game that had already overwritten the patch before the load leaves the
+    // switch as it was.
+    return !facts.holds_any && facts.session_held_any
+               ? RestoredPatchState::kNotApplied
+               : RestoredPatchState::kUnchanged;
+  }
+  return facts.saved_with_patch && facts.holds_all &&
+                 !facts.session_held_all && facts.revertible
+             ? RestoredPatchState::kApplied
+             : RestoredPatchState::kUnchanged;
+}
+
 LivePatchController::LivePatchController(LivePatchHost* host) : host_(host) {}
 
 void LivePatchController::SetHost(LivePatchHost* host) {
-  std::lock_guard<std::mutex> lk(mutex_);
+  std::lock_guard<std::recursive_mutex> lk(mutex_);
   host_ = host;
 }
 
@@ -390,10 +443,11 @@ void LivePatchController::ResolveRecordMetadata(LivePatchRecord& rec) {
 void LivePatchController::SetCatalog(uint32_t title_id,
                                      std::vector<LivePatchRecord> records,
                                      bool preserve_snapshots) {
-  std::lock_guard<std::mutex> lk(mutex_);
+  std::lock_guard<std::recursive_mutex> lk(mutex_);
   active_title_id_ = title_id;
   if (!preserve_snapshots) {
     original_bytes_.clear();
+    retired_original_bytes_.clear();
     achievements_tainted_by_cheat_ = false;
   }
   for (auto& rec : records) {
@@ -406,10 +460,33 @@ void LivePatchController::SetCatalog(uint32_t title_id,
   records_ = std::move(records);
 }
 
+void LivePatchController::RegisterModule(uint32_t title_id, bool is_dll,
+                                         std::vector<LivePatchRecord> records) {
+  std::lock_guard<std::recursive_mutex> lk(mutex_);
+  const bool is_title = !is_dll && title_id != 0;
+  if (is_title && title_id != active_title_id_) {
+    if (active_title_id_ != 0 || records_.empty()) {
+      SetCatalog(title_id, std::move(records));
+      return;
+    }
+    // The DLLs this title imports finished loading first; keep their patches.
+    active_title_id_ = title_id;
+  }
+  for (size_t i = 0; i < records.size();) {
+    const std::string file_name = records[i].file_name;
+    std::vector<LivePatchRecord> file_records;
+    for (; i < records.size() && records[i].file_name == file_name; ++i) {
+      file_records.push_back(std::move(records[i]));
+    }
+    // No title ID: a DLL's own may differ from the title's.
+    MergeImportedFile(0, file_name, std::move(file_records));
+  }
+}
+
 size_t LivePatchController::MergeImportedFile(
     uint32_t title_id, const std::string& file_name,
     std::vector<LivePatchRecord> new_records) {
-  std::lock_guard<std::mutex> lk(mutex_);
+  std::lock_guard<std::recursive_mutex> lk(mutex_);
   if (active_title_id_ != 0 && title_id != 0 && active_title_id_ != title_id) {
     return 0;
   }
@@ -453,7 +530,7 @@ void LivePatchController::RecordBootAppliedPatch(
     const std::string& patch_id,
     const std::vector<std::pair<uint32_t, std::vector<uint8_t>>>&
         original_chunks) {
-  std::lock_guard<std::mutex> lk(mutex_);
+  std::lock_guard<std::recursive_mutex> lk(mutex_);
   for (const auto& [addr, bytes] : original_chunks) {
     for (size_t i = 0; i < bytes.size(); ++i) {
       const uint32_t byte_addr = addr + static_cast<uint32_t>(i);
@@ -530,8 +607,8 @@ bool LivePatchController::ApplyPatchMemoryLocked(LivePatchRecord& rec) {
     if (w.bytes.empty()) {
       continue;
     }
-    std::vector<uint8_t> cur(w.bytes.size());
-    if (!host_->ReadGuestBytes(w.address, cur.data(), cur.size())) {
+    std::vector<uint8_t> cur;
+    if (!ReadMappedRangeLocked(w, cur)) {
       return false;
     }
     captured.emplace_back(w.address, std::move(cur));
@@ -692,21 +769,356 @@ bool LivePatchController::RevertPatchMemoryLocked(LivePatchRecord& rec) {
     rec.applied_live = false;
     rec.boot_applied = false;
     rec.enabled = false;
-    for (const auto& w : rec.writes) {
-      for (size_t i = 0; i < w.bytes.size(); ++i) {
-        const uint32_t a = w.address + static_cast<uint32_t>(i);
-        if (!AddressCoveredByOtherActiveLocked(a, rec.id)) {
-          original_bytes_.erase(a);
-        }
-      }
-    }
+    RetireOriginalBytesLocked(rec);
   }
   return ok;
 }
 
+void LivePatchController::RetireOriginalBytesLocked(
+    const LivePatchRecord& rec) {
+  for (const auto& w : rec.writes) {
+    for (size_t i = 0; i < w.bytes.size(); ++i) {
+      const uint32_t a = w.address + static_cast<uint32_t>(i);
+      auto it = original_bytes_.find(a);
+      if (it == original_bytes_.end() ||
+          AddressCoveredByOtherActiveLocked(a, rec.id)) {
+        continue;
+      }
+      retired_original_bytes_[a] = it->second;
+      original_bytes_.erase(it);
+    }
+  }
+}
+
+bool LivePatchController::FindOriginalBytesLocked(
+    const LivePatchWrite& write, std::vector<uint8_t>& out) const {
+  out.resize(write.bytes.size());
+  for (size_t i = 0; i < out.size(); ++i) {
+    const uint32_t a = write.address + static_cast<uint32_t>(i);
+    auto it = original_bytes_.find(a);
+    if (it == original_bytes_.end()) {
+      it = retired_original_bytes_.find(a);
+      if (it == retired_original_bytes_.end()) {
+        return false;
+      }
+    }
+    out[i] = it->second;
+  }
+  return true;
+}
+
+bool LivePatchController::ReadMappedRangeLocked(
+    const LivePatchWrite& write, std::vector<uint8_t>& out) const {
+  out.resize(write.bytes.size());
+  return host_->QueryGuestRange(write.address, out.size()) !=
+             GuestRangeAccess::kUnavailable &&
+         host_->ReadGuestBytes(write.address, out.data(), out.size());
+}
+
+bool LivePatchController::ReadRestoredRangeLocked(
+    const LivePatchWrite& write, bool memory_complete,
+    std::vector<uint8_t>& out) const {
+  return (memory_complete || FindSessionRangeLocked(write)) &&
+         ReadMappedRangeLocked(write, out);
+}
+
+const LivePatchController::SessionRange*
+LivePatchController::FindSessionRangeLocked(const LivePatchWrite& write) const {
+  auto it = session_ranges_.find({write.address, write.bytes.size()});
+  return it != session_ranges_.end() ? &it->second : nullptr;
+}
+
+std::unique_lock<std::recursive_mutex> LivePatchController::LockGuestMemory() {
+  std::unique_lock<std::recursive_mutex> lock(mutex_);
+  // Read here because the network code has locks of its own, which the restore
+  // mustn't wait for once it holds the global critical region.
+  restore_mp_kind_ = EffectiveMultiplayerLocked();
+  return lock;
+}
+
+void LivePatchController::BeginMemoryRestore() {
+  std::lock_guard<std::recursive_mutex> lk(mutex_);
+  session_ranges_.clear();
+  memory_restore_pending_ = host_ != nullptr;
+  if (!host_) {
+    return;
+  }
+  for (const auto& rec : records_) {
+    for (const auto& w : rec.writes) {
+      if (w.bytes.empty() || FindSessionRangeLocked(w)) {
+        continue;
+      }
+      SessionRange range;
+      if (!ReadMappedRangeLocked(w, range.bytes)) {
+        continue;
+      }
+      range.read_only = host_->QueryGuestRange(w.address, w.bytes.size()) ==
+                        GuestRangeAccess::kReadOnly;
+      range.executable =
+          host_->IsExecutableAddress(w.address, w.bytes.size());
+      session_ranges_.emplace(std::make_pair(w.address, w.bytes.size()),
+                              std::move(range));
+    }
+  }
+}
+
+size_t LivePatchController::CountTellingBytesLocked(
+    const LivePatchWrite& write) const {
+  const SessionRange* session = FindSessionRangeLocked(write);
+  std::vector<uint8_t> original;
+  const bool original_known = FindOriginalBytesLocked(write, original);
+  size_t count = 0;
+  for (size_t i = 0; i < write.bytes.size(); ++i) {
+    const uint8_t b = write.bytes[i];
+    // Flags, small numbers and masks are full of these.
+    const bool common = b == 0x00 || b == 0x01 || b == 0xFF;
+    count += !common && !(session && session->bytes[i] == b) &&
+             !(original_known && original[i] == b);
+  }
+  return count;
+}
+
+SavedPatchState LivePatchController::FindSavedStateLocked(
+    const LivePatchRecord& rec, bool memory_complete) const {
+  bool holds_all = true;
+  bool code_changed = false;
+  size_t telling_bytes = 0;
+  std::vector<uint8_t> restored;
+  for (const auto& w : rec.writes) {
+    if (w.bytes.empty()) {
+      continue;
+    }
+    if (!ReadRestoredRangeLocked(w, memory_complete, restored)) {
+      holds_all = false;
+      continue;
+    }
+    const bool holds = restored == w.bytes;
+    const SessionRange* session = FindSessionRangeLocked(w);
+    if (session && session->read_only) {
+      // The game can't write here, so this settles it.
+      if (!holds) {
+        return SavedPatchState::kOff;
+      }
+      code_changed |= session->bytes != w.bytes;
+      continue;
+    }
+    holds_all &= holds;
+    if (holds) {
+      telling_bytes += CountTellingBytesLocked(w);
+    }
+  }
+  return holds_all && (code_changed || telling_bytes >= kMinTellingBytes)
+             ? SavedPatchState::kOn
+             : SavedPatchState::kUnknown;
+}
+
+void LivePatchController::ReconcileRestoredRangeLocked(
+    const LivePatchRecord& rec, const LivePatchWrite& write,
+    SavedPatchState saved, bool memory_complete, MemoryRestoreResult& result) {
+  const SessionRange* session = FindSessionRangeLocked(write);
+  std::vector<uint8_t> restored;
+  if (!ReadRestoredRangeLocked(write, memory_complete, restored)) {
+    return;
+  }
+  std::vector<uint8_t> original;
+  const bool original_known = FindOriginalBytesLocked(write, original);
+
+  RestoredRangeFacts facts;
+  facts.patch_active = rec.applied_live;
+  facts.session_read_only = session && session->read_only;
+  facts.patch = &write.bytes;
+  facts.session = session ? &session->bytes : nullptr;
+  facts.restored = &restored;
+  facts.original = original_known ? &original : nullptr;
+  // The game may have changed the patch's other ranges since, so one that is
+  // long enough counts by itself.
+  facts.saved_with_patch =
+      saved == SavedPatchState::kOn ||
+      (saved == SavedPatchState::kUnknown &&
+       CountTellingBytesLocked(write) >= kMinTellingBytes);
+
+  const std::vector<uint8_t>* bytes = nullptr;
+  size_t* count = nullptr;
+  switch (DecideRestoredRange(facts)) {
+    case RestoredRangeAction::kKeep:
+      return;
+    case RestoredRangeAction::kWriteSession:
+      bytes = &session->bytes;
+      count = &result.session_ranges;
+      break;
+    case RestoredRangeAction::kWritePatch:
+      bytes = &write.bytes;
+      count = &result.reapplied_ranges;
+      break;
+    case RestoredRangeAction::kWriteOriginal:
+      bytes = &original;
+      count = &result.reverted_ranges;
+      break;
+  }
+  const bool is_exec =
+      host_->IsExecutableAddress(write.address, bytes->size());
+  if (host_->WriteGuestBytes(write.address, bytes->data(), bytes->size(),
+                             is_exec)) {
+    ++*count;
+  } else {
+    ++result.failed_writes;
+  }
+}
+
+void LivePatchController::ReconcileRestoredSwitchLocked(
+    LivePatchRecord& rec, SavedPatchState saved, bool memory_complete,
+    MemoryRestoreResult& result) {
+  RestoredPatchFacts facts;
+  facts.was_active = rec.applied_live;
+  facts.saved_with_patch = saved == SavedPatchState::kOn;
+  facts.session_held_all = facts.holds_all = facts.revertible = true;
+  bool has_bytes = false;
+  std::vector<uint8_t> now;
+  for (const auto& w : rec.writes) {
+    if (w.bytes.empty()) {
+      continue;
+    }
+    has_bytes = true;
+    const SessionRange* session = FindSessionRangeLocked(w);
+    const bool session_held = session && session->bytes == w.bytes;
+    facts.session_held_any |= session_held;
+    facts.session_held_all &= session_held;
+    facts.revertible &= session != nullptr;
+    const bool holds =
+        ReadRestoredRangeLocked(w, memory_complete, now) && now == w.bytes;
+    facts.holds_any |= holds;
+    facts.holds_all &= holds;
+  }
+  if (!has_bytes) {
+    return;
+  }
+
+  switch (DecideRestoredPatchState(facts)) {
+    case RestoredPatchState::kUnchanged:
+      return;
+    case RestoredPatchState::kNotApplied:
+      rec.applied_live = false;
+      rec.boot_applied = false;
+      // One that needs a restart keeps its choice for the next one.
+      rec.enabled = rec.enabled && rec.requires_restart;
+      RetireOriginalBytesLocked(rec);
+      ++result.switched_off;
+      return;
+    case RestoredPatchState::kApplied:
+      break;
+  }
+
+  if (FindConflictingActiveLocked(rec)) {
+    return;
+  }
+  // The save state was made with the patch on and nothing this session knows
+  // tells its bytes from the game's own, so the switch follows memory. Turning
+  // it off goes back to what the range held before the load.
+  for (const auto& w : rec.writes) {
+    if (w.bytes.empty()) {
+      continue;
+    }
+    const SessionRange* session = FindSessionRangeLocked(w);
+    for (size_t i = 0; i < w.bytes.size(); ++i) {
+      original_bytes_.try_emplace(w.address + static_cast<uint32_t>(i),
+                                  session->bytes[i]);
+    }
+  }
+  rec.applied_live = true;
+  rec.enabled = true;
+  if (rec.effective_category == LivePatchCategory::kCheat) {
+    achievements_tainted_by_cheat_ = true;
+    if (restore_mp_kind_ != MultiplayerSessionKind::kNone &&
+        RevertPatchMemoryLocked(rec)) {
+      return;
+    }
+  }
+  ++result.switched_on;
+}
+
+MemoryRestoreResult LivePatchController::FinishMemoryRestore(
+    bool memory_complete) {
+  std::lock_guard<std::recursive_mutex> lk(mutex_);
+  MemoryRestoreResult result;
+  if (!host_ || !memory_restore_pending_) {
+    return result;
+  }
+  memory_restore_pending_ = false;
+  host_->BeginCodePatchSafepoint();
+
+  std::vector<SavedPatchState> saved;
+  saved.reserve(records_.size());
+  for (const auto& rec : records_) {
+    saved.push_back(FindSavedStateLocked(rec, memory_complete));
+  }
+
+  // Patches that are off go first: one can put back the original bytes that an
+  // alternative to it, which is on, has to replace.
+  for (const bool active : {false, true}) {
+    for (size_t i = 0; i < records_.size(); ++i) {
+      const LivePatchRecord& rec = records_[i];
+      if (rec.applied_live != active) {
+        continue;
+      }
+      for (const auto& w : rec.writes) {
+        if (!w.bytes.empty()) {
+          ReconcileRestoredRangeLocked(rec, w, saved[i], memory_complete,
+                                       result);
+        }
+      }
+    }
+  }
+  for (const bool active : {true, false}) {
+    for (size_t i = 0; i < records_.size(); ++i) {
+      if (records_[i].applied_live == active) {
+        ReconcileRestoredSwitchLocked(records_[i], saved[i], memory_complete,
+                                      result);
+      }
+    }
+  }
+
+  std::atomic_thread_fence(std::memory_order_seq_cst);
+
+  // Code translated from the session's bytes is still right where they are
+  // back. Everywhere else it has to be translated again.
+  std::vector<std::pair<uint64_t, uint64_t>> stale_spans;
+  std::vector<uint8_t> now;
+  for (const auto& rec : records_) {
+    for (const auto& w : rec.writes) {
+      if (w.bytes.empty()) {
+        continue;
+      }
+      const SessionRange* session = FindSessionRangeLocked(w);
+      const bool may_be_code =
+          (session && (session->read_only || session->executable)) ||
+          host_->IsExecutableAddress(w.address, w.bytes.size());
+      if (!may_be_code) {
+        continue;
+      }
+      const bool mapped = ReadRestoredRangeLocked(w, memory_complete, now);
+      if (session && mapped && now == session->bytes) {
+        continue;
+      }
+      stale_spans.emplace_back(
+          w.address, static_cast<uint64_t>(w.address) + w.bytes.size());
+      if (mapped) {
+        // Cache maintenance faults on a page that isn't there anymore.
+        host_->ClearHostInstructionCache(w.address, w.bytes.size());
+      }
+    }
+  }
+  for (const auto& span : CoalesceRanges(std::move(stale_spans))) {
+    host_->InvalidateCodeRange(span.start, span.length);
+  }
+
+  host_->EndCodePatchSafepoint();
+  session_ranges_.clear();
+  return result;
+}
+
 LivePatchOpResult LivePatchController::SetPatchEnabled(
     const std::string& patch_id, bool enabled) {
-  std::lock_guard<std::mutex> lk(mutex_);
+  std::lock_guard<std::recursive_mutex> lk(mutex_);
   LivePatchOpResult result;
   if (patch_id.empty()) {
     result.status = LivePatchStatus::kInvalidInput;
@@ -851,13 +1263,13 @@ size_t LivePatchController::RevertAllActiveCheatsLocked() {
 }
 
 size_t LivePatchController::DisableAllLiveCheats() {
-  std::lock_guard<std::mutex> lk(mutex_);
+  std::lock_guard<std::recursive_mutex> lk(mutex_);
   return RevertAllActiveCheatsLocked();
 }
 
 size_t LivePatchController::OnMultiplayerSessionStateChanged(
     MultiplayerSessionKind kind) {
-  std::lock_guard<std::mutex> lk(mutex_);
+  std::lock_guard<std::recursive_mutex> lk(mutex_);
   forced_mp_kind_ = kind;
   if (kind == MultiplayerSessionKind::kNone) {
     return 0;
@@ -866,7 +1278,7 @@ size_t LivePatchController::OnMultiplayerSessionStateChanged(
 }
 
 size_t LivePatchController::RevertAllLivePatches() {
-  std::lock_guard<std::mutex> lk(mutex_);
+  std::lock_guard<std::recursive_mutex> lk(mutex_);
   size_t reverted = 0;
   for (auto it = records_.rbegin(); it != records_.rend(); ++it) {
     if (!it->applied_live) {
@@ -882,20 +1294,22 @@ size_t LivePatchController::RevertAllLivePatches() {
     }
   }
   original_bytes_.clear();
+  retired_original_bytes_.clear();
   return reverted;
 }
 
 void LivePatchController::Reset() {
-  std::lock_guard<std::mutex> lk(mutex_);
+  std::lock_guard<std::recursive_mutex> lk(mutex_);
   records_.clear();
   original_bytes_.clear();
+  retired_original_bytes_.clear();
   active_title_id_ = 0;
   forced_mp_kind_ = MultiplayerSessionKind::kNone;
   achievements_tainted_by_cheat_ = false;
 }
 
 std::vector<LivePatchSnapshot> LivePatchController::ListPatches() const {
-  std::lock_guard<std::mutex> lk(mutex_);
+  std::lock_guard<std::recursive_mutex> lk(mutex_);
   const MultiplayerSessionKind mp = EffectiveMultiplayerLocked();
   std::vector<LivePatchSnapshot> out;
   out.reserve(records_.size());
@@ -933,7 +1347,7 @@ std::string LivePatchController::SerializeListJson() const {
   MultiplayerSessionKind mp = MultiplayerSessionKind::kNone;
   bool tainted = false;
   {
-    std::lock_guard<std::mutex> lk(mutex_);
+    std::lock_guard<std::recursive_mutex> lk(mutex_);
     title_id = active_title_id_;
     mp = EffectiveMultiplayerLocked();
     tainted = achievements_tainted_by_cheat_;
@@ -980,22 +1394,22 @@ std::string LivePatchController::SerializeListJson() const {
 }
 
 uint32_t LivePatchController::active_title_id() const {
-  std::lock_guard<std::mutex> lk(mutex_);
+  std::lock_guard<std::recursive_mutex> lk(mutex_);
   return active_title_id_;
 }
 
 bool LivePatchController::achievements_tainted_by_cheat() const {
-  std::lock_guard<std::mutex> lk(mutex_);
+  std::lock_guard<std::recursive_mutex> lk(mutex_);
   return achievements_tainted_by_cheat_;
 }
 
 size_t LivePatchController::OriginalByteSnapshotCount() const {
-  std::lock_guard<std::mutex> lk(mutex_);
+  std::lock_guard<std::recursive_mutex> lk(mutex_);
   return original_bytes_.size();
 }
 
 size_t LivePatchController::ActivePatchCount() const {
-  std::lock_guard<std::mutex> lk(mutex_);
+  std::lock_guard<std::recursive_mutex> lk(mutex_);
   size_t count = 0;
   for (const auto& rec : records_) {
     if (rec.applied_live) {
