@@ -8,6 +8,7 @@ Object.assign(NOTES, {
   cminstall: ['app', 'Instalar um pacote CON, LIVE ou PIRS: o app confere de qual jogo ele é e o que é, confere o espaço livre antes e pergunta antes de substituir. Um jogo inteiro (XBLA, GoD) é copiado para a primeira pasta de jogos.'],
   cmrecent: ['app', 'Pacotes encontrados em Downloads e nas pastas de conteúdo, com as subpastas; os que ainda não foram instalados vêm primeiro.'],
   cmfolders: ['app', '“Criar pastas padrão”, no assistente, acrescenta XenDroid/TU e XenDroid/DLC como pastas de conteúdo.'],
+  cmloose: ['app', 'Ligado, o jogo lê os DLCs e atualizações direto da pasta, sem copiar para dentro do app.'],
   cmex: ['sim', 'Pacotes, tamanhos, datas e espaço livre são exemplos.'],
   dgsess: ['app', 'Cada vez que o app abre, a sessão anterior vira um ZIP de logs (guarda 4, de 1 a 16, em Configurações). Compartilhar gera uma cópia limpa; os logs no aparelho ficam como estão.'],
   dgstatus: ['app', 'Como cada sessão terminou: normalmente, encerrada pelo Android, com falha ou ainda rodando.'],
@@ -38,6 +39,9 @@ const CI_FILES = [
   { f: 'Halo 4 - DLC de exemplo.con', gid: '4D530919', type: 'dlc', mb: 880, name: 'DLC de exemplo', folder: 'DLC' },
   { f: 'Jogo arcade de exemplo', gid: null, type: 'game', mb: 46, name: 'Jogo arcade de exemplo', folder: '' },
 ];
+/* pastas com “Usar direto daqui” ligado (content_loose_dirs); desligado por padrão */
+const CM_LOOSE = new Set();
+action('cmf-loose', el => { const p = el.dataset.v; if (!CM_LOOSE.delete(p)) CM_LOOSE.add(p); render(); });
 const CM_FOLDERS = ['/storage/emulated/0/XenDroid/TU', '/storage/emulated/0/XenDroid/DLC'];
 const isInstalled = f => f.gid && CONTENT.some(c => c.gid === f.gid && c.name === f.name);
 const CI = { busy: null, timer: 0 };
@@ -47,18 +51,18 @@ function cmItemRow(c, showGame) {
 }
 function cmAllHTML() {
   const games = GAMES.filter(g => CONTENT.some(c => c.gid === g.id)), total = CONTENT.reduce((s, c) => s + c.mb, 0);
-  if (!CONTENT.length) return `<div class="empty">Nenhum DLC ou title update instalado ainda. <button class="link" data-act="sec" data-key="content" data-v="install" data-k="cm-none-inst">Instalar</button></div>`;
+  if (!CONTENT.length) return `<div class="empty">Nenhum DLC ou atualização de título instalado ainda. <button class="link" data-act="sec" data-key="content" data-v="install" data-k="cm-none-inst">Instalar</button></div>`;
   return `<p class="note" style="margin-bottom:10px" data-note="cmex">${CONTENT.length} ${CONTENT.length === 1 ? 'pacote' : 'pacotes'} · ${mbFmt(total)} em ${games.length} ${games.length === 1 ? 'jogo' : 'jogos'}. O que você remover vai para a lixeira; o jogo deixa de vê-lo na próxima abertura.</p>
-    <div class="stack" data-note="cmall">${games.map(g => { const items = CONTENT.filter(c => c.gid === g.id); return `<section class="card"><div class="cg-h">${coverHTML(g)}<div style="flex:1;min-width:0"><b>${esc(g.name)}</b><small>${items.filter(c => c.type === 'dlc').length} DLC · ${items.some(c => c.type === 'tu') ? items.find(c => c.type === 'tu').name : 'sem title update'} · ${mbFmt(items.reduce((s, c) => s + c.mb, 0))}</small></div><button class="btn sm ghost" data-act="go" data-v="content" data-p="${g.id}" data-k="cg-${g.id}">Abrir</button></div><div class="list">${items.map(c => cmItemRow(c)).join('')}</div></section>`; }).join('')}</div>`;
+    <div class="stack" data-note="cmall">${games.map(g => { const items = CONTENT.filter(c => c.gid === g.id); return `<section class="card"><div class="cg-h">${coverHTML(g)}<div style="flex:1;min-width:0"><b>${esc(g.name)}</b><small>${items.filter(c => c.type === 'dlc').length} DLC · ${items.some(c => c.type === 'tu') ? items.find(c => c.type === 'tu').name : 'sem atualização de título'} · ${mbFmt(items.reduce((s, c) => s + c.mb, 0))}</small></div><button class="btn sm ghost" data-act="go" data-v="content" data-p="${g.id}" data-k="cg-${g.id}">Abrir</button></div><div class="list">${items.map(c => cmItemRow(c)).join('')}</div></section>`; }).join('')}</div>`;
 }
 function cmListHTML(g, type) {
   const items = CONTENT.filter(c => c.gid === g.id && c.type === type);
-  if (!items.length) return `<p class="note">${type === 'dlc' ? 'Nenhum DLC instalado.' : 'Nenhuma title update instalada.'}</p>`;
+  if (!items.length) return `<p class="note">${type === 'dlc' ? 'Nenhum DLC instalado.' : 'Nenhuma atualização de título instalada.'}</p>`;
   return `<div class="card" data-note="cmtabs"><div class="list">${items.map(c => cmItemRow(c)).join('')}</div></div>`;
 }
 function cmTrashHTML(g) {
   const used = trashUsed(), list = CONTENT_TRASH.filter(t => !g || t.gid === g.id);
-  return `<div class="stack" data-note="cmtrash"><section class="card usage"><div class="row"><b>Lixeira: ${mbFmt(used)} de ${TRASH_LIMIT}</b><button class="btn sm ghost" data-act="cm-empty" data-k="cm-empty"${CONTENT_TRASH.length ? '' : ' disabled'}>Esvaziar</button></div><span class="bar${used / TRASH_QUOTA > .8 ? ' warn' : ''}"><i style="width:${Math.min(100, used / TRASH_QUOTA * 100).toFixed(1)}%"></i></span><p class="note">DLC e title updates removidos ficam aqui até você restaurar ou apagar de vez. Nada é apagado sozinho. A lixeira vale para todos os jogos.</p></section>
+  return `<div class="stack" data-note="cmtrash"><section class="card usage"><div class="row"><b>Lixeira: ${mbFmt(used)} de ${TRASH_LIMIT}</b><button class="btn sm ghost" data-act="cm-empty" data-k="cm-empty"${CONTENT_TRASH.length ? '' : ' disabled'}>Esvaziar</button></div><span class="bar${used / TRASH_QUOTA > .8 ? ' warn' : ''}"><i style="width:${Math.min(100, used / TRASH_QUOTA * 100).toFixed(1)}%"></i></span><p class="note">DLC e atualizações de título removidas ficam aqui até você restaurar ou apagar de vez. Nada é apagado sozinho. A lixeira vale para todos os jogos.</p></section>
     <section class="card">${list.length ? `<div class="list">${list.map((t, i) => drow({ icon: t.type === 'tu' ? 'download' : 'box', t: esc(t.name), s: `${typeName(t.type)} · ${t.size || mbFmt(t.mb)} · removido em ${t.removed}${g ? '' : ' · ' + esc(GBY[t.gid].name)}`, acts: `<button class="btn sm" data-act="cm-restore" data-v="${CONTENT_TRASH.indexOf(t)}" data-k="ct-r-${i}">Restaurar</button><button class="btn sm ghost" data-act="cm-purge" data-v="${CONTENT_TRASH.indexOf(t)}" data-k="ct-p-${i}">Apagar de vez</button>` })).join('')}</div>` : `<p class="note">${g ? 'Nada deste jogo está na lixeira.' : 'A lixeira está vazia.'}</p>`}</section></div>`;
 }
 function cmInstallHTML() {
@@ -68,9 +72,9 @@ function cmInstallHTML() {
   const desc = f => f.type === 'game' ? `Jogo · ${mbFmt(f.mb)} · vai para a biblioteca${where(f)}` : `${typeName(f.type)} · ${esc(GBY[f.gid].name)} · ${mbFmt(f.mb)}${where(f)}`;
   const nIn = folder => CI_FILES.filter(f => f.folder === folder).length, pk = n => `${n} ${n === 1 ? 'pacote' : 'pacotes'}`;
   return `<div class="grid2"><div class="col">
-      <section class="card" data-note="cminstall"><h3>${ic('plus', 15)} Instalar um pacote</h3><ol class="ci-steps"><li>Escolha o arquivo do pacote (CON, LIVE ou PIRS).</li><li>${g ? 'O app confere se é DLC ou title update deste jogo.' : 'O app confere de qual jogo ele é e o que é: DLC, title update, um jogo inteiro.'}</li><li>${g ? 'Ele vai para a pasta de conteúdo e vale na próxima vez que o jogo abrir.' : 'Ele vai para a pasta de conteúdo e vale na próxima vez que o jogo abrir; um jogo inteiro vai para a sua biblioteca.'}</li></ol><div class="row"><button class="btn sm primary" data-act="ci-pick" data-k="ci-pick">${ic('folder', 15)} Escolher arquivo…</button><span class="note">Livre: 41,2 GB</span></div></section>
+      <section class="card" data-note="cminstall"><h3>${ic('plus', 15)} Instalar um pacote</h3><ol class="ci-steps"><li>Escolha o arquivo do pacote (CON, LIVE ou PIRS).</li><li>${g ? 'O app confere se é DLC ou atualização de título deste jogo.' : 'O app confere de qual jogo ele é e o que é: DLC, atualização de título, um jogo inteiro.'}</li><li>${g ? 'Ele vai para a pasta de conteúdo e vale na próxima vez que o jogo abrir.' : 'Ele vai para a pasta de conteúdo e vale na próxima vez que o jogo abrir; um jogo inteiro vai para a sua biblioteca.'}</li></ol><div class="row"><button class="btn sm primary" data-act="ci-pick" data-k="ci-pick">${ic('folder', 15)} Escolher arquivo…</button><span class="note">Livre: 41,2 GB</span></div></section>
       <section class="card" data-note="cmfolders"><h3>${ic('folder', 15)} Pastas de conteúdo</h3><p class="note">Atualizações e DLC são procurados nestas pastas e em todas as pastas dentro delas, além de Downloads.</p>
-        <div class="list">${drow({ icon: 'download', t: 'Downloads', s: pk(nIn('')) })}${CM_FOLDERS.map(p => drow({ icon: 'folder', t: esc(p.split('/').pop()), s: `${esc(shownPath(p))} · ${pk(nIn(p.split('/').pop()))}`, acts: `<button class="ibtn" data-act="toast" data-msg="No app, a pasta deixa de ser procurada; os arquivos ficam onde estão." aria-label="Remover" data-k="cmf-${esc(p)}">${ic('x', 16)}</button>` })).join('')}</div>
+        <div class="list">${drow({ icon: 'download', t: 'Downloads', s: pk(nIn('')) })}${CM_FOLDERS.map(p => drow({ icon: 'folder', t: esc(p.split('/').pop()), s: `${esc(shownPath(p))} · ${pk(nIn(p.split('/').pop()))}${CM_LOOSE.has(p) ? ' · Vale na próxima abertura do jogo' : ''}`, acts: `<span class="cm-loose" data-note="cmloose">Usar direto daqui <button class="tg" role="switch" aria-checked="${CM_LOOSE.has(p)}" data-act="cmf-loose" data-v="${esc(p)}" data-k="cml-${esc(p)}" aria-label="Usar direto daqui"></button></span><button class="ibtn" data-act="toast" data-msg="No app, a pasta deixa de ser procurada; os arquivos ficam onde estão." aria-label="Remover" data-k="cmf-${esc(p)}">${ic('x', 16)}</button>` })).join('')}</div>
         <div class="row"><button class="btn sm" data-act="cmf-add" data-k="cmf-add">${ic('plus', 15)} Adicionar pasta</button></div></section></div>
     <section class="card" data-note="cmrecent"><h3>${ic('box', 15)} Pacotes encontrados</h3>${found.length ? `<div class="list">${found.map(f => { const i = CI_FILES.indexOf(f), on = isInstalled(f); return drow({ icon: f.type === 'game' ? 'gamepad' : f.type === 'tu' ? 'download' : 'box', t: `<span style="overflow-wrap:anywhere">${esc(f.f)}</span>${on ? ' <span class="badge ok">Instalado</span>' : ''}`, s: desc(f), acts: `<button class="btn sm${on ? ' ghost' : ''}" data-act="ci-file" data-v="${i}" data-k="ci-f${i}">${on ? 'Instalar de novo' : 'Instalar'}</button>` }); }).join('')}</div>` : `<p class="note">${g ? 'Nenhum pacote deste jogo em Downloads nem nas suas pastas de conteúdo.' : 'Nenhum pacote de conteúdo em Downloads nem nas suas pastas de conteúdo.'}</p>`}
       <div class="row"><button class="btn sm ghost" data-act="toast" data-msg="Procurando em Downloads e nas suas pastas de conteúdo… (simulação)" data-k="ci-again">${ic('refresh', 15)} Procurar de novo</button></div></section></div>
@@ -124,7 +128,7 @@ screen('content', {
     const g = S.route.p.gid ? GBY[S.route.p.gid] : null;
     if (g) {
       const n = t => CONTENT.filter(c => c.gid === g.id && c.type === t).length, nt = CONTENT_TRASH.filter(t => t.gid === g.id).length;
-      return sectioned({ key: 'content-g', title: `Conteúdo · ${g.name}`, sub: `${g.id} · ${n('dlc')} DLC · ${n('tu') ? 'com title update' : 'sem title update'}`, csub: `${n('dlc')} DLC`, plainSub: true, head: `<span style="width:40px;flex:none">${coverHTML(g)}</span>`, art: art(g), dyn: dynVars(g), icon: 'box', sections: [
+      return sectioned({ key: 'content-g', title: `Conteúdo · ${g.name}`, sub: `${g.id} · ${n('dlc')} DLC · ${n('tu') ? 'com atualização de título' : 'sem atualização de título'}`, csub: `${n('dlc')} DLC`, plainSub: true, head: `<span style="width:40px;flex:none">${coverHTML(g)}</span>`, art: art(g), dyn: dynVars(g), icon: 'box', sections: [
         { id: 'dlc', t: 'DLC', icon: 'box', n: n('dlc') || '', title: 'DLC', body: () => cmListHTML(g, 'dlc') },
         { id: 'tu', t: 'Atualizações', icon: 'download', n: n('tu') || '', title: 'Atualizações de título', body: () => cmListHTML(g, 'tu') },
         { id: 'trash', t: 'Lixeira', icon: 'trash', n: nt || '', title: 'Lixeira', body: () => cmTrashHTML(g) },

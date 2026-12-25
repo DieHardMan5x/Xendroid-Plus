@@ -3,6 +3,9 @@
 'use strict';
 
 Object.assign(NOTES, {
+  teop: ['app', 'Cada controle pode ter a própria opacidade; sem uma, vale a global.'],
+  ptfamily: ['app', 'A família do controle é detectada pelo fabricante e produto; os ícones podem ser trocados à mão, a mesma opção do menu do jogo.'],
+  ptround: ['app', 'Gire o analógico até o fim em toda a volta: com 90% dos setores visitados aparece o erro de circularidade.'],
   ctlhub: ['app', 'Controles é uma área do app: toque, controles físicos, vibração e giroscópio e telefones, com as ferramentas de mapeamento, editor de toque, teste e celular como controle.'],
   slots: ['app', 'Quem joga como P1 a P4, na ordem do primeiro botão apertado. Sem controle, o P1 são os controles de toque.'],
   touchone: ['app', 'Um interruptor só para os controles de toque; um jogo pode mudar isso na própria ficha.'],
@@ -252,6 +255,11 @@ screen('keymap', {
 
 /* ---------- editor de toque ---------- */
 const TE = { work: null, sel: null, snap: true, group: false, perGame: false, collapsed: false, cOpen: false, undo: [], dirty: false };
+/* grade do editor (EditorGrid): passos no lado menor; Livre não alinha */
+const TE_CELLS = { fine: 28, standard: 20, wide: 12 };
+const TE_GRIDS = [['fine', 'Fina'], ['standard', 'Padrão'], ['wide', 'Ampla'], ['free', 'Livre']];
+/* opacidade por controle: null = a global; 15% a 100% em passos de 5 (ControlOpacity) */
+const teOpacity = (own, d) => clamp((own != null ? own : Math.round(touchOp() * 100)) + d, 15, 100);
 const TE_GROUPS = [['lt', 'lb'], ['rt', 'rb'], ['back', 'start']];
 const teFromGame = () => { const p = S.stack[S.stack.length - 1]; return !!p && p.name === 'ingame'; };
 const teOr = () => isPortrait() ? 'port' : 'land';
@@ -259,7 +267,7 @@ const teList = () => TE.work[teOr()];
 const teGroup = id => TE.group ? (TE_GROUPS.find(g => g.includes(id)) || [id]) : [id];
 function teInit() { if (!TE.work) { TE.work = JSON.parse(JSON.stringify(TOUCH_LAYOUT)); for (const o of ['land', 'port']) TE.work[o].forEach(e => { if (e.s == null) e.s = 1; if (e.dz == null) e.dz = e.k === 'dpad' ? 33 : e.k === 'stick' ? 0 : null; }); TE.undo = []; TE.dirty = false; } }
 function teSnap() { TE.undo.push(JSON.stringify(TE.work)); if (TE.undo.length > 40) TE.undo.shift(); }
-function teGrid() { const s = document.getElementById('screen'), w = s.clientWidth, h = s.clientHeight, cell = Math.min(w, h) / 20; return [Math.max(2, Math.round(w / cell)), Math.max(2, Math.round(h / cell))]; }
+function teGrid() { const s = document.getElementById('screen'), w = s.clientWidth, h = s.clientHeight, cell = Math.min(w, h) / (TE_CELLS[TE.grid] || 20); return [Math.max(2, Math.round(w / cell)), Math.max(2, Math.round(h / cell))]; }
 function teSnapTo(id) {
   const [gx, gy] = teGrid(), l = teList(), e = l.find(x => x.id === id);
   const nx = clamp(Math.round(e.x / 100 * gx), 1, gx - 1) / gx * 100, ny = clamp(Math.round(e.y / 100 * gy), 1, gy - 1) / gy * 100, dx = nx - e.x, dy = ny - e.y;
@@ -268,9 +276,12 @@ function teSnapTo(id) {
 function teMove(dx, dy) { const [gx, gy] = teGrid(), l = teList(); teSnap(); for (const gid of teGroup(TE.sel)) { const o = l.find(x => x.id === gid); o.x = clamp(o.x + dx * 100 / gx, 2, 98); o.y = clamp(o.y + dy * 100 / gy, 2, 98); } TE.dirty = true; render(); }
 function teInspector() {
   const e = teList().find(x => x.id === TE.sel); if (!e) return '';
+  const op = e.op != null ? Math.round(e.op * 100) : null;
   const g = teGroup(e.id).filter(x => x !== e.id).map(id => teList().find(x => x.id === id).t);
   return `<aside class="te-insp card tight" data-note="teinsp"><header><b>${esc(e.t)}</b><button class="ibtn" style="width:30px;height:30px" data-act="te-sel" data-v="" data-k="te-insp-x" aria-label="Fechar">${ic('x', 16)}</button></header>
     <div class="te-r"><span>Tamanho</span><span class="stp"><button data-act="te-size" data-d="-10" data-k="te-s-" aria-label="Menor">${ic('minus', 15)}</button><b>${Math.round(e.s * 100)}%</b><button data-act="te-size" data-d="10" data-k="te-s+" aria-label="Maior">${ic('plus', 15)}</button></span></div>
+    <div class="te-r" data-note="teop"><span>Opacidade</span><span class="stp"><button data-act="te-op" data-d="-5" data-k="te-op-" aria-label="Menos opaco">${ic('minus', 15)}</button><b>${op == null ? 'Global' : op + '%'}</b><button data-act="te-op" data-d="5" data-k="te-op+" aria-label="Mais opaco">${ic('plus', 15)}</button></span></div>
+    ${op == null ? '' : '<div class="te-r"><span></span><button class="link" data-act="te-op" data-d="0" data-k="te-opg">Usar a global</button></div>'}
     ${e.dz != null ? `<div class="te-r"><span>Zona morta</span><span class="stp"><button data-act="te-dz" data-d="-5" data-k="te-dz-" aria-label="Menos zona morta">${ic('minus', 15)}</button><b>${e.dz}%</b><button data-act="te-dz" data-d="5" data-k="te-dz+" aria-label="Mais zona morta">${ic('plus', 15)}</button></span></div>` : ''}
     <div class="te-r"><span>Visível</span><button class="tg" role="switch" aria-checked="${e.vis !== false}" data-act="te-vis" data-k="te-vis" aria-label="Visível"></button></div>
     ${g.length ? `<p class="note">Com Grupo, move e muda de tamanho junto com ${g.map(esc).join(', ')}.</p>` : ''}</aside>`;
@@ -280,9 +291,9 @@ function teBar() {
   const o = teOr(), g = curGame();
   return `<div class="te-bar" data-note="tebar">
     <div class="seg" role="group" aria-label="Orientação"><button data-act="te-orient" data-v="land" aria-pressed="${o === 'land'}" data-k="te-land">Paisagem</button><button data-act="te-orient" data-v="port" aria-pressed="${o === 'port'}" data-k="te-port">Retrato</button></div>
-    <button class="chip" data-act="te-snapt" aria-pressed="${TE.snap}" data-k="te-snap">Alinhar à grade</button>
+    <button class="chip" data-act="te-grid" aria-pressed="${TE.grid !== 'free'}" data-k="te-snap">Alinhar à grade: ${TE_GRIDS.find(x => x[0] === (TE.grid || 'standard'))[1]}</button>
     <button class="chip" data-act="te-group" aria-pressed="${TE.group}" data-k="te-group">Grupo</button>
-    ${teFromGame() ? `<button class="chip" data-act="te-pergame" aria-pressed="${TE.perGame}" data-k="te-pg">Só ${esc(g.name)}</button>` : ''}
+    ${teFromGame() ? `<span class="badge${TE.perGame ? ' acc' : ''}">${TE.perGame ? `Só para ${esc(g.name)}` : 'Todos os jogos'}</span><button class="chip" data-act="te-pergame" data-k="te-pg">${TE.perGame ? 'Copiar de todos os jogos' : 'Personalizar este jogo'}</button>${TE.perGame ? '<button class="chip" data-act="te-useall" data-k="te-all">Voltar para todos os jogos</button>' : ''}` : ''}
     <span class="sepv"></span>
     <button class="ibtn" data-act="te-undo" data-k="te-undo" data-note="teundo" aria-label="Desfazer" title="Desfazer"${TE.undo.length ? '' : ' disabled'}>${ic('reset', 17)}</button>
     <button class="btn sm ghost" data-act="modal" data-v="te-layouts" data-k="te-lp">Layouts</button>
@@ -297,11 +308,13 @@ function teBar() {
 action('te-sel', el => { TE.sel = el.dataset.v || null; render(); });
 action('te-size', el => { const e = teList().find(x => x.id === TE.sel); if (!e) return; teSnap(); const s = clamp(Math.round(e.s * 100 + Number(el.dataset.d)), 50, 300) / 100; for (const gid of teGroup(e.id)) teList().find(x => x.id === gid).s = s; TE.dirty = true; render(); });
 action('te-dz', el => { const e = teList().find(x => x.id === TE.sel); if (!e || e.dz == null) return; teSnap(); const [a, b] = e.k === 'dpad' ? [15, 60] : [0, 50]; e.dz = clamp(e.dz + Number(el.dataset.d), a, b); TE.dirty = true; render(); });
+action('te-op', el => { const e = teList().find(x => x.id === TE.sel); if (!e) return; teSnap(); const d = Number(el.dataset.d), next = d ? teOpacity(e.op != null ? Math.round(e.op * 100) : null, d) / 100 : null; for (const gid of teGroup(e.id)) teList().find(x => x.id === gid).op = next; TE.dirty = true; render(); });
 action('te-vis', () => { const e = teList().find(x => x.id === TE.sel); if (!e) return; teSnap(); e.vis = e.vis === false; TE.dirty = true; render(); });
 action('te-orient', el => { if (S.orient === el.dataset.v) return; S.full = false; S.orient = el.dataset.v; persist(); fit(); render(); });
-action('te-snapt', () => { TE.snap = !TE.snap; render(); });
+action('te-grid', () => { const i = TE_GRIDS.findIndex(x => x[0] === (TE.grid || 'standard')); TE.grid = TE_GRIDS[(i + 1) % TE_GRIDS.length][0]; TE.snap = TE.grid !== 'free'; render(); });
 action('te-group', () => { TE.group = !TE.group; render(); });
-action('te-pergame', () => { TE.perGame = !TE.perGame; toast(TE.perGame ? `Editando o layout só de ${curGame().name}` : 'Editando o layout compartilhado'); });
+action('te-pergame', () => { teSnap(); TE.perGame = true; TE.dirty = true; toast(`Editando o layout só de ${curGame().name}`); });
+action('te-useall', () => { TE.perGame = false; toast('Editando o layout compartilhado'); });
 action('te-undo', () => { if (!TE.undo.length) return; TE.work = JSON.parse(TE.undo.pop()); TE.dirty = true; render(); });
 action('te-reset', () => { teSnap(); TE.work[teOr()] = JSON.parse(JSON.stringify(TOUCH_DEFAULT[teOr()])).map(e => Object.assign(e, { s: 1, dz: e.k === 'dpad' ? 33 : e.k === 'stick' ? 0 : null })); TE.dirty = true; toast('Layout de fábrica nesta orientação; Desfazer volta'); });
 action('te-collapse', () => { if (isC()) TE.cOpen = !TE.cOpen; else TE.collapsed = !TE.collapsed; render(); });
@@ -364,7 +377,7 @@ screen('touchedit', {
 });
 
 /* ---------- teste de controles ---------- */
-const PT = { src: 'demo', seen: {}, raf: 0, t0: 0, holdB: 0, gyro: [0, 0, 0] };
+const PT = { src: 'demo', seen: {}, round: {}, raf: 0, t0: 0, holdB: 0, gyro: [0, 0, 0] };
 const PT_CHECK = ['A', 'B', 'X', 'Y', 'LB', 'RB', 'LT', 'RT', 'L3', 'R3', 'Start', 'Back', '↑', '↓', '←', '→'];
 const PT_PD = { A: 'A', B: 'B', X: 'X', Y: 'Y', LB: 'LB', RB: 'RB', LT: 'LT', RT: 'RT', L3: 'L3', R3: 'R3', Start: 'START', Back: 'BACK', '↑': 'UP', '↓': 'DOWN', '←': 'LEFT', '→': 'RIGHT' };
 const PT_STD = ['A', 'B', 'X', 'Y', 'LB', 'RB', 'LT', 'RT', 'Back', 'Start', 'L3', 'R3', '↑', '↓', '←', '→'];
@@ -389,18 +402,34 @@ function ptInput(p, t) {
   return { pressed, lx: Math.cos(t * 1.3) * r, ly: Math.sin(t * 1.3) * r, rx: k ? Math.sin(t * .9) * .85 : .04, ry: k ? Math.cos(t * .7) * .5 : -.03, lt: Math.max(0, Math.sin(t * 1.7)), rt: Math.max(0, Math.sin(t * 1.7 + 2.2)), gyro: p.gyro ? [Math.sin(t * 2) * .41, Math.cos(t * 1.4) * .22, Math.sin(t * .8) * .09] : null };
 }
 const n2 = v => (v < 0 ? '−' : '') + Math.abs(v).toFixed(2).replace('.', DEC);
+/* circularidade (StickCircularity.kt): 36 setores, mostra o erro com 90% visitados */
+const PT_SECTORS = 36;
+const PT_GLYPHS = [['auto', 'Automático'], ['xbox', 'Xbox'], ['playstation', 'PlayStation']];
+let PT_GLYPH = 'auto';
+function ptRound(p, side, x, y) {
+  const all = PT.round[p.id] = PT.round[p.id] || { l: [], r: [] }, list = all[side], r = Math.hypot(x, y);
+  if (r > .5) { const i = Math.floor((Math.atan2(y, x) / (2 * Math.PI) + 1) * PT_SECTORS) % PT_SECTORS; list[i] = Math.max(list[i] || 0, r); }
+  const seen = list.filter(v => v != null);
+  if (seen.length < PT_SECTORS * .9) return { text: `Gire o analógico: ${Math.round(seen.length / PT_SECTORS * 100)}%`, tone: '' };
+  const err = seen.reduce((s, v) => s + Math.abs(v - 1), 0) / seen.length * 100;
+  return { text: `Circularidade ${err.toFixed(1).replace('.', DEC)}%`, tone: err <= 8 ? 'ok' : err <= 15 ? 'warn' : 'err' };
+}
+action('pt-glyph', el => { PT_GLYPH = el.dataset.v; render(); });
+action('pt-round-reset', el => { delete PT.round[el.dataset.v]; });
 function ptCardHTML(p) {
   const dl = dzOf('left'), dr = dzOf('right'), opts = PT.src === 'real' ? [] : [['', 'padrão'], ['off', 'desligada'], ['low', 'baixa'], ['medium', 'média'], ['high', 'alta']];
   return `<section class="card pt" data-pad="${p.id}">
     <div class="pt-h"><div><b>${esc(p.name)}</b><small>${p.vidpid} · ${p.src.join(', ')}</small></div><span class="badge acc">Num jogo aberto agora: P${padSlot(p) >= 0 ? padSlot(p) + 1 : 1}</span></div>
+    <div class="row" data-note="ptfamily"><span class="note">Família: ${/dualsense|playstation|054c/i.test(p.name + p.vidpid) ? 'PlayStation' : 'Xbox'}</span><span class="sp"></span><span class="note">Ícones dos botões</span><div class="seg" role="group" aria-label="Ícones dos botões">${PT_GLYPHS.map(([v, t]) => `<button data-act="pt-glyph" data-v="${v}" aria-pressed="${PT_GLYPH === v}" data-k="ptg-${p.id}-${v}">${t}</button>`).join('')}</div></div>
     <div class="pt-grid">
       <div>${padDraw({ cls: 'test', pad: p.id })}<div class="pt-checks" data-note="ptcheck">${PT_CHECK.map(n => `<span class="chip" data-ck="${n}">${n}</span>`).join('')}</div></div>
       <div class="stack" style="gap:12px">
         <div class="pt-sticks" data-note="ptstick"><div class="pt-stick" data-st="l" style="--dz:${dl}"><i class="dz"></i><i class="dot"></i><span>Esquerdo</span></div><div class="pt-stick" data-st="r" style="--dz:${dr}"><i class="dz"></i><i class="dot"></i><span>Direito</span></div><div class="pt-read" data-rd="1"></div></div>
+        <div class="row" data-note="ptround"><span class="badge" data-rn="l"></span><span class="badge" data-rn="r"></span><button class="btn sm ghost" data-act="pt-round-reset" data-v="${p.id}" data-k="ptrr-${p.id}">${ic('reset', 14)} Zerar circularidade</button></div>
         <div style="margin-top:12px"><div class="pt-trig"><span>LT</span><span class="bar"><i data-tg="lt" style="width:0"></i></span><span data-tv="lt">0,00</span></div><div class="pt-trig" style="margin-top:6px"><span>RT</span><span class="bar"><i data-tg="rt" style="width:0"></i></span><span data-tv="rt">0,00</span></div></div>
         <div class="pt-dz" data-note="ptdz"><b>Zona morta do core</b>${['left', 'right'].map(s => `<span>${s === 'left' ? 'Esquerdo' : 'Direito'}</span><span class="stp"><button data-act="step" data-key="HID.${s}_stick_deadzone_percentage" data-d="-1" aria-label="Menos zona morta, ${s === 'left' ? 'esquerdo' : 'direito'}" data-k="ptdz-${p.id}-${s}-">${ic('minus', 14)}</button><b>${esc(label(DEF[`HID.${s}_stick_deadzone_percentage`], globalOf(`HID.${s}_stick_deadzone_percentage`)))}</b><button data-act="step" data-key="HID.${s}_stick_deadzone_percentage" data-d="1" aria-label="Mais zona morta, ${s === 'left' ? 'esquerdo' : 'direito'}" data-k="ptdz-${p.id}-${s}+">${ic('plus', 14)}</button></span>`).join('')}</div>
         ${p.gyro ? `<div class="pt-read" data-gy="1">Giroscópio: mova o controle</div>` : ''}
-        ${p.motor ? `<div class="row" data-note="ptrumble"><button class="btn sm" data-act="pt-rumble" data-v="${p.id}" data-k="ptr-${p.id}"${PT.src === 'real' ? ' disabled' : ''}>Vibração no jogo: ${p.rumble ? RUMBLE_T[p.rumble].toLowerCase() : `padrão (menu do jogo)`}</button><button class="btn sm ghost" data-act="pt-vib" data-v="${p.id}" data-k="ptv-${p.id}"${padRumble(p) === 'off' ? ' disabled' : ''}>${ic('vibrate', 15)} Vibrar 0,3 s</button></div>` : `<p class="note">O Android não informa motor de vibração.</p>`}
+        ${p.motor ? `<div class="row" data-note="ptrumble"><button class="btn sm" data-act="pt-rumble" data-v="${p.id}" data-k="ptr-${p.id}"${PT.src === 'real' ? ' disabled' : ''}>Vibração no jogo: ${p.rumble ? RUMBLE_T[p.rumble].toLowerCase() : `padrão (menu do jogo)`}</button>${[['l', 'Motor esquerdo (grave)'], ['r', 'Motor direito (agudo)'], ['', 'Os dois']].map(([m, t]) => `<button class="btn sm ghost" data-act="pt-vib" data-v="${p.id}" data-k="ptv-${p.id}${m}"${padRumble(p) === 'off' ? ' disabled' : ''}>${ic('vibrate', 15)} ${t}</button>`).join('')}</div>` : `<p class="note">O Android não informa motor de vibração.</p>`}
       </div>
     </div></section>`;
 }
@@ -420,6 +449,11 @@ function ptFrame() {
     const sl = card.querySelector('[data-st="l"]'), sr = card.querySelector('[data-st="r"]');
     if (sl) { sl.style.setProperty('--x', s.lx.toFixed(3)); sl.style.setProperty('--y', s.ly.toFixed(3)); sl.style.setProperty('--dz', dl); sl.classList.toggle('dead', Math.hypot(s.lx, s.ly) < dl); }
     if (sr) { sr.style.setProperty('--x', s.rx.toFixed(3)); sr.style.setProperty('--y', s.ry.toFixed(3)); sr.style.setProperty('--dz', dr); sr.classList.toggle('dead', Math.hypot(s.rx, s.ry) < dr); }
+    for (const [side, x, y, name] of [['l', s.lx, s.ly, 'Esquerdo'], ['r', s.rx, s.ry, 'Direito']]) {
+      const out = card.querySelector(`[data-rn="${side}"]`); if (!out) continue;
+      const res = ptRound(p, side, x, y);
+      out.textContent = `${name}: ${res.text}`; out.className = 'badge ' + res.tone;
+    }
     const st = card.querySelectorAll('.pd-b.stick'); if (st[0]) { st[0].style.setProperty('--x', s.lx.toFixed(3)); st[0].style.setProperty('--y', s.ly.toFixed(3)); } if (st[1]) { st[1].style.setProperty('--x', s.rx.toFixed(3)); st[1].style.setProperty('--y', s.ry.toFixed(3)); }
     const rd = card.querySelector('[data-rd]'); if (rd) rd.innerHTML = `O jogo recebe<br>E ${n2(gv(s.lx, dl))}; ${n2(gv(s.ly, dl))}<br>D ${n2(gv(s.rx, dr))}; ${n2(gv(s.ry, dr))}`;
     for (const k of ['lt', 'rt']) { const bar = card.querySelector(`[data-tg="${k}"]`), tv = card.querySelector(`[data-tv="${k}"]`), pb = card.querySelector(`.pd-b[data-pd="${k.toUpperCase()}"]`); if (bar) bar.style.width = (s[k] * 100).toFixed(1) + '%'; if (tv) tv.textContent = n2(s[k]) + (s[k] > .5 ? ' (apertado)' : ''); if (pb) pb.style.setProperty('--v', s[k].toFixed(3)); }

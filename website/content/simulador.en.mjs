@@ -12,6 +12,11 @@ export const SIM_GROUP_TITLES_EN = [
 ];
 
 export const SIM_SCREENS_EN = {
+  multiplayer: {
+    what: 'The Multiplayer hub in three tabs: Xbox Live (your account and the open rooms), System Link (Create Room as the main action, invite and local network, with manual codes and advanced options collapsed) and Network (NAT test and a check of what could break a match).',
+    where: 'In the rail, Multiplayer.',
+    c: 'Same tabs in the vertical menu; LB/RB switch tabs.',
+  },
   library: {
     what: 'Your game library. In touch mode: a cover grid in three sizes, search by name or Title ID, sorting, filters always in view and, in landscape, the selected game\'s panel with Play and the quick settings. In controller mode: a cover carousel with tabs switched by LB and RB and the color taken from the cover.',
     where: 'The app\'s home screen; in the rail, Games.',

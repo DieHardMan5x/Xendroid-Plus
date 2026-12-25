@@ -3,6 +3,7 @@
 
 Object.assign(NOTES, {
   pfcards: ['app', 'Perfis com avatar, gamertag, idioma, região e quem é o ativo (P1). Um perfil chamado “XenDroid” é criado quando não existe nenhum.'],
+  pflive: ['app', 'Cada perfil mostra o estado do Xbox Live: pronto, com o XUID online mascarado; em System Link; ou offline, com o botão para ligar.'],
   pfsaves: ['app', 'Quanto cada perfil guarda e em quais jogos, com atalho para os saves de cada um.'],
   pfslots: ['app', 'Quem entra como P1 a P4: o ativo é o P1; P2 a P4 são escolhidos aqui, um perfil por jogador. Vale na próxima abertura.'],
   pfask: ['app', 'Com mais de um perfil, a biblioteca pode perguntar quem joga antes de cada jogo (“Jogar como”).'],
@@ -24,10 +25,18 @@ const pfSlot = n => PROFILES.find(p => p.slot === n);
 const LANGS = DEF['Console.user_language'].o, REGIONS = DEF['Console.user_country'].o;
 const gamesOfProfile = x => Object.keys(SAVES).filter(gid => SAVES[gid].some(s => s.xuid === x));
 function pfStatus(p) { return p.active ? 'Ativo · P1' : p.slot ? `Entra como P${p.slot}` : ''; }
+/* o mesmo estado do LivePill (ProfilesScreen.kt); o XUID online é inventado e sempre mascarado */
+function pfLive(p) {
+  if (NET.mode === 2) return `<div class="row" data-note="pflive"><button class="badge ok pf-live" data-act="toast" data-msg="XUID online copiado" data-k="pl-${p.xuid}" title="Copiar XUID online">Xbox Live pronto · <span class="mono">0009••••••••${p.xuid.slice(-4)}</span></button></div>`;
+  if (NET.mode === 1) return '<div class="row" data-note="pflive"><span class="badge warn">System Link / LAN</span></div>';
+  return `<div class="row" data-note="pflive"><span class="badge">Offline</span><button class="btn sm" data-act="pf-live" data-k="pl-${p.xuid}">${ic('globe', 14)} Ativar Xbox Live</button></div>`;
+}
+action('pf-live', () => { NET.mode = 2; render(); });
 function pfCardHTML(p) {
   const g = gamesOfProfile(p.xuid);
   return `<article class="pf-card ${p.active ? 'on' : ''}">
     <div class="pf-top">${avatarImg(p, 'avatar-l')}<div><b>${esc(p.tag)}</b>${pfStatus(p) ? `<span class="badge ${p.active ? 'acc' : ''}">${pfStatus(p)}</span>` : ''}<small>${p.xuid}</small></div><span class="sp"></span><button class="ibtn" style="align-self:flex-start" data-act="pf-trash" data-v="${p.xuid}" data-k="pt-${p.xuid}" aria-label="Mandar ${esc(p.tag)} para a lixeira" title="Mandar para a lixeira">${ic('trash', 17)}</button></div>
+    ${pfLive(p)}
     <dl class="kv"><dt>Idioma · região</dt><dd>${esc(p.lang)} · ${esc(p.region)}</dd><dt>Saves</dt><dd>${p.games} ${p.games === 1 ? 'jogo' : 'jogos'} · ${p.files} arquivos · ${p.mb} MB</dd></dl>
     <div class="row">${p.active ? '' : `<button class="btn sm" data-act="pf-active" data-v="${p.xuid}" data-k="pa-${p.xuid}">Tornar ativo</button>`}<button class="btn sm ghost" data-act="pf-edit" data-v="${p.xuid}" data-k="pe-${p.xuid}">Editar</button><button class="btn sm ghost" data-act="pf-saves" data-v="${p.xuid}" data-k="ps-${p.xuid}"${g.length ? '' : ' disabled'} data-note="pfsaves">${ic('save', 14)} Saves</button></div>
   </article>`;

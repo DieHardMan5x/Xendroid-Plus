@@ -87,7 +87,7 @@ let ready = false;
 function guideHTML() {
   if (!S.guide) return '';
   const p = activeProfile();
-  const items = [['library', 'Biblioteca', 'grid'], ['content', 'Conteúdo', 'box'], ['profiles', 'Perfis', 'user'], ['controls', 'Controles', 'gamepad'], ['drivers', 'Drivers', 'chip'], ['settings', 'Configurações', 'gear'], ['diagnostics', 'Diagnóstico', 'bug'], ['compare', 'Comparar execuções', 'ab'], ['about', 'Sobre', 'info']];
+  const items = [['library', 'Biblioteca', 'grid'], ['content', 'Conteúdo', 'box'], ['profiles', 'Perfis', 'user'], ['controls', 'Controles', 'gamepad'], ...(SCREENS.multiplayer ? [['multiplayer', 'Multiplayer', 'wifi']] : []), ['drivers', 'Drivers', 'chip'], ['settings', 'Configurações', 'gear'], ['diagnostics', 'Diagnóstico', 'bug'], ['compare', 'Comparar execuções', 'ab'], ['about', 'Sobre', 'info']];
   return `<div class="scrim" data-act="guide"></div><nav class="guide" aria-label="Menu" data-note="guide">
     <div class="gh2">${avatarImg(p, '')}<div><b>${esc(p.tag)}</b><small>Ativo · P1</small></div></div>
     <ul class="menu" style="list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:2px">${items.map(([v, t, i], n) => `<li><button class="c-mi" style="width:100%" data-act="guide-go" data-v="${v}" data-k="gd-${v}"${n === 0 ? ' data-autofocus' : ''}>${ic(i, 19)}${t}</button></li>`).join('')}</ul>
