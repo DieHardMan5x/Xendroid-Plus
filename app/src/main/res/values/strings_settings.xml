@@ -283,6 +283,8 @@
     <string name="st_d_vulkan_vulkan_msaa_4x_as_2x2">Maps Xbox 360 4x MSAA targets onto 2x2 layout where mobile tile GPUs save bandwidth and GMEM space with minimal visual difference.</string>
     <string name="st_t_vulkan_vulkan_adreno_bcenabler">Adreno proprietary BCn enabler</string>
     <string name="st_d_vulkan_vulkan_adreno_bcenabler">Unlocks hardware BCn compressed texture formats on Qualcomm proprietary Adreno Vulkan drivers that hide them in capability queries.</string>
+    <string name="st_t_vulkan_vulkan_mali_direct_icd">Direct Mesa driver (Mali, experimental)</string>
+    <string name="st_d_vulkan_vulkan_mali_direct_icd">Opens a PanVK driver without the Android Vulkan loader when it refuses the file. Verify the driver on the Drivers screen first. Not tested on a device yet. If no frame appears, the game uses the system driver.</string>
     <string name="st_t_vulkan_vulkan_memexport_batch">Batch GPU memory exports</string>
     <string name="st_d_vulkan_vulkan_memexport_batch">Coalesces consecutive Xenos memexport writes into fewer barriers and host-visible flushes.</string>
     <string name="st_t_gpu_spirv_forward_jump_segments">Segment SPIR-V forward jumps</string>
@@ -297,6 +299,8 @@
     <string name="st_d_vulkan_vulkan_shader_object">Uses VK_EXT_shader_object when supported by the driver to bind compiled shaders directly without monolithic graphics pipelines.</string>
     <string name="st_t_vulkan_vulkan_graphics_pipeline_library">Graphics pipeline library (GPL)</string>
     <string name="st_d_vulkan_vulkan_graphics_pipeline_library">Uses VK_EXT_graphics_pipeline_library when supported to link precompiled vertex, fragment and state subsets with near-zero stutter.</string>
+    <string name="st_t_gpu_vulkan_pipeline_binary">Per-pipeline cache (experimental)</string>
+    <string name="st_d_gpu_vulkan_pipeline_binary">Stores each compiled pipeline on its own, without GPL. The first start recompiles all.</string>
     <string name="st_t_gpu_vulkan_fable2_float24_depth">Float24 depth precision fix (Fable II)</string>
     <string name="st_d_gpu_vulkan_fable2_float24_depth">Enforces exact 20e4 float24 depth rounding needed to prevent Z-fighting and shadow corruption in Fable II and Unreal Engine 3 titles.</string>
     <string name="st_t_vulkan_vulkan_tight_render_area">Tight render pass area</string>

@@ -138,5 +138,19 @@
     <string name="xd_drv_eff_ran">A última sessão rodou no driver escolhido.</string>
     <string name="drv_probe_passed">%1$s verificado (Vulkan %2$s)</string>
     <string name="drv_probe_failed">Driver recusado no teste Vulkan: %1$s</string>
+    <string name="xd_drv_direct_unchecked">Driver não verificado. Até ele passar, os jogos podem usar o driver do sistema.</string>
+    <string name="xd_drv_direct_unchecked_game">%1$s não foi verificado. Até passar, %2$s pode usar o driver do sistema.</string>
+    <plurals name="xd_drv_direct_unchecked_games">
+        <item quantity="one">%1$s não foi verificado. Até passar, %2$d jogo pode usar o driver do sistema.</item>
+        <item quantity="other">%1$s não foi verificado. Até passar, %2$d jogos podem usar o driver do sistema.</item>
+    </plurals>
+    <string name="xd_drv_common_unchecked">Este driver só foi testado com a opção do Mali. Sem ela, os jogos podem não abrir.</string>
+    <string name="xd_drv_common_unchecked_game">%1$s só foi testado com a opção do Mali. Sem ela, %2$s pode não abrir.</string>
+    <plurals name="xd_drv_common_unchecked_games">
+        <item quantity="one">%1$s só foi testado com a opção do Mali. Sem ela, %2$d jogo pode não abrir.</item>
+        <item quantity="other">%1$s só foi testado com a opção do Mali. Sem ela, %2$d jogos podem não abrir.</item>
+    </plurals>
+    <string name="xd_drv_direct_check">Verificar driver</string>
+    <string name="xd_drv_checking">Verificando um driver…</string>
     <string name="drv_suggested_gpu">Sugerido para %1$s</string>
 </resources>

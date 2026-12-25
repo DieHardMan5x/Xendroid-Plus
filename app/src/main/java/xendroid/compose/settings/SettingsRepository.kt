@@ -55,6 +55,13 @@ class SettingsRepository(private val store: ConfigStore) {
     @Synchronized
     fun ensureOpen() { if (live == null) open() }
 
+    /** Drops the open copy, after saving its edits, and opens the file as other screens left it. */
+    @Synchronized
+    fun readAgain() {
+        flushAndClose()
+        ensureOpen()
+    }
+
     private fun handle(): ConfigHandle {
         ensureOpen()
         return checkNotNull(live) { "SettingsRepository not open()ed" }

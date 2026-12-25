@@ -36,6 +36,7 @@ object SettingsSchema {
             // accepts -1 (auto), but a 0..5 slider is the intended UX.
             i("Vulkan", "vulkan_pipeline_creation_threads", "Pipeline creation threads", 4, 0, 5),
             Action("Vulkan", "vulkan_lib_path", "Custom Vulkan driver", "", desc("vulkan_lib_path")),
+            b("Vulkan", "vulkan_mali_direct_icd", "Direct Mesa driver (Mali, experimental)", false),
             b("Vulkan", "adrenotools_force_max_clocks", "Force max GPU clocks (adrenotools)", false),
             // Redesign: the core's own cvars the app now shows (vulkan_instance.cc, the Vulkan backend).
             i("Vulkan", "adrenotools_turbo_reassert_seconds", "Request max GPU clocks again every (s)", 5, 0, 30),
@@ -64,6 +65,7 @@ object SettingsSchema {
             b("Vulkan", "vulkan_tight_render_area", "Tight TBDR render area from dirty/scissor bounds", true),
             b("Vulkan", "vulkan_shader_object", "Shader objects (VK_EXT_shader_object)", false),
             b("Vulkan", "vulkan_graphics_pipeline_library", "Graphics pipeline library (VK_EXT_GPL)", true),
+            b("GPU", "vulkan_pipeline_binary", "Per-pipeline cache (VK_KHR_pipeline_binary)", false),
             l("Vulkan", "vulkan_android_present_divisor", "Swapchain size divisor", "0",
                 "0" to "Auto", "1" to "Native panel", "2" to "Half (÷2)", "3" to "Third (÷3)"),
             b("Vulkan", "vulkan_force_api_1_1", "Force Vulkan 1.1 compatibility profile", false),

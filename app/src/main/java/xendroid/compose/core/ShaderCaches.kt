@@ -50,6 +50,8 @@ object CacheBudgetStore {
  * (gpu/shader_storage.h, vulkan_pipeline_cache.cc): shaders/shareable/<ID>.xsh (the guest's
  * shader microcode), shaders/shareable/<ID>.fsi|fbo.vk.xpso (pipeline descriptions) and
  * shaders/local/<ID>.vk.bin, with other drivers' copies kept aside as <ID>.<tag>.vk.bin.
+ * With GPU|vulkan_pipeline_binary the pipelines are in shaders/local/<ID>.pbin instead, which
+ * only the core writes and compacts, before the game starts; <ID>.rest.vk.bin has the others.
  * Clearing removes only those files: they are rebuilt on the next start. The guest's own
  * cache partitions (cache0/cache1) and saves (content/) are never touched.
  */

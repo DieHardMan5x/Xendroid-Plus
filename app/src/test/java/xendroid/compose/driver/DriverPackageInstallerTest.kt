@@ -31,6 +31,25 @@ class DriverPackageInstallerTest {
         assertNotEquals(first.library.parent, second.library.parent)
         assertArrayEquals(elf(1), first.library.readBytes())
     }
+    @Test fun aPackageCannotBringAPassOfTheDirectRoute() {
+        val archive = folder.newFile().also { f ->
+            ZipOutputStream(f.outputStream()).use {
+                it.putNextEntry(ZipEntry("libvulkan.so")); it.write(elf(1)); it.closeEntry()
+                it.putNextEntry(ZipEntry("libvulkan.so.direct_ok")); it.write("v1 128 0 6.1\n".toByteArray()); it.closeEntry()
+            }
+        }
+        val root = folder.newFolder()
+        assertThrows(IllegalArgumentException::class.java) { DriverPackageInstaller(root).install(archive) }
+        assertFalse(root.listFiles()!!.any { it.isDirectory })
+    }
+    @Test fun installingAgainTakesThePassOfTheDirectRouteAway() {
+        val installer = DriverPackageInstaller(folder.newFolder())
+        val archive = zip(elf(1))
+        val first = installer.install(archive)
+        assertTrue(DirectDriverApproval.approve(first.library, "6.1"))
+        assertEquals(first.library, installer.install(archive).library)
+        assertFalse(DirectDriverApproval.fileFor(first.library).exists())
+    }
     @Test fun wrongAbiDigestAndUnsafeMetadataCannotInstall() {
         for (archive in listOf(zip(elf(1).apply { this[18] = 62 }), zip(elf(1), "../libvulkan.so"))) {
             val root = folder.newFolder()

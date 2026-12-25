@@ -12,6 +12,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 class SettingsViewModel(
     private val repo: SettingsRepository,
@@ -33,6 +35,8 @@ class SettingsViewModel(
     private val _gameValues = MutableStateFlow<Map<String, Map<String, String>>>(emptyMap())
     val gameValues: StateFlow<Map<String, Map<String, String>>> = _gameValues.asStateFlow()
 
+    private val gameReads = Mutex()
+
     init { load() }
 
     /** Reads the games' own values again (after one of them changed). */
@@ -40,10 +44,13 @@ class SettingsViewModel(
         val index = gameIndex ?: return
         viewModelScope.launch(Dispatchers.IO) {
             // Read through the native config: load it first, as load() does.
-            runCatching { EmulatorRuntime.ensureLoaded(); index.read() }.onSuccess { _gameValues.value = it }
+            runCatching { EmulatorRuntime.ensureLoaded(); readGames(index) }
                 .onFailure { Log.w("SettingsViewModel", "Reading the games' own settings failed", it) }
         }
     }
+
+    /** One at a time: a read that started before a change must not land after the one that saw it. */
+    private suspend fun readGames(index: GameOverridesIndex) = gameReads.withLock { _gameValues.value = index.read() }
 
     /** Removes a game's whole own-settings file (all custom settings, schema or in-game only) and
      *  refreshes the summary. Returns the previous file text for Undo, or null when there was none. */
@@ -52,7 +59,7 @@ class SettingsViewModel(
         return withContext(Dispatchers.IO) {
             EmulatorRuntime.ensureLoaded()
             val before = index.clear(titleId) ?: return@withContext null
-            _gameValues.value = runCatching { index.read() }.getOrDefault(_gameValues.value)
+            runCatching { readGames(index) }
             before
         }
     }
@@ -72,7 +79,7 @@ class SettingsViewModel(
         withContext(Dispatchers.IO) {
             EmulatorRuntime.ensureLoaded()
             index.restore(titleId, previous)
-            runCatching { index.read() }.onSuccess { _gameValues.value = it }
+            runCatching { readGames(index) }
         }
     }
 
@@ -94,7 +101,24 @@ class SettingsViewModel(
         reloadGameValues()
     }
 
-    private fun reloadAll() {
+    /**
+     * The values as the file has them now, for a screen that decides something by them: an open copy
+     * doesn't see what other screens saved, and the drawer keeps this model while they are used.
+     * False when the file can't be read; the values stay.
+     */
+    suspend fun readAgain(): Boolean = withContext(Dispatchers.IO) {
+        runCatching {
+            EmulatorRuntime.ensureLoaded()
+            synchronized(repo) { repo.readAgain(); reloadAll() }
+            _ready.value = true
+            _error.value = null
+        }.onFailure { fail(it) }.isSuccess
+    }
+
+    // Under the lock of the repository: a flush can't close the copy halfway, and an older read
+    // can't land after a newer one.
+    private fun reloadAll() = synchronized(repo) {
+        repo.ensureOpen()
         _values.value = SettingsSchema.allSettings.associate { it.key to repo.valueOf(it) }
     }
 
@@ -103,7 +127,7 @@ class SettingsViewModel(
     }
 
     private fun change(s: Setting, edit: () -> Unit) {
-        runCatching { edit(); refreshKey(s) }.onFailure { fail(it) }
+        runCatching { synchronized(repo) { edit(); refreshKey(s) } }.onFailure { fail(it) }
     }
     override fun onBoolChanged(s: Setting.Bool, v: Boolean) = change(s) { repo.setBool(s, v) }
     override fun onIntChanged(s: Setting.IntRange, v: Int) = change(s) { repo.setInt(s, v) }

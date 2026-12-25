@@ -1,5 +1,6 @@
 package xendroid.compose.settings
 
+import xendroid.compose.driver.DirectDriverProbe
 import android.content.Context
 import androidx.core.content.edit
 
@@ -91,6 +92,7 @@ object SettingCatalog {
                 warning = Warning.NEEDS_MAX_CLOCKS),
             e("Vulkan|vulkan_pipeline_creation_threads", A),
             e("Vulkan|vulkan_graphics_pipeline_library", A),
+            e("GPU|vulkan_pipeline_binary", A, isNew = true),
             e("Vulkan|vulkan_shader_object", A),
             e("Vulkan|vulkan_memexport_batch", A),
             e("Vulkan|vulkan_tight_render_area", A),
@@ -190,6 +192,7 @@ object SettingCatalog {
         ),
         SettingGroup.DRIVER to listOf(
             e("Vulkan|vulkan_lib_path", E),
+            e("Vulkan|vulkan_mali_direct_icd", A, isNew = true),
             e("Vulkan|vulkan_xclipse_bc_transcode", A),
             e("Vulkan|vulkan_adreno_bcenabler", A),
             e("Vulkan|turnip_debug", X),
@@ -307,7 +310,7 @@ object SettingCatalog {
 
     /** [group]'s settings shown at [level], in screen order. */
     fun settings(group: SettingGroup, level: SettingLevel = SettingLevel.ALL): List<Setting> =
-        order.getValue(group).filter { it.level <= level }.mapNotNull { SettingsSchema.byKey[it.key] }
+        order.getValue(group).filter { it.level <= level && DirectDriverProbe.showsSetting(it.key) }.mapNotNull { SettingsSchema.byKey[it.key] }
 
     /** All settings shown at [level], group by group. */
     fun settings(level: SettingLevel): List<Setting> = groups.flatMap { settings(it, level) }

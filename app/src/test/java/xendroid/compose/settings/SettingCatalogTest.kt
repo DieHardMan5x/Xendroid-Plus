@@ -5,6 +5,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import xendroid.compose.driver.DirectDriverProbe
 
 /** The redesign's groups and levels (docs/ui-redesign/bc): every setting placed once, sensibly. */
 class SettingCatalogTest {
@@ -25,11 +26,13 @@ class SettingCatalogTest {
         val x = SettingCatalog.settings(SettingLevel.ALL).toSet()
         assertTrue(a.containsAll(e))
         assertTrue(x.containsAll(a))
-        assertEquals(SettingsSchema.allSettings.size, x.size)
+        // The JVM is no Mali phone, where one more setting is listed.
+        assertEquals(SettingsSchema.allSettings.count { DirectDriverProbe.showsSetting(it.key) }, x.size)
+        assertFalse(x.any { it.key == "Vulkan|vulkan_mali_direct_icd" })
     }
 
-    @Test fun thirty_six_new_cvars_and_two_new_values() {
-        assertEquals(36, SettingCatalog.newCount)
+    @Test fun new_cvars_and_two_new_values() {
+        assertEquals(38, SettingCatalog.newCount)
         assertEquals(2, SettingCatalog.newOptionCount)
         listOf("GPU|gpu_texture_lod_bias", "Vulkan|vulkan_android_present_divisor").forEach { key ->
             val meta = SettingCatalog.meta(key)

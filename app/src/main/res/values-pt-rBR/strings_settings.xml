@@ -283,6 +283,8 @@
     <string name="st_d_vulkan_vulkan_msaa_4x_as_2x2">Mapeia alvos MSAA 4x do Xbox 360 em arranjo 2x2 para economizar banda e memória de tiles nas GPUs móveis com diferença visual mínima.</string>
     <string name="st_t_vulkan_vulkan_adreno_bcenabler">Ativar BCn nativo na Adreno</string>
     <string name="st_d_vulkan_vulkan_adreno_bcenabler">Habilita formatos comprimidos BCn por hardware em drivers proprietários Qualcomm Adreno que ocultam o suporte nas consultas Vulkan.</string>
+    <string name="st_t_vulkan_vulkan_mali_direct_icd">Driver Mesa direto (Mali, experimental)</string>
+    <string name="st_d_vulkan_vulkan_mali_direct_icd">Abre o driver PanVK sem o carregador Vulkan do Android quando ele recusa o arquivo. Antes, verifique o driver na tela Drivers. Ainda não testado em aparelho. Se nenhum quadro aparecer, o jogo usa o driver do sistema.</string>
     <string name="st_t_vulkan_vulkan_memexport_batch">Agrupar exportações de memória da GPU</string>
     <string name="st_d_vulkan_vulkan_memexport_batch">Agrupa escritas consecutivas de memexport do Xenos em menos barreiras e sincronizações com a CPU.</string>
     <string name="st_t_gpu_spirv_forward_jump_segments">Segmentar saltos à frente em SPIR-V</string>
@@ -297,6 +299,8 @@
     <string name="st_d_vulkan_vulkan_shader_object">Usa VK_EXT_shader_object quando suportado pelo driver para vincular shaders compilados diretamente sem pipelines monolíticos.</string>
     <string name="st_t_vulkan_vulkan_graphics_pipeline_library">Biblioteca de pipelines gráficos (GPL)</string>
     <string name="st_d_vulkan_vulkan_graphics_pipeline_library">Usa VK_EXT_graphics_pipeline_library quando suportado para ligar subconjuntos pré-compilados de shaders e estados quase sem engasgos.</string>
+    <string name="st_t_gpu_vulkan_pipeline_binary">Cache por pipeline (experimental)</string>
+    <string name="st_d_gpu_vulkan_pipeline_binary">Guarda cada pipeline compilado à parte, sem usar GPL. A primeira abertura recompila tudo.</string>
     <string name="st_t_gpu_vulkan_fable2_float24_depth">Precisão de profundidade float24 (Fable II)</string>
     <string name="st_d_gpu_vulkan_fable2_float24_depth">Aplica o arredondamento exato float24 20e4 necessário para evitar cintilação de profundidade e sombras quebradas em Fable II e jogos Unreal Engine 3.</string>
     <string name="st_t_vulkan_vulkan_tight_render_area">Área justa de renderização</string>

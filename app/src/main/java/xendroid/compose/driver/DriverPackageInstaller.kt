@@ -38,12 +38,19 @@ class DriverPackageInstaller(private val root: File) {
             val existing = ArchiveFiles.resolve(root, hash)
             if (existing.isDirectory) {
                 val installed = runCatching { verifiedInstallation(existing, hash) }.getOrNull()
-                if (installed != null) return InstalledDriver(installed, hash, !expectedSha256.isNullOrEmpty())
+                if (installed != null) {
+                    // Installed again: the direct route has to be checked again.
+                    DirectDriverApproval.revoke(installed)
+                    return InstalledDriver(installed, hash, !expectedSha256.isNullOrEmpty())
+                }
             }
             val stage = Files.createTempDirectory(root.toPath(), ".install-").toFile()
             try {
                 val extracted = ArchiveFiles.unpack(archive, stage, limits, checkCancelled)
-                require(extracted.none { it.name == marker }) { "Reserved driver metadata" }
+                // Neither the file list nor a pass of the direct route may come from the package.
+                require(extracted.none { it.name == marker || it.name.endsWith(DirectDriverApproval.SUFFIX) }) {
+                    "Reserved driver metadata"
+                }
                 val meta = File(stage, "meta.json").takeIf { it.isFile }
                     ?: extracted.singleOrNull { it.name == "meta.json" }
                 val library = if (meta != null) {
