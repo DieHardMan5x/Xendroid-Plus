@@ -49,7 +49,6 @@
     <string name="x360_compare">comparar sessões</string>
     <string name="x360_user_data">dados do usuário</string>
     <string name="x360_app_updates">atualizações do app</string>
-    <string name="x360_time_played">tempo jogado</string>
     <string name="x360_turn_off">sair do app</string>
     <string name="x360_about">sobre</string>
     <string name="x360_system">sistema</string>
@@ -65,7 +64,6 @@
     <string name="x360_signed_in">%1$s conectado</string>
     <string name="x360_played">%1$s de jogo</string>
     <string name="x360_profile_line">%1$s · %2$s</string>
-    <string name="x360_play">jogar</string>
     <string name="x360_details">detalhes</string>
     <string name="x360_tile_edit">personalizar</string>
     <string name="x360_legend_guide">guia</string>
@@ -99,8 +97,6 @@
     <string name="x360_custom_video_boost_db">+%1$d dB</string>
     <string name="x360_custom_sounds_edit">Editar sons</string>
     <string name="x360_custom_choose_folder">Pasta</string>
-    <string name="x360_sounds_sheet_title">Sons do painel</string>
-    <string name="x360_sounds_sheet_sub">Escolha um arquivo para qualquer som (WAV, OGG ou MP3, até 2 MB); os demais continuam no padrão.</string>
     <string name="x360_sound_builtin">Padrão · %1$s</string>
     <string name="x360_sound_yours">Seu · %1$s</string>
     <string name="x360_sound_play">Tocar %1$s</string>
@@ -213,7 +209,6 @@
     <string name="x360_boxart_rating">nota %1$d</string>
     <string name="x360_boxart_failed">Não foi possível baixar essa capa</string>
     <string name="x360_art_item">arte do jogo</string>
-    <string name="x360_art_item_sub">capa e banner, do SteamGridDB, XboxUnity ou dos seus arquivos</string>
     <string name="x360_art_sub">Escolha a fonte (LB / RB) e depois a imagem a alterar. X a remove.</string>
     <string name="x360_art_sub_touch">Escolha uma fonte e toque na imagem para trocar.</string>
     <string name="x360_art_box">Capa</string>
@@ -256,10 +251,8 @@
     <string name="x360_art_key_hide">Ocultar a chave</string>
     <string name="x360_ct_handheld_motor">Vibrar com o motor do aparelho</string>
     <string name="x360_avatar_import">Importar avatar</string>
-    <string name="x360_avatar_import_sub">Um arquivo .glb, para a Experiência Xbox 360</string>
     <string name="x360_avatar_replace">Trocar avatar</string>
     <string name="x360_avatar_remove">Remover avatar</string>
-    <string name="x360_avatar_remove_sub">Voltar ao boneco padrão</string>
     <string name="x360_avatar_removed">Avatar removido</string>
     <string name="x360_avatar_profile_title">Avatar 3D (Experiência Xbox 360)</string>
     <string name="x360_avatar_line">Avatar 3D</string>
@@ -279,7 +272,7 @@
     <string name="x360_howto_step3">Nas opções de exportação, escolha \"Any viewer\" em \"For\" e o formato .glb, mantenha \"Bones\" e \"Textures\" ativados e toque em \"Select all\" em \"Animations\", para o avatar manter o esqueleto, o visual e as animações. O que ele veste ou carrega (cabelo, óculos, um objeto) vai junto. Se ele carregar algum objeto, vá em \"Props\", toque em \"Leave out\" e depois em \"On its own\", para o objeto não ficar flutuando ao lado dele. Depois toque em \"Export\".</string>
     <string name="x360_howto_step4">Se você fez no computador, copie o arquivo .glb para este aparelho (cabo, nuvem ou enviando para você mesmo). Ele precisa ter menos de 40 MB.</string>
     <string name="x360_howto_step5">Volte aqui, escolha Importar avatar e selecione o arquivo .glb.</string>
-    <string name="x360_howto_note">Qualquer glTF binário (.glb) com esqueleto funciona, não só os desse site. Cada perfil tem o seu avatar, e você pode trocar ou tirar depois: Configurações → Interface → avatar da Experiência Xbox 360, ou a página de edição do perfil.</string>
+    <string name="x360_howto_note">Qualquer .glb com esqueleto serve. Cada perfil tem o seu; troque em Editar perfil.</string>
     <string name="x360_howto_site">Abrir 360sona.com</string>
 
     <!-- A página própria de um jogo (X, ou um toque longo, num jogo). -->
@@ -306,7 +299,6 @@
     <string name="x360_art_clear">limpar</string>
     <string name="x360_art_source">fonte</string>
     <string name="x360_art_key_empty">não definida</string>
-    <string name="x360_art_none_yet">nenhuma ainda</string>
     <string name="x360_live_hub">multiplayer</string>
     <string name="x360_no_rooms">nenhuma sala aberta</string>
     <plurals name="x360_open_rooms">
@@ -318,4 +310,6 @@
     <string name="x360_sort_format">formato</string>
     <string name="x360_sort_online">salas online</string>
     <string name="x360_sort_compat">compatibilidade</string>
+
+    <string name="x360_gd_export_shortcut">exportar .xendroid</string>
 </resources>

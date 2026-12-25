@@ -151,59 +151,80 @@ object SystemLink {
     internal fun interfaceKindOf(interfaceName: String): String? =
         INTERFACE_KINDS.getOrNull(rankInterface(interfaceName))?.second
 
-    /** Collects active non-loopback local IPv4 (private) and global IPv6 addresses across interfaces. */
+    private val VPN_PREFIXES = listOf("tun", "tap", "wg", "tailscale")
+
+    internal fun isVpnInterface(interfaceName: String): Boolean {
+        val name = interfaceName.lowercase()
+        return VPN_PREFIXES.any { name.startsWith(it) }
+    }
+
+    /** 100.64.0.0/10, the range carriers and Tailscale share. */
+    internal fun isCgnat(address: InetAddress): Boolean {
+        if (address !is Inet4Address) return false
+        val b = address.address
+        return (b[0].toInt() and 0xFF) == 100 && (b[1].toInt() and 0xC0) == 0x40
+    }
+
+    /** CGNAT counts only on a VPN: on mobile data it is the carrier's, unreachable by peers. */
+    internal fun isUsableLocalIpv4(interfaceName: String, address: InetAddress): Boolean {
+        if (address !is Inet4Address) return false
+        if (address.isLoopbackAddress || address.isLinkLocalAddress || address.isAnyLocalAddress || address.isMulticastAddress) return false
+        return (rankInterface(interfaceName) >= 0 && address.isSiteLocalAddress) ||
+            (isVpnInterface(interfaceName) && (address.isSiteLocalAddress || isCgnat(address)))
+    }
+
+    /** LAN first, then VPN, then the rest. */
+    internal fun sortRankOf(interfaceName: String): Int {
+        val rank = rankInterface(interfaceName)
+        return when {
+            rank >= 0 -> rank
+            isVpnInterface(interfaceName) -> 50
+            else -> 100
+        }
+    }
+
+    internal data class RawAddress(val interfaceName: String, val address: InetAddress, val prefixLength: Int)
+
+    /** The addresses worth offering to peers, best first. */
+    internal fun selectLocalAddresses(raw: List<RawAddress>): List<LocalInterfaceAddress> =
+        raw.mapNotNull { (name, addr, length) ->
+            if (addr.isLoopbackAddress || addr.isAnyLocalAddress || addr.isMulticastAddress) return@mapNotNull null
+            val ip: String
+            val prefix: Int
+            when (addr) {
+                is Inet4Address -> {
+                    if (!isUsableLocalIpv4(name, addr)) return@mapNotNull null
+                    ip = addr.hostAddress.orEmpty()
+                    prefix = if (length in 1..32) length else 24
+                }
+                is Inet6Address -> {
+                    if (addr.isLinkLocalAddress || addr.isSiteLocalAddress) return@mapNotNull null
+                    ip = addr.hostAddress.orEmpty().substringBefore('%')
+                    if (ip.isEmpty() || ip == "::1") return@mapNotNull null
+                    prefix = length.coerceIn(0, 128)
+                }
+                else -> return@mapNotNull null
+            }
+            val kind = interfaceKindOf(name) ?: if (isVpnInterface(name)) "VPN" else "Other"
+            LocalInterfaceAddress(name, kind, addr, ip, prefix, isIpv6 = addr is Inet6Address)
+        }
+            .sortedWith(compareBy({ sortRankOf(it.interfaceName) }, { it.isIpv6 }, { it.interfaceName }))
+            .distinctBy { it.ip }
+
+    /** Collects the private IPv4 of LAN and VPN (also 100.64/10 on VPN only) and global IPv6. */
     fun collectLocalInterfaceAddresses(): List<LocalInterfaceAddress> = runCatching {
-        val raw = mutableListOf<Pair<Int, LocalInterfaceAddress>>()
+        val raw = mutableListOf<RawAddress>()
         val ifaces = NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
         for (nif in ifaces) {
             val up = runCatching { nif.isUp }.getOrDefault(false)
             val loopback = runCatching { nif.isLoopback }.getOrDefault(true)
             if (!up || loopback || nif.isVirtual) continue
-            val rank = rankInterface(nif.name)
-            val kind = interfaceKindOf(nif.name) ?: if (nif.name.startsWith("tun") || nif.name.startsWith("wg")) "VPN" else "Other"
-            val sortRank = if (rank >= 0) rank else 100
             for (ia in nif.interfaceAddresses) {
                 val addr = ia.address ?: continue
-                if (addr.isLoopbackAddress || addr.isAnyLocalAddress || addr.isMulticastAddress) continue
-                when (addr) {
-                    is Inet4Address -> {
-                        if (rank >= 0 && addr.isSiteLocalAddress) {
-                            val prefix = ia.networkPrefixLength.toInt().let { if (it in 1..32) it else 24 }
-                            raw.add(
-                                sortRank to LocalInterfaceAddress(
-                                    interfaceName = nif.name,
-                                    kind = kind,
-                                    address = addr,
-                                    ip = addr.hostAddress.orEmpty(),
-                                    prefixLength = prefix,
-                                    isIpv6 = false,
-                                )
-                            )
-                        }
-                    }
-                    is Inet6Address -> {
-                        if (!addr.isLinkLocalAddress && !addr.isSiteLocalAddress) {
-                            val cleanIp = addr.hostAddress.orEmpty().substringBefore('%')
-                            if (cleanIp.isNotEmpty() && !cleanIp.equals("::1", ignoreCase = true)) {
-                                raw.add(
-                                    sortRank to LocalInterfaceAddress(
-                                        interfaceName = nif.name,
-                                        kind = kind,
-                                        address = addr,
-                                        ip = cleanIp,
-                                        prefixLength = ia.networkPrefixLength.toInt().coerceIn(0, 128),
-                                        isIpv6 = true,
-                                    )
-                                )
-                            }
-                        }
-                    }
-                }
+                raw.add(RawAddress(nif.name, addr, ia.networkPrefixLength.toInt()))
             }
         }
-        raw.sortedWith(compareBy({ it.first }, { it.second.isIpv6 }, { it.second.interfaceName }))
-            .map { it.second }
-            .distinctBy { it.ip }
+        selectLocalAddresses(raw)
     }.getOrDefault(emptyList())
 
     internal fun formatLocalAddrsCsv(addresses: List<LocalInterfaceAddress>): String =

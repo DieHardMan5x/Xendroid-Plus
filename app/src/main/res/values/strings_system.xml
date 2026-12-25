@@ -51,13 +51,11 @@
     <string name="xd_up_try_again">Try again</string>
     <string name="xd_up_not_offered">This version will not be offered again.</string>
     <string name="xd_up_no_feed">This build has no update channel: updates come from where you installed it.</string>
-    <string name="xd_up_off">off</string>
     <string name="xd_up_cancel">Cancel</string>
     <string name="xd_up_allow">Open the permission</string>
     <string name="xd_ab_k_device">Device</string>
     <string name="xd_ab_k_soc">SoC</string>
     <string name="xd_ab_k_gpu">GPU</string>
-    <string name="xd_ab_k_core">Core report</string>
     <string name="xd_ab_k_android">Android</string>
     <string name="xd_ab_v_android">%1$s (API %2$d)</string>
     <string name="xd_ab_k_memory">Memory</string>
@@ -106,4 +104,26 @@
     <string name="xd_fd_std_games">Games</string>
     <string name="xd_fd_std_done">Created in XenDroid: %1$s (now a games folder), TU and DLC (content folders, under Content → Install).</string>
     <string name="xd_fd_std_failed">Could not create the folders (storage access?).</string>
+
+    <string name="cache_budget_title">Automatic cache limit</string>
+    <string name="cache_budget_note">Caps shaders and temporary game caches using least-recently-used eviction. Saves are never touched.</string>
+    <string name="cache_budget_usage">Current cache size: %1$s</string>
+    <string name="cache_budget_measuring">Measuring cache size…</string>
+    <string name="cache_budget_2gb">2 GB</string>
+    <string name="cache_budget_4gb">4 GB</string>
+    <string name="cache_budget_8gb">8 GB</string>
+    <string name="cache_budget_unlimited">Unlimited</string>
+    <string name="cache_budget_trim_now">Trim now</string>
+    <string name="cache_budget_trimmed">Freed %1$s from old caches</string>
+    <string name="cache_budget_within_limit">Cache is already within the selected limit</string>
+    <string name="cache_budget_busy">Close the running game before trimming caches</string>
+    <string name="cache_clean_orphans_now">Clean orphan caches now</string>
+    <string name="cache_clean_orphans_none">No orphan caches found</string>
+    <string name="cache_clean_orphans_unavailable">Unable to scan all game folders; orphan cleanup skipped to keep caches safe</string>
+    <string name="xd_data_export_xendroid">Frontend shortcut (.xendroid)</string>
+    <string name="xd_data_export_xendroid_sub">Export a .xendroid file for Daijishō, ES-DE, or Beacon</string>
+    <string name="xd_data_export">Export</string>
+    <string name="xd_data_export_xendroid_done">Exported .xendroid shortcut for %1$s</string>
+    <string name="xd_data_export_xendroid_failed">Could not export .xendroid shortcut for %1$s</string>
+    <string name="xd_nv_vk11_banner">Xendroid+ needs a working Vulkan 1.1 driver, and this device does not offer one.</string>
 </resources>

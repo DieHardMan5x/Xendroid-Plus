@@ -21,12 +21,18 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
@@ -82,11 +88,26 @@ fun InGameMultiplayerOverlay(
     val shareTitle = stringResource(R.string.mp_p2p_share_code)
     val virtualIpLabel = stringResource(R.string.mp_overlay_virtual_ip)
     val onlineLabel = stringResource(R.string.mp_overlay_online)
+    val controller = c.controller
+    val offerFocus = remember { FocusRequester() }
+    val closeFocus = remember { FocusRequester() }
+    var held by remember { mutableStateOf(false) }
+    var atClose by remember { mutableStateOf(false) }
+    var parked by remember { mutableStateOf(false) }
+    // A controller lands on the offer as the panel comes up, and again if the focused button goes away. While the
+    // panel is busy the offer cannot take it, so Close does, and hands it back once done if the player is still there.
+    if (controller) LaunchedEffect(busy) {
+        withFrameNanos { }
+        val goes = !held || (!busy && parked && atClose)
+        if (goes) runCatching { (if (busy) closeFocus else offerFocus).requestFocus() }
+        parked = busy && atClose
+    }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(c.bg.copy(alpha = 0.88f))
+            .focusProperties { canFocus = false }
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -98,6 +119,7 @@ fun InGameMultiplayerOverlay(
         Column(
             modifier = Modifier
                 .widthIn(max = 580.dp)
+                .onFocusChanged { held = it.hasFocus }
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -124,8 +146,9 @@ fun InGameMultiplayerOverlay(
                         )
                         XdIconButton(
                             icon = XdIcons.x,
-                            contentDescription = null,
+                            contentDescription = stringResource(R.string.xd_close),
                             onClick = onClose,
+                            modifier = Modifier.focusRequester(closeFocus).onFocusChanged { atClose = it.isFocused },
                         )
                     }
                 }
@@ -172,6 +195,7 @@ fun InGameMultiplayerOverlay(
                         size = XdButtonSize.SM,
                         enabled = !busy,
                         onClick = onCreateOffer,
+                        modifier = Modifier.focusRequester(offerFocus),
                     )
                     if (p2pStatus?.active == true) {
                         XdButton(
@@ -248,6 +272,8 @@ fun InGameMultiplayerOverlay(
                     placeholder = stringResource(R.string.mp_p2p_code_hint),
                     width = 520.dp,
                     modifier = Modifier.fillMaxWidth(),
+                    // Walking over the box with the D-pad must not throw the keyboard up.
+                    keyboardOnFocus = !controller,
                 )
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),

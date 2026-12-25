@@ -6,6 +6,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import xendroid.compose.R
+import xendroid.compose.core.relativeAgo
 import xendroid.compose.data.Game
 import xendroid.compose.sessions.formatPlayTime
 import xendroid.compose.ui.design.XdIcons
@@ -62,13 +63,14 @@ internal fun x360Pages(
     query: String,
     a: X360PageActions,
 ): List<X360Page> {
-    val res = LocalContext.current.resources
+    val context = LocalContext.current
+    val res = context.resources
     val now = System.currentTimeMillis()
     fun s(id: Int) = res.getString(id)
     fun count(n: Int) = res.getQuantityString(R.plurals.x360_games, n, n)
     fun gameLine(g: Game): String = data.played(g)?.let {
         res.getString(R.string.x360_last_played,
-            DateUtils.getRelativeTimeSpanString(it.lastPlayedAt, now, DateUtils.MINUTE_IN_MILLIS, DateUtils.FORMAT_ABBREV_RELATIVE).toString())
+            relativeAgo(context, it.lastPlayedAt, inSentence = true, flags = DateUtils.FORMAT_ABBREV_RELATIVE, nowMs = now))
     } ?: s(R.string.x360_not_played)
 
     fun game(key: String, g: Game, cell: X360Cell, big: Boolean = false, line: String? = gameLine(g), list: Boolean = false) = X360TileSpec(

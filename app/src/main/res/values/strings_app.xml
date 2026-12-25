@@ -21,7 +21,7 @@
     <string name="xd_app_heat_warning_on_sub">Shows a notice when the phone is close to its heat limit and will slow down soon.</string>
     <string name="xd_app_heat_warning_off_sub">Off: no notice when the phone gets hot. Only for phones that report their heat wrongly.</string>
     <string name="xd_app_heat_warning_off_title">Turn off the heat warning?</string>
-    <string name="xd_app_heat_warning_off_text">The warning uses the phone\'s own thermal readings. Turn it off only on devices that report their heat wrongly, for example when the warning appears while the phone is cool or never appears before it slows down. On a normal phone keep it on: it warns before the phone slows the game down. The heat status in the performance panel is not affected.</string>
+    <string name="xd_app_heat_warning_off_text">Turn off only if this phone reports heat wrongly. The panel still shows the heat status.</string>
     <string name="xd_app_heat_warning_off_action">Turn off</string>
     <string name="xd_set_subtitle">For every game; each game can change them on its own sheet</string>
     <string name="xd_set_group_general">General</string>
@@ -64,7 +64,7 @@
     <string name="xd_set_community_title">Community settings</string>
     <string name="xd_set_community_on">On: each game sheet can look up the settings other players shared for it.</string>
     <string name="xd_set_community_off">Off in this build: no server is set.</string>
-    <string name="xd_set_community_how">With a server, each sheet looks up by Title ID the settings others shared, the most similar phone first, with “helped” and “did not help” votes. Applying goes through the same preview as the presets and can be undone.</string>
+    <string name="xd_set_community_how">Settings shared by others for each game, previewed before applying and undoable.</string>
     <string name="xd_set_community_privacy">Sharing sends only the phone model, the build and the settings of the game: no account, gamertag, file name or path.</string>
     <string name="xd_set_diag_sub">Saved sessions; share one or all, with personal data removed</string>
     <string name="xd_set_compare_sub">A/B with one change only (driver, limit, frame generation)</string>
@@ -102,7 +102,7 @@
     <string name="xd_drv_available_note">Every download is checked: an arm64 Vulkan library, and the SHA-256 when the release publishes one.</string>
     <string name="xd_drv_source_usual">The usual source</string>
     <string name="xd_drv_source_yours">Added by you</string>
-    <string name="xd_drv_turnip_note">Flags handed to the Turnip driver (TU_DEBUG) when the next game starts. Proprietary drivers ignore them. They hold for every game; a game can have its own on its sheet.</string>
+    <string name="xd_drv_turnip_note">TU_DEBUG flags for Turnip, used from the next start. A game can have its own.</string>
     <string name="xd_drv_turnip_kept">Flags this version does not describe are kept: %1$s</string>
     <string name="xd_drv_turnip_result">TU_DEBUG=%1$s</string>
     <string name="xd_drv_turnip_none">(none)</string>
@@ -138,6 +138,11 @@
     <string name="xd_drv_eff_ran">The last session ran on the chosen driver.</string>
     <string name="drv_probe_passed">%1$s verified (Vulkan %2$s)</string>
     <string name="drv_probe_failed">Driver rejected by Vulkan probe: %1$s</string>
+    <string name="drv_probe_no_settings">The settings can\'t be read</string>
+    <string name="drv_probe_option_changed">The Mali option changed during the check</string>
+    <string name="drv_probe_no_answer">The driver check gave no answer</string>
+    <string name="drv_probe_unknown_answer">The driver check did not say what it checked</string>
+    <string name="drv_probe_driver_changed">The driver changed during the check</string>
     <string name="xd_drv_direct_unchecked">This driver is not verified. Until it passes, games may use the system driver.</string>
     <string name="xd_drv_direct_unchecked_game">%1$s is not verified. Until it passes, %2$s may use the system driver.</string>
     <plurals name="xd_drv_direct_unchecked_games">

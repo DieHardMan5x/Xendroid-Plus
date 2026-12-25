@@ -26,9 +26,7 @@
     <string name="xd_pf_trash_empty">A lixeira está vazia.</string>
     <string name="xd_pf_trash_note">Tudo fica na lixeira deste aparelho até você remover de vez, e pode ser restaurado com os saves.</string>
     <string name="xd_pf_form_note">1 a 15 letras ou dígitos, começando com uma letra. O idioma e a região deste perfil valem nos jogos em que ele entrar.</string>
-    <string name="xd_pf_avatar_new">Novo avatar escolhido</string>
     <string name="xd_pf_saves_of">Saves de %1$s</string>
-    <string name="xd_pf_busy">Trabalhando…</string>
     <string name="xd_sv_sec_here">Neste aparelho</string>
     <string name="xd_sv_here_title">Saves neste aparelho</string>
     <string name="xd_sv_sec_sync">Sincronização</string>
@@ -51,8 +49,6 @@
     <string name="xd_sv_restore_ellipsis">Restaurar…</string>
     <string name="xd_sv_restore_from">Restaurar saves de %1$s?</string>
     <string name="xd_sv_folder_chosen">Pasta escolhida.</string>
-    <string name="xd_sv_kb">%1$s KB</string>
-    <string name="xd_playas_sub">%1$s · quem entra nesta abertura</string>
     <plurals name="xd_pf_count">
         <item quantity="one">%1$d perfil</item>
         <item quantity="other">%1$d perfis</item>

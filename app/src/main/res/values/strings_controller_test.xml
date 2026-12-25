@@ -11,4 +11,7 @@
     <string name="ct_round_value">Circularity %1$.1f%%</string>
     <string name="ct_round_turn">Turn the stick: %1$d%%</string>
     <string name="ct_round_reset">Reset circularity</string>
+
+    <string name="xd_ct_left_short">L</string>
+    <string name="xd_ct_right_short">R</string>
 </resources>

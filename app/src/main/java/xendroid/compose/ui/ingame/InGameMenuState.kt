@@ -213,7 +213,16 @@ val quickDeck: List<InGameAction> = listOf(
 )
 
 /** Rows that exist only when the host has a value for them (no dead buttons). */
-val optionalActions: Set<InGameAction> = setOf(InGameAction.PATCHES_CHEATS, InGameAction.APPLY_RECOMMENDED_PROFILE)
+val optionalActions: Set<InGameAction> = setOf(InGameAction.PATCHES_CHEATS, InGameAction.APPLY_RECOMMENDED_PROFILE,
+    InGameAction.ZEROFG_MULTIPLIER, InGameAction.WINFG_PRESET, InGameAction.LSFG_MULTIPLIER, InGameAction.LSFG_TARGET,
+    InGameAction.CLEAR_LSFG_CACHE)
+
+/** Frame generation rows with nothing to act on now; the host leaves their values out. The import stays. */
+fun inapplicableFrameGenRows(zeroFgOn: Boolean, winFgOn: Boolean, lsfgImported: Boolean): Set<InGameAction> = buildSet {
+    if (!zeroFgOn) add(InGameAction.ZEROFG_MULTIPLIER)
+    if (!winFgOn) add(InGameAction.WINFG_PRESET)
+    if (!lsfgImported) addAll(listOf(InGameAction.LSFG_MULTIPLIER, InGameAction.LSFG_TARGET, InGameAction.CLEAR_LSFG_CACHE))
+}
 
 /** The Guide has no tile strip: its Session blade starts with these instead. */
 val guideSessionTop: List<InGameAction> = listOf(

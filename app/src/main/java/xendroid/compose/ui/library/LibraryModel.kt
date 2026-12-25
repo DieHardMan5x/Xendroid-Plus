@@ -15,6 +15,7 @@ import kotlinx.coroutines.withContext
 import xendroid.compose.R
 import xendroid.compose.compatibility.CompatStatus
 import xendroid.compose.core.XeniaWebServicesClient
+import xendroid.compose.core.relativeAgo
 import xendroid.compose.data.Game
 import xendroid.compose.data.GameCollection
 import xendroid.compose.data.GameFormat
@@ -190,11 +191,9 @@ fun formatLabel(format: GameFormat): String = when (format) {
 
 /** "2 h ago", "yesterday": when the game was last played, in the shown language. */
 @Composable
-fun playedAgo(played: TitleActivity?): String? {
+fun playedAgo(played: TitleActivity?, inSentence: Boolean = false): String? {
     played ?: return null
-    LocalContext.current
-    return DateUtils.getRelativeTimeSpanString(played.lastPlayedAt, System.currentTimeMillis(),
-        DateUtils.MINUTE_IN_MILLIS, DateUtils.FORMAT_ABBREV_RELATIVE).toString()
+    return relativeAgo(LocalContext.current, played.lastPlayedAt, inSentence, DateUtils.FORMAT_ABBREV_RELATIVE)
 }
 
 /** "14 h 32 min": total play time. */

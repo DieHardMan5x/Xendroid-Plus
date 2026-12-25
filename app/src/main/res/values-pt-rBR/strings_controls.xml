@@ -70,7 +70,6 @@
     <string name="xd_lp_save_current">Salvar o atual</string>
     <string name="xd_lp_import">Importar…</string>
     <string name="xd_lp_delete">Apagar %1$s</string>
-    <string name="xd_pad_no_slot">sem jogador livre</string>
     <string name="xd_pad_id">Identificação</string>
     <string name="xd_pad_gyro">Giroscópio</string>
     <string name="xd_pad_gyro_yes">Tem</string>
@@ -116,7 +115,7 @@
     <string name="xd_ph_network">Rede agora</string>
     <string name="xd_ph_net_wifi">Wi-Fi · %1$s</string>
     <string name="xd_ph_net_other">Fora do Wi-Fi</string>
-    <string name="xd_ph_note">O jogo só escuta na rede local dele, nunca na internet, e cada vez que é ligado usa um endereço e um código novos. Dez códigos errados travam o pareamento até os telefones como controle serem desligados e ligados de novo.</string>
+    <string name="xd_ph_note">Só na rede local, com um código novo a cada vez. Dez códigos errados travam o pareamento.</string>
     <string name="xd_km_sub">Todos os controles e o teclado</string>
     <string name="xd_km_legend_changed">Mudada</string>
     <string name="xd_km_legend_shared">Em dois botões</string>
@@ -141,10 +140,6 @@
     <string name="xd_te_hint_pick">Escolher</string>
     <string name="xd_te_hint_settings">Ajustes dele</string>
     <string name="xd_te_hint_tools">Ferramentas</string>
-    <string name="xd_te_smaller">Menor</string>
-    <string name="xd_te_larger">Maior</string>
-    <string name="xd_te_less_dz">Menos zona morta</string>
-    <string name="xd_te_more_dz">Mais zona morta</string>
     <string name="xd_te_only_game">Só %1$s</string>
     <string name="xd_te_ctl_dpad">Direcional</string>
     <string name="xd_te_ctl_back">Back</string>
@@ -162,7 +157,7 @@
     <string name="xd_ct_hold_b">Segure para sair</string>
     <string name="xd_pc_sub">Para um jogo aberto em outro telefone</string>
     <string name="xd_pc_vibration">Vibração neste telefone</string>
-    <string name="xd_pc_intro">No telefone que roda o jogo: abra o menu dele (Voltar), Controles → Telefones como controle. Digite o endereço e o código que ele mostra. Os dois telefones precisam estar no mesmo Wi-Fi ou ponto de acesso.</string>
+    <string name="xd_pc_intro">No telefone do jogo: menu → Controles → Telefones como controle. Use o mesmo Wi-Fi.</string>
     <plurals name="xd_ctl_pads">
         <item quantity="one">%1$d controle conectado</item>
         <item quantity="other">%1$d controles conectados</item>

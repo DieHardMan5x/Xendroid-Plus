@@ -14,7 +14,12 @@ import xendroid.compose.settings.SettingsCategory
  * description), the category names and the save/apply note. The engine's own settings, shown
  * only in Developer mode, keep their English names, like the cvars they are.
  */
-private val TITLES: Map<String, Int> = mapOf(
+internal val TITLES: Map<String, Int> = mapOf(
+    "Vulkan|zerofg_mode" to R.string.st_t_vulkan_zerofg_mode,
+    "Vulkan|zerofg_multiplier" to R.string.st_t_vulkan_zerofg_multiplier,
+    "Storage|auto_disc_swap" to R.string.st_t_storage_auto_disc_swap,
+    "Storage|content_loose_dirs" to R.string.st_t_storage_content_loose_dirs,
+    "Storage|content_root_secondary" to R.string.st_t_storage_content_root_secondary,
     "GPU|framerate_limit" to R.string.set_framerate_limit,
     "GPU|smart_30fps_lock" to R.string.set_smart_30fps_lock,
     "GPU|guest_display_refresh_cap" to R.string.set_refresh_cap,
@@ -146,7 +151,12 @@ private val TITLES: Map<String, Int> = mapOf(
     "CPU|spin_park_mode" to R.string.st_t_cpu_spin_park_mode,
 )
 
-private val DESCRIPTIONS: Map<String, Int> = mapOf(
+internal val DESCRIPTIONS: Map<String, Int> = mapOf(
+    "Vulkan|zerofg_mode" to R.string.st_d_vulkan_zerofg_mode,
+    "Vulkan|zerofg_multiplier" to R.string.st_d_vulkan_zerofg_multiplier,
+    "Storage|auto_disc_swap" to R.string.st_d_storage_auto_disc_swap,
+    "Storage|content_loose_dirs" to R.string.st_d_storage_content_loose_dirs,
+    "Storage|content_root_secondary" to R.string.st_d_storage_content_root_secondary,
     "GPU|framerate_limit" to R.string.set_framerate_limit_desc,
     "GPU|smart_30fps_lock" to R.string.set_smart_30fps_lock_desc,
     "GPU|guest_display_refresh_cap" to R.string.set_refresh_cap_desc,
@@ -301,6 +311,33 @@ internal fun listOptionStringRes(key: String, value: String): Int? = when (key) 
     "CPU|spin_park_mode" -> when (value) {
         "0" -> R.string.xd_set_off
         "3" -> R.string.xd_set_on
+        else -> null
+    }
+    "Vulkan|zerofg_mode" -> when (value) {
+        "off" -> R.string.xd_set_off
+        "reallyzero" -> R.string.xd_set_on
+        else -> null
+    }
+    "HID|jit_frame_start" -> when (value) {
+        "0" -> R.string.xd_set_off
+        "1" -> R.string.st_o_jit_always
+        "2" -> R.string.st_o_jit_auto
+        else -> null
+    }
+    "Content|license_mask" -> when (value) {
+        "0" -> R.string.xd_set_off
+        "1" -> R.string.st_o_license_first
+        "-1" -> R.string.st_o_license_all
+        else -> null
+    }
+    "Network|systemlink_mode" -> when (value) {
+        "auto" -> R.string.st_o_auto
+        "p2p" -> R.string.st_o_p2p_norelay
+        "relay" -> R.string.st_o_custom_relay
+        else -> null
+    }
+    "Live|network_mode" -> when (value) {
+        "0" -> R.string.st_o_offline
         else -> null
     }
     "GPU|gpu_texture_lod_bias" -> when (value) {

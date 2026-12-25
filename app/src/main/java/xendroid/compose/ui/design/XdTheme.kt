@@ -125,6 +125,9 @@ fun xdRoundCorners(topStart: Dp = 0.dp, topEnd: Dp = 0.dp, bottomEnd: Dp = 0.dp,
     if (XdSkin.x360) RectangleShape
     else RoundedCornerShape(topStart = topStart, topEnd = topEnd, bottomEnd = bottomEnd, bottomStart = bottomStart)
 
+/** Fully rounded ends in the standard look; square in the Xbox 360 Experience. */
+fun xdPill(): Shape = if (XdSkin.x360) RectangleShape else RoundedCornerShape(50)
+
 /**
  * The Xbox 360 Experience's backdrop behind every screen, the dashboard's floor: charcoal at the
  * top, grey through the middle, near white low down, and a short dark shade along the very foot

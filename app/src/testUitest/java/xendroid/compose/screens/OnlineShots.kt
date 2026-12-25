@@ -175,7 +175,7 @@ class OnlineShots {
         val (container, vm) = withRooms()
         val compress = container.gameCompressViewModelFactory().create(GameCompressViewModel::class.java)
         compose.app(if (name.endsWith("paisagem")) InputMode.CONTROLLER else InputMode.TOUCH) {
-            GameLibraryScreen(vm, {}, {}, {}, {}, {}, { _, _, _, _ -> }, { _, _ -> }, { _, _ -> }, { _, _ -> }, {}, {}, {}, compress)
+            GameLibraryScreen(vm, {}, {}, compress)
         }
         take(name)
     }

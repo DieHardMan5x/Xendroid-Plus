@@ -192,4 +192,6 @@
     <string name="xd_lib_badge_profile">Recommended settings profile available</string>
     <string name="xd_lib_badge_active">%1$dP</string>
     <string name="xd_lib_badge_active_cd">Patches and plugins on: %1$d</string>
+
+    <string name="xd_orphan_cleaned_toast">%1$d orphan cache items removed (%2$s freed)</string>
 </resources>

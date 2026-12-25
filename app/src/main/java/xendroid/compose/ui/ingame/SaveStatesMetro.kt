@@ -309,7 +309,7 @@ private fun MetroSavePane(
                 if (!short) Text(xdHeading(stringResource(state.section.titleRes())), style = XdText.h2.copy(fontSize = 20.sp, fontWeight = FontWeight.Light),
                     color = g.fg, maxLines = 1, modifier = Modifier.padding(start = 2.dp, bottom = 6.dp))
                 if (question == null) MetroSaveBanner(state)
-                Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(Modifier.weight(1f).fillMaxWidth().verticalScrollAtChosenSlot(scroll), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     if (question != null) {
                         Text(stringResource(question.kind.titleRes(), slotLabel(question.slotIndex)), style = XdText.h2, color = g.fg,
                             modifier = Modifier.padding(top = 8.dp))
@@ -334,7 +334,7 @@ private fun MetroSavePane(
                                 slot, selected, enabled = !state.isBusy,
                                 // Where a state is loaded, a slot with nothing to load is dimmed.
                                 dim = loading && !slot.loadable,
-                                modifier = if (selected) Modifier.bringIntoViewRequester(selectedRow) else Modifier,
+                                modifier = if (selected) Modifier.chosenSlot().bringIntoViewRequester(selectedRow) else Modifier,
                             ) { onSelectSlot(index) }
                         }
                     }
@@ -381,9 +381,10 @@ private fun MetroSlotCard(slot: SaveStateSlot, selected: Boolean, enabled: Boole
     Row(
         modifier.fillMaxWidth().heightIn(min = 62.dp).alpha(if (dim) 0.5f else 1f)
             .semantics(mergeDescendants = true) { this.selected = selected }
-            .clip(shape)
-            .background(lerp(c.s1, lit, pick))
+            // Outside the clip's layer, as the standard look's cards.
+            .background(lerp(c.s1, lit, pick), shape)
             .then(if (pick > 0.01f) Modifier.border(2.dp, c.fg.copy(alpha = pick), shape) else Modifier)
+            .clip(shape)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),

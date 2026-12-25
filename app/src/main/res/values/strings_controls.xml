@@ -70,7 +70,6 @@
     <string name="xd_lp_save_current">Save the current one</string>
     <string name="xd_lp_import">Import…</string>
     <string name="xd_lp_delete">Delete %1$s</string>
-    <string name="xd_pad_no_slot">no free player</string>
     <string name="xd_pad_id">Identification</string>
     <string name="xd_pad_gyro">Gyroscope</string>
     <string name="xd_pad_gyro_yes">Yes</string>
@@ -116,7 +115,7 @@
     <string name="xd_ph_network">Network now</string>
     <string name="xd_ph_net_wifi">Wi-Fi · %1$s</string>
     <string name="xd_ph_net_other">Not on Wi-Fi</string>
-    <string name="xd_ph_note">The game only listens on its local network, never on the internet, and uses a new address and code each time it is turned on. Ten wrong codes lock pairing until phones as controllers are turned off and on again.</string>
+    <string name="xd_ph_note">Local network only, with a new code each time. Ten wrong codes lock pairing.</string>
     <string name="xd_km_sub">All controllers and the keyboard</string>
     <string name="xd_km_legend_changed">Changed</string>
     <string name="xd_km_legend_shared">On two buttons</string>
@@ -141,10 +140,6 @@
     <string name="xd_te_hint_pick">Pick</string>
     <string name="xd_te_hint_settings">Its settings</string>
     <string name="xd_te_hint_tools">Tools</string>
-    <string name="xd_te_smaller">Smaller</string>
-    <string name="xd_te_larger">Larger</string>
-    <string name="xd_te_less_dz">Less dead zone</string>
-    <string name="xd_te_more_dz">More dead zone</string>
     <string name="xd_te_only_game">Only %1$s</string>
     <string name="xd_te_ctl_dpad">D-pad</string>
     <string name="xd_te_ctl_back">Back</string>
@@ -162,7 +157,7 @@
     <string name="xd_ct_hold_b">Hold to leave</string>
     <string name="xd_pc_sub">For a game open on another phone</string>
     <string name="xd_pc_vibration">Vibration on this phone</string>
-    <string name="xd_pc_intro">On the phone running the game: open its menu (Back), Controls → Phones as controllers. Type the address and the code it shows. Both phones must be on the same Wi-Fi network or hotspot.</string>
+    <string name="xd_pc_intro">On the game phone: menu → Controls → Phones as controllers. Use the same Wi-Fi.</string>
     <plurals name="xd_ctl_pads">
         <item quantity="one">%1$d controller connected</item>
         <item quantity="other">%1$d controllers connected</item>

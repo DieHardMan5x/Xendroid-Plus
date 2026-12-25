@@ -16,4 +16,6 @@
     <string name="launch_fail_restore_note">A restauração guarda uma cópia; dá para desfazer nos ajustes do jogo.</string>
     <string name="launch_fail_show_log">Ver as últimas linhas</string>
     <string name="launch_fail_hide_log">Ocultar as últimas linhas</string>
+
+    <string name="xd_fail_clear_shader_cache">Limpar shader cache (%1$s) e tentar</string>
 </resources>

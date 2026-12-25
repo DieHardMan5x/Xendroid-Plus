@@ -1,7 +1,6 @@
 package xendroid.compose.roadmap
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import androidx.test.uiautomator.By
 import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -19,7 +18,7 @@ import xendroid.compose.settings.UiModeStore
 /**
  * Roadmap item 34 (C07, group C), only with `-e longRuns true` (four boots): runs in the order
  * A (frame generation off) · B (Win-FG 2× on) · B · A, each marking the scene from the menu
- * (Session → "Mark scene…") and playing `-e runSeconds` (default 40). Compared as the Compare runs
+ * (Session → More options → "Mark a scene") and playing `-e runSeconds` (default 40). Compared as the Compare runs
  * screen does: balanced ABBA order, two B − A pair numbers, and the verdict, warnings and "what
  * changed" written to the results file for the FG report.
  *
@@ -33,11 +32,12 @@ class Item34CompareRunsTest {
         s.awaitFirstFrame()
         s.openMenu()
         s.page(R.string.menu_tab_session)
-        val mark = Device.string(R.string.menu_mark_scene, 7).substringBefore("7")
-        (s.device.findObject(By.textStartsWith(mark)) ?: throw AssertionError("no \"$mark…\" in Session")).click()
+        // "Mark a scene" is a fine-tuning row: behind "More options", the only one of Session.
+        s.findInMenu(s.text(R.string.menu_more_options, 1)).click()
+        s.findInMenu(s.text(R.string.menu_t_mark)).click()
         if (frameGeneration) {
             s.page(R.string.menu_tab_graphics)
-            s.find(s.text(R.string.menu_winfg, s.text(R.string.menu_off))).click()
+            s.findInMenu(s.text(R.string.menu_t_winfg)).click()
         }
         s.closeMenu()
         s.play(seconds)

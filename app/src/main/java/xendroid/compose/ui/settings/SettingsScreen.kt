@@ -395,7 +395,7 @@ private fun UpdatesBody() {
             XdKv(listOf(
                 stringResource(R.string.xd_set_version_installed) to xendroid.compose.BuildConfig.VERSION_NAME,
                 stringResource(R.string.xd_set_version_checked) to (last?.let {
-                    android.text.format.DateUtils.getRelativeTimeSpanString(it, System.currentTimeMillis(), android.text.format.DateUtils.MINUTE_IN_MILLIS).toString()
+                    xendroid.compose.core.relativeAgo(context, it, inSentence = false)
                 } ?: stringResource(R.string.xd_lib_never)),
             ))
             XdButton(stringResource(if (update.checking) R.string.xd_up_checking else R.string.lib_menu_updates), { update.check(context, scope) },

@@ -357,7 +357,7 @@ internal fun LocalNetworkCard(
         if (localAddrs.isEmpty()) {
             XdNote(stringResource(R.string.mp_lan_no_addrs), tone = NoteTone.WARN)
         } else {
-            XdKv(localAddrs.map { "${it.kind} (${it.interfaceName})" to "${it.ip}/${it.prefixLength}" })
+            XdKv(localAddrs.map { "${interfaceKindLabel(it.kind)} (${it.interfaceName})" to "${it.ip}/${it.prefixLength}" })
         }
         Text(stringResource(R.string.mp_lan_peers_label), style = XdText.small, color = Xd.colors.fg2)
         XdTextInput(
@@ -372,6 +372,16 @@ internal fun LocalNetworkCard(
         )
         XdNote(stringResource(R.string.mp_lan_note), tone = NoteTone.INFO)
     }
+}
+
+/** [SystemLink.LocalInterfaceAddress.kind] stays an identifier; only the generic names are translated. */
+@Composable
+private fun interfaceKindLabel(kind: String): String = when (kind) {
+    "Hotspot" -> stringResource(R.string.mp_if_hotspot)
+    "USB tethering" -> stringResource(R.string.mp_if_usb)
+    "Bluetooth tethering" -> stringResource(R.string.mp_if_bluetooth)
+    "Other" -> stringResource(R.string.mp_if_other)
+    else -> kind
 }
 
 /** Transport, ports, the Worker and the manual relay: folded for everyone who only wants to play. */

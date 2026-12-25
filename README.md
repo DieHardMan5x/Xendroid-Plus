@@ -48,8 +48,9 @@ and performance and accuracy work measured frame by frame on real hardware.
   *Undo Last Load*, 2D controller navigation, and cross-restart loading (`XSAV v3`
   + `'ARLC'` V2).
 - **First-run assistant**, gamer profiles, offline Xbox Live sign-in for DLCs, save
-  backup and restore (with a recovery journal and a trash), and title update / DLC
-  installation.
+  backup and restore (with a recovery journal and a trash, plus a full per-game
+  backup of saves, settings, your patches and touch layout in one file), and title
+  update / DLC installation.
 - **Touch and physical controls**: layout editor, customizable touch macro
   buttons, quick touch presets, adaptive sticks, touch camera, button/stick slide,
   full-range analog triggers, button remapping, Sony HID auto-remap with
@@ -91,6 +92,7 @@ and performance and accuracy work measured frame by frame on real hardware.
 - **ARM64 JIT**: W^X JIT, context promotion, cheap exact NaN handling, ABA-safe guest
   reservations, VMX denormal flushing, ARMv8.0 LSE guards, and ARM64 TLSDESC /
   fiber CPU-migration fixes.
+- **Battery saver for CPU waits** (optional).
 - **Asynchronous shader compilation** with a capped persistent `VkPipelineCache`
   and 4 GiB LRU shader cache budget (plus 46 validated game profiles).
 
@@ -106,8 +108,12 @@ and performance and accuracy work measured frame by frame on real hardware.
   support, and Android 16/17 polish.
 - **Beyond Adreno**: direct host-coherent shared memory fallback on **Mali / PanVK**
   and safe texture fallbacks on **PowerVR**.
+- **Experimental and off by default**: per-pipeline cache, and a direct Mesa driver
+  on Mali that has not been tested on any Mali device.
 
 ### Tools
+- **Patches and cheats** that can be turned on while the game runs.
+- **In-app emulator notifications**.
 - **Configurable Performance HUD** (selectable metrics: FPS, frame time, Vulkan
   submits, CPU, GPU, RAM, power, temperatures; plus compact mode) and per-game
   frame-rate limits (unlimited, or **15, 20, 30, 40 to 120 FPS**).

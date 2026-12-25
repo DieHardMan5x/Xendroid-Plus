@@ -16,4 +16,6 @@
     <string name="launch_fail_restore_note">Restoring keeps a copy, so you can undo it in the game\'s settings.</string>
     <string name="launch_fail_show_log">View the last lines</string>
     <string name="launch_fail_hide_log">Hide the last lines</string>
+
+    <string name="xd_fail_clear_shader_cache">Clear shader cache (%1$s) &amp; retry</string>
 </resources>

@@ -241,7 +241,7 @@ class DriversState(private val context: Context, private val global: SettingsVie
 
     /** The check that a choice still needs; null for none. The option may have changed in Settings. */
     private suspend fun lacking(turn: ProbeQueue.Turn): DriverChecks.Probe? {
-        check(global.readAgain()) { "The settings can't be read" }
+        check(global.readAgain()) { context.getString(R.string.drv_probe_no_settings) }
         val direct = globalDirect()
         return withContext(Dispatchers.IO) {
             when {
@@ -290,7 +290,7 @@ class DriversState(private val context: Context, private val global: SettingsVie
         val turn = queue.open ?: return
         noAnswer = scope.launch {
             delay(NO_ANSWER_MS)
-            if (queue.lost(turn)) fail(turn, "The driver check gave no answer")
+            if (queue.lost(turn)) fail(turn, context.getString(R.string.drv_probe_no_answer))
         }
     }
 
@@ -303,14 +303,14 @@ class DriversState(private val context: Context, private val global: SettingsVie
         when (val outcome = reply.outcome) {
             is DriverProbeActivity.ProbeOutcome.Failed -> fail(turn, outcome.reason)
             is DriverProbeActivity.ProbeOutcome.Passed -> when {
-                asked == null -> fail(turn, "The driver check did not say what it checked")
+                asked == null -> fail(turn, context.getString(R.string.drv_probe_unknown_answer))
                 !asked.direct -> {
                     prefs.edit().putBoolean(DirectDriverProbe.passedKey(turn.path), true).apply()
                     pass(turn, outcome)
                 }
                 else -> inTurn(turn) {
                     if (keepDirectPass(turn.path, outcome)) pass(turn, outcome)
-                    else fail(turn, "The driver changed while it was checked")
+                    else fail(turn, context.getString(R.string.drv_probe_driver_changed))
                 }
             }
         }
@@ -334,7 +334,7 @@ class DriversState(private val context: Context, private val global: SettingsVie
         if (turn.goal == ProbeQueue.Goal.CHECK) take(turn, passed)
         else inTurn(turn) {
             if (lacking(turn) == null) take(turn, passed)
-            else fail(turn, "The Mali option changed while the driver was checked")
+            else fail(turn, context.getString(R.string.drv_probe_option_changed))
         }
     }
 
@@ -535,6 +535,14 @@ fun DriversScreen(
         subtitle = state.gpu?.let { stringResource(R.string.xd_drv_subtitle, it) },
         onBack = onBack, headIcon = XdIcons.chip,
     )
+    // A choice that could not be written must not be lost in silence.
+    val configError by global.error.collectAsStateWithLifecycle()
+    configError?.let {
+        XdSheet(onDismiss = global::clearError, title = null, actions = {
+            XdButton(stringResource(R.string.common_close), global::clearError, kind = XdButtonKind.GHOST)
+            XdButton(stringResource(R.string.set_retry_save), { global.clearError(); global.flush() }, kind = XdButtonKind.PRIMARY)
+        }) { XdNote(stringResource(R.string.set_config_failed), tone = NoteTone.ERROR) }
+    }
     removing?.let { pkg ->
         val users = gamesWithDriver.filterValues { it[KEY] == pkg.library.absolutePath }.keys
         XdSheet(onDismiss = { removing = null }, title = stringResource(R.string.xd_drv_remove_title, pkg.name),

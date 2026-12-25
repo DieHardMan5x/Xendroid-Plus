@@ -11,4 +11,7 @@
     <string name="ct_round_value">Circularidade %1$.1f%%</string>
     <string name="ct_round_turn">Gire o analógico: %1$d%%</string>
     <string name="ct_round_reset">Zerar circularidade</string>
+
+    <string name="xd_ct_left_short">E</string>
+    <string name="xd_ct_right_short">D</string>
 </resources>

@@ -4,7 +4,6 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
-import android.text.format.DateUtils
 import android.text.format.Formatter
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -41,6 +40,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import xendroid.compose.BuildConfig
 import xendroid.compose.R
+import xendroid.compose.core.relativeAgo
 import xendroid.compose.ui.design.BadgeTone
 import xendroid.compose.ui.design.NoteTone
 import xendroid.compose.ui.design.Xd
@@ -184,7 +184,7 @@ fun UpdateScreen(
                             val version = releaseVersion ?: BuildConfig.VERSION_NAME.take(9)
                             Text(if (!feed) stringResource(R.string.xd_up_hero_no_feed, version) else stringResource(R.string.xd_up_hero_line, version,
                                 channelText(updateChannel(context)), lastUpdateCheck(context)?.let {
-                                    DateUtils.getRelativeTimeSpanString(it, System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS).toString()
+                                    relativeAgo(context, it, inSentence = true)
                                 } ?: stringResource(R.string.xd_lib_never)), style = XdText.small, color = c.fg3)
                         }
                         if (feed) XdButton(stringResource(if (state.checking) R.string.xd_up_checking else R.string.xd_up_check_now), { state.check(context, scope) },

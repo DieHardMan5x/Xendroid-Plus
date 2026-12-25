@@ -3,6 +3,7 @@
 package xendroid.compose.ui.ingame
 
 import androidx.annotation.StringRes
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -22,9 +23,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -139,7 +138,6 @@ internal fun SaveStatesGuide(
         val panelW = if (m.portrait) 680f else 720f
         val slotH = 68f
         val bodyH = 6 * slotH + 20f
-        val scroll = rememberScrollState()
         val selectedRow = remember { BringIntoViewRequester() }
         LaunchedEffect(state.selectedSlot, state.slots.size) {
             if (state.slots.isNotEmpty()) {
@@ -149,6 +147,8 @@ internal fun SaveStatesGuide(
         }
         val question = state.confirm.takeIf { !state.isBusy }
         val confirming = question != null
+        // The question takes the list's place: the list comes back at the chosen slot, not at the top.
+        val scroll = remember(confirming) { ScrollState(0) }
         val loading = state.section == SaveStatesSection.LOAD
         // The Guide's sounds as the cursor moves from one slot to the next and as a question (replace, delete) comes and goes
         // (not as the blade arrives or the slots load in; the turn to the other blade sounds in the host).
@@ -196,7 +196,7 @@ internal fun SaveStatesGuide(
                             )
                         }
                         Box(Modifier.weight(1f).fillMaxHeight().padding(vertical = m.px(10f))) {
-                            Column(Modifier.fillMaxSize().verticalScroll(scroll)) {
+                            Column(Modifier.fillMaxSize().verticalScrollAtChosenSlot(scroll)) {
                                 if (question != null) {
                                     val delete = question.kind == SaveStateConfirmKind.DELETE
                                     GuideNote(m, stringResource(question.kind.bodyRes()))
@@ -212,7 +212,7 @@ internal fun SaveStatesGuide(
                                             m, slot, selected, enabled = !state.isBusy,
                                             // Where a state is loaded, a slot with nothing to load is dimmed.
                                             dim = loading && !slot.loadable,
-                                            modifier = if (selected) Modifier.bringIntoViewRequester(selectedRow) else Modifier,
+                                            modifier = if (selected) Modifier.chosenSlot().bringIntoViewRequester(selectedRow) else Modifier,
                                         ) { onSelectSlot(index) }
                                     }
                                 }

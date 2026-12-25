@@ -51,13 +51,11 @@
     <string name="xd_up_try_again">Tentar de novo</string>
     <string name="xd_up_not_offered">Esta versão não será oferecida de novo.</string>
     <string name="xd_up_no_feed">Esta versão não tem canal de atualização: as atualizações vêm de onde você a instalou.</string>
-    <string name="xd_up_off">desligado</string>
     <string name="xd_up_cancel">Cancelar</string>
     <string name="xd_up_allow">Abrir a permissão</string>
     <string name="xd_ab_k_device">Aparelho</string>
     <string name="xd_ab_k_soc">SoC</string>
     <string name="xd_ab_k_gpu">GPU</string>
-    <string name="xd_ab_k_core">Relato do núcleo</string>
     <string name="xd_ab_k_android">Android</string>
     <string name="xd_ab_v_android">%1$s (API %2$d)</string>
     <string name="xd_ab_k_memory">Memória</string>
@@ -106,4 +104,26 @@
     <string name="xd_fd_std_games">Jogos</string>
     <string name="xd_fd_std_done">Criadas em XenDroid: %1$s (já é pasta de jogos), TU e DLC (pastas de conteúdo, em Conteúdo → Instalar).</string>
     <string name="xd_fd_std_failed">Não deu para criar as pastas (acesso ao armazenamento?).</string>
+
+    <string name="cache_budget_title">Limite automático do cache</string>
+    <string name="cache_budget_note">Limita shaders e caches temporários dos jogos removendo os menos usados recentemente (LRU). Saves nunca são tocados.</string>
+    <string name="cache_budget_usage">Tamanho atual do cache: %1$s</string>
+    <string name="cache_budget_measuring">Calculando tamanho do cache…</string>
+    <string name="cache_budget_2gb">2 GB</string>
+    <string name="cache_budget_4gb">4 GB</string>
+    <string name="cache_budget_8gb">8 GB</string>
+    <string name="cache_budget_unlimited">Sem limite</string>
+    <string name="cache_budget_trim_now">Limpar agora</string>
+    <string name="cache_budget_trimmed">Liberados %1$s de caches antigos</string>
+    <string name="cache_budget_within_limit">O cache já está dentro do limite selecionado</string>
+    <string name="cache_budget_busy">Feche o jogo em execução antes de limpar o cache</string>
+    <string name="cache_clean_orphans_now">Limpar caches órfãos agora</string>
+    <string name="cache_clean_orphans_none">Nenhum cache órfão encontrado</string>
+    <string name="cache_clean_orphans_unavailable">Não foi possível escanear todas as pastas de jogos; limpeza adiada para proteger os caches</string>
+    <string name="xd_data_export_xendroid">Atalho de frontend (.xendroid)</string>
+    <string name="xd_data_export_xendroid_sub">Exporta um arquivo .xendroid para Daijishō, ES-DE ou Beacon</string>
+    <string name="xd_data_export">Exportar</string>
+    <string name="xd_data_export_xendroid_done">Atalho .xendroid exportado para %1$s</string>
+    <string name="xd_data_export_xendroid_failed">Não foi possível exportar o atalho .xendroid para %1$s</string>
+    <string name="xd_nv_vk11_banner">O Xendroid+ precisa de um driver Vulkan 1.1 funcional, e este aparelho não oferece.</string>
 </resources>

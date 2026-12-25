@@ -428,7 +428,7 @@ internal fun X360GameDetail(
                         at(picX, picY + picH + 18f).width(m.px(if (port) 624f else picW)),
                         verticalArrangement = Arrangement.spacedBy(m.px(8f)),
                     ) {
-                        StatusLine(m, XdIcons.clock, playedAgo(played)?.let { stringResource(R.string.x360_last_played, it) }
+                        StatusLine(m, XdIcons.clock, playedAgo(played, inSentence = true)?.let { stringResource(R.string.x360_last_played, it) }
                             ?: stringResource(R.string.x360_not_played))
                         if (pinned) StatusLine(m, XdIcons.pin, stringResource(R.string.x360_gd_pinned))
                         if (game.isMultiDisc) StatusLine(m, XdIcons.disc, stringResource(R.string.x360_gd_disc_of, game.discNumber, game.discCount))

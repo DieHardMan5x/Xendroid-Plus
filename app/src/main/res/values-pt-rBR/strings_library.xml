@@ -192,4 +192,6 @@
     <string name="xd_lib_badge_profile">Há um perfil de ajustes recomendado</string>
     <string name="xd_lib_badge_active">%1$dP</string>
     <string name="xd_lib_badge_active_cd">Patches e plugins ligados: %1$d</string>
+
+    <string name="xd_orphan_cleaned_toast">%1$d itens órfãos limpos (%2$s liberados)</string>
 </resources>

@@ -201,6 +201,17 @@ internal fun readControllerBatteryPercent(): Int? {
     }.getOrNull()
 }
 
+/** A reading too costly for every tick: taken once a second and held in between. */
+internal class OncePerSecond<T>(private val pollHz: Int, initial: T, private val read: () -> T) {
+    var value = initial
+        private set
+
+    fun at(tick: Long): T {
+        if (tick % pollHz.coerceIn(1, 10) == 0L) value = read()
+        return value
+    }
+}
+
 private fun readRamUsage(context: Context): Pair<Long, Long> {
     val manager = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
     val info = ActivityManager.MemoryInfo()
@@ -447,6 +458,8 @@ fun FpsOverlay(
         var currentZeroFg = sample.zeroFg
         var currentP2pPingMs = sample.p2pPingMs
         var frameWorst = FrameTimeWorst()
+        val ramReading = OncePerSecond(pollHz, sample.ramUsed to sample.ramTotal) { readRamUsage(context) }
+        val batteryTemp = OncePerSecond(pollHz, sample.batteryCelsius) { readBatteryTemperature(context) }
 
         while (true) {
             val currentFps = session.averageFps()
@@ -528,14 +541,14 @@ fun FpsOverlay(
 
                 val gpuUsage = if (HudMetric.GPU in metrics) gpuLoad.read() else null
 
-                val bTemp = if (HudMetric.BATTERY_TEMPERATURE in metrics) readBatteryTemperature(context) else 0f
+                val bTemp = if (HudMetric.BATTERY_TEMPERATURE in metrics) batteryTemp.at(tick) else 0f
                 // The SoC's sensors once a second with EMA smoothing (alpha = 0.35, spike > 20 °C/s rejected).
                 val sTemp = when {
                     HudMetric.SOC_TEMPERATURE !in metrics -> null
                     tick % pollHz.coerceIn(1, 10) == 0L -> thermometer.readSmoothed(SystemClock.elapsedRealtime())
                     else -> currentSocCelsius
                 }
-                val ram = if (HudMetric.RAM in metrics) readRamUsage(context) else (0L to 0L)
+                val ram = if (HudMetric.RAM in metrics) ramReading.at(tick) else (0L to 0L)
                 // The fuel gauge once a second: four binder calls are not worth 4 Hz.
                 if (metrics.any { it in POWER_METRICS } && tick % pollHz.coerceIn(1, 10) == 0L) {
                     val battery = runCatching { readBatterySample(context) }.getOrNull()

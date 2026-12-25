@@ -60,7 +60,7 @@ class LibraryOnlineScreenTest {
         val (container, vm) = library(rooms)
         val compress = container.gameCompressViewModelFactory().create(GameCompressViewModel::class.java)
         compose.app {
-            GameLibraryScreen(vm, {}, {}, {}, {}, {}, { _, _, _, _ -> }, { _, _ -> }, { _, _ -> }, { _, _ -> }, {}, {}, {}, compress)
+            GameLibraryScreen(vm, {}, {}, compress)
         }
         Fixture.settle()
         compose.waitForIdle()

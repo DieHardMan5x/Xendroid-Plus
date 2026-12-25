@@ -94,6 +94,7 @@ import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.LayoutDirection
@@ -127,6 +128,7 @@ import xendroid.compose.ui.design.verticalScrollFade
 import xendroid.compose.ui.panel.GuestPanelOption
 import xendroid.compose.ui.x360.GuideRing
 import xendroid.compose.ui.design.xdHeading
+import xendroid.compose.ui.design.xdPill
 import xendroid.compose.ui.design.statePlate
 import xendroid.compose.ui.design.xdRound
 import xendroid.compose.ui.design.xdRoundCorners
@@ -631,8 +633,18 @@ internal fun MetroStatus(status: List<MenuStat>) {
 @Composable
 private fun MetroRail(state: InGameMenuState, short: Boolean, onPage: (InGamePage) -> Unit, onGuide: () -> Unit) {
     val c = Xd.colors
+    // As wide as the longest name in the chosen one's weight, so switching category does not resize the rail.
+    val style = XdText.label.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+    val names = InGamePage.entries.map { xdHeading(it.label()) } + xdHeading(stringResource(R.string.menu_guide_toggle))
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    val widest = remember(names, style, density) {
+        with(density) { names.maxOf { measurer.measure(it, style, maxLines = 1).size.width }.toDp() }
+    }
+    // Padding, icon and gap take 59 dp; one more covers their rounding to pixels.
+    val width = (widest + 60.dp).coerceIn(if (short) 136.dp else 156.dp, 220.dp)
     Column(
-        Modifier.width(if (short) 136.dp else 156.dp).fillMaxHeight().verticalScroll(rememberScrollState()).padding(vertical = 6.dp),
+        Modifier.width(width).fillMaxHeight().verticalScroll(rememberScrollState()).padding(vertical = 6.dp),
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         for (page in InGamePage.entries) {
@@ -780,7 +792,7 @@ private fun Head(
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         if (compactActions && model.savedChanges > 0) {
-            val pillShape = RoundedCornerShape(50)
+            val pillShape = xdPill()
             Row(
                 Modifier
                     .heightIn(min = 34.dp)
@@ -1123,14 +1135,20 @@ private fun MenuRow(
                     colors = SliderDefaults.colors(thumbColor = c.acc, activeTrackColor = c.acc, inactiveTrackColor = c.solid(c.s4),
                         activeTickColor = c.onAcc.copy(alpha = 0.4f), inactiveTickColor = c.fg3.copy(alpha = 0.4f)))
             }
+            // Neither side is weighted: the stepper goes under a name it would otherwise break.
+            RowKind.CYCLE -> FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+                verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                Box(Modifier.align(Alignment.CenterVertically).padding(end = 10.dp)) { TitleLine(title, value, danger) }
+                XdStepper(value.text.orEmpty(), { onAdjust(-1) }, { onAdjust(1) }, Modifier.align(Alignment.CenterVertically),
+                    enabled = value.enabled, minLabelWidth = 72.dp)
+            }
             else -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Column(Modifier.weight(1f)) {
-                    TitleLine(title, value, danger, under = kind != RowKind.CYCLE && kind != RowKind.INFO)
+                    TitleLine(title, value, danger, under = kind != RowKind.INFO)
                     if (kind == RowKind.INFO) value.text?.let { Text(it, style = XdText.small, color = c.fg2, maxLines = 3, overflow = TextOverflow.Ellipsis) }
                 }
                 when (kind) {
                     RowKind.TOGGLE -> XdSwitch(value.on, null)
-                    RowKind.CYCLE -> XdStepper(value.text.orEmpty(), { onAdjust(-1) }, { onAdjust(1) }, enabled = value.enabled, minLabelWidth = 72.dp)
                     RowKind.BUTTON -> if (!danger) Icon(XdIcons.chevR, null, Modifier.size(16.dp), tint = c.fg3)
                     else -> {}
                 }

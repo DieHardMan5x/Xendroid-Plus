@@ -69,7 +69,7 @@ private const val MIN_REFRESH_INDICATOR_MS = 500L
 private const val LIVE_STATS_RETRY_MS = 30_000L
 
 /** Which long-press action triggered title-id resolution (both need the id, then branch). */
-enum class GameAction { PER_GAME_SETTINGS, GAME_PATCHES, MANAGE_CONTENT, SAVES, DIAGNOSTICS }
+enum class GameAction { GAME_PATCHES, MANAGE_CONTENT, SAVES, DIAGNOSTICS }
 enum class LibrarySort(val label: String) {
     // The names are stored on disk: never rename one.
     NAME_ASC("Name A–Z"), NAME_DESC("Name Z–A"), FORMAT("Format"), RECENT("Recently played"),
@@ -833,7 +833,6 @@ class GameLibraryViewModel(
         unannouncedCleanup = OrphanCleanupReport.EMPTY
     }
 
-    fun requestPerGameSettings(game: Game) = request(game, GameAction.PER_GAME_SETTINGS)
     fun requestGamePatches(game: Game) = request(game, GameAction.GAME_PATCHES)
     fun requestContentManager(game: Game) = request(game, GameAction.MANAGE_CONTENT)
     fun requestSaves(game: Game) = request(game, GameAction.SAVES)

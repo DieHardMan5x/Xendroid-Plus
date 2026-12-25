@@ -32,7 +32,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.DropdownMenu
@@ -65,6 +64,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Shape
@@ -248,7 +248,7 @@ fun XdButton(
         XdButtonSize.MD -> XdText.button
         XdButtonSize.LG -> XdText.button.copy(fontSize = 15.sp)
     }
-    val shape = RoundedCornerShape(50)
+    val shape = xdPill()
     Row(
         modifier
             // An accent ring would vanish on the accent fill of a primary button.
@@ -312,7 +312,7 @@ fun XdChip(
     icon: ImageVector? = null,
 ) {
     val c = Xd.colors
-    val shape = RoundedCornerShape(50)
+    val shape = xdPill()
     val mark = if (c.plates) c.fg else c.accTone.ink
     Row(
         modifier
@@ -404,7 +404,7 @@ fun XdSwitch(
     val track by animateColorAsState(if (checked) c.acc else if (light) c.fg3 else c.s4, animationSpec = colorSpec, label = "track")
     val thumb by animateColorAsState(if (checked) c.onAcc else if (light) Color.White else Color(0xFFCFD8D2), animationSpec = colorSpec, label = "thumb")
     val x by animateDpAsState(if (checked) 21.dp else 3.dp, animationSpec = dpSpec, label = "x")
-    val shape = RoundedCornerShape(50)
+    val shape = xdPill()
     Box(
         modifier
             .focusRing(shape)
@@ -418,7 +418,7 @@ fun XdSwitch(
             .semantics { if (contentDescription != null) this.contentDescription = contentDescription }
             .alpha(if (enabled) 1f else 0.4f),
     ) {
-        Box(Modifier.offset(x = x, y = 3.dp).size(22.dp).clip(CircleShape).background(thumb))
+        Box(Modifier.offset(x = x, y = 3.dp).size(22.dp).clip(if (XdSkin.x360) RectangleShape else CircleShape).background(thumb))
     }
 }
 

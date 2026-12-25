@@ -140,7 +140,7 @@ class GameCards(
                 Text(game.name, style = XdText.hero, color = c.fg, maxLines = 3, overflow = TextOverflow.Ellipsis)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     XdStatusPill(compatShortText(data.status(game)), data.status(game).tone(), Modifier.align(Alignment.CenterVertically))
-                    Text(if (played != null) listOfNotNull(playTime(played), playedAgo(played)).joinToString(" · ")
+                    Text(if (played != null) listOfNotNull(playTime(played), playedAgo(played, inSentence = playTime(played) != null)).joinToString(" · ")
                         else stringResource(R.string.xd_lib_never_played), style = XdText.bodySm, color = c.fg2,
                         modifier = Modifier.align(Alignment.CenterVertically))
                 }

@@ -20,8 +20,9 @@ import xendroid.compose.settings.UiModeStore
  * The menu (Back) has the Graphics · System · Controls · Session tabs; Graphics says the driver the
  * game runs on; with a controller (key events), RB/LB change tabs, the D-pad reaches "More options
  * (N)" and A opens it as "Fewer options", which stays open after changing tabs and back; System
- * has the frame limit block. In Player, Graphics' "More options" holds two and Session has none,
- * with no Win-FG. With the app in Portuguese, the tabs, footer and exit question are in Portuguese.
+ * has the frame limit. In Player, with no LSFG DLL imported, Graphics' "More options" holds four
+ * and still shows Win-FG (frame generation is in both modes), System has none and Session one (the
+ * scene marker). With the app in Portuguese, the tabs, footer and exit question are in Portuguese.
  *
  * Left for the phone: a 4:3 or split screen, TalkBack's speech, a keyboard's Esc.
  */
@@ -54,10 +55,9 @@ class Item27InGameMenuTest {
             // Low in the Graphics tab: scrolled into view (it throws when the line is not there).
             s.findInMenu(By.textStartsWith(startOf(R.string.menu_driver, "X")))
 
-            // A controller: RB to System (the frame limit block), LB back to Graphics.
+            // A controller: RB to System (the frame limit), LB back to Graphics.
             s.device.pressKeyCode(KeyEvent.KEYCODE_BUTTON_R1)
-            s.find(s.text(R.string.menu_frame_limit_title))
-            assertTrue(s.device.hasObject(By.textStartsWith(startOf(R.string.menu_live_limit, "X"))))
+            s.find(s.text(R.string.menu_t_fps))
             s.device.pressKeyCode(KeyEvent.KEYCODE_BUTTON_L1)
             s.find(s.text(R.string.menu_tab_graphics))
 
@@ -79,13 +79,16 @@ class Item27InGameMenuTest {
             s.find(fewer)
         }
 
-        // Player (item 16): two advanced options in Graphics, none in Session, no frame generation.
+        // Player (item 16): frame generation stays; the developer options are gone.
         UiModeStore.write(context, UiMode.PLAYER)
         inGame(game) { s ->
-            s.findInMenu(s.text(R.string.menu_more_options, 2))
-            assertFalse(s.device.hasObject(By.textStartsWith("Win-FG")))
-            s.page(R.string.menu_tab_session)
+            s.findInMenu(s.text(R.string.menu_t_winfg))
+            s.findInMenu(s.text(R.string.menu_more_options, 4))
+            s.page(R.string.menu_tab_system)
+            s.findInMenu(s.text(R.string.menu_t_shading_rate))
             assertFalse(s.device.wait(Until.hasObject(By.textStartsWith(startOf(R.string.menu_more_options, 7))), 3_000) == true)
+            s.page(R.string.menu_tab_session)
+            s.findInMenu(s.text(R.string.menu_more_options, 1))
         }
 
         // Portuguese (item 28): the app's own language set to pt-BR.

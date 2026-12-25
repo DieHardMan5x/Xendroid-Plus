@@ -109,6 +109,7 @@ import xendroid.compose.ui.ingame.RowKind
 import xendroid.compose.ui.ingame.InGameMenuState
 import xendroid.compose.ui.ingame.InGamePage
 import xendroid.compose.ui.ingame.SaveStatesOverlay
+import xendroid.compose.ui.ingame.inapplicableFrameGenRows
 import xendroid.compose.ui.x360.LocalX360Sound
 import xendroid.compose.ui.x360.X360Sound
 import xendroid.compose.ui.ingame.formatMenuDriverStat
@@ -4731,7 +4732,8 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
             InGameAction.WINFG_PRESET to MenuValue(text = stringResource(listOf(R.string.menu_preset_quality, R.string.menu_preset_balanced,
                 R.string.menu_preset_performance)[fgPreset.intValue.coerceIn(0, 2)])),
             InGameAction.LSFG to MenuValue(on = presentation.requested && presentation.engine == 1,
-                enabled = lsfgCache.value != null && !importingLsfg),
+                enabled = lsfgCache.value != null && !importingLsfg,
+                note = if (lsfgCache.value == null && !importingLsfg) stringResource(R.string.menu_lsfg_needs_dll) else null),
             InGameAction.LSFG_MULTIPLIER to MenuValue(text = "${lsfgMultiplier.intValue}×"),
             InGameAction.LSFG_TARGET to MenuValue(text = lsfgTargetText()),
             // Performance
@@ -4901,14 +4903,19 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
                 menuNetworkSummary.value,
             ),
         )
+        val applicable = values - inapplicableFrameGenRows(
+            zeroFgOn = zeroFgMode.value != ZeroFgMode.OFF,
+            winFgOn = presentation.requested && presentation.engine == 0,
+            lsfgImported = lsfgCache.value != null,
+        )
         val withProfile = recommendedNow.value?.let { r ->
-            values + (InGameAction.APPLY_RECOMMENDED_PROFILE to MenuValue(
+            applicable + (InGameAction.APPLY_RECOMMENDED_PROFILE to MenuValue(
                 text = r.loaded.profile.name,
                 short = stringResource(if (r.applied) R.string.quick_deck_profile_applied else R.string.quick_deck_profile_apply),
                 note = stringResource(if (r.applied) R.string.quick_deck_profile_applied else R.string.quick_deck_profile_note),
                 enabled = !r.applied && bootedState.value,
             ))
-        } ?: values
+        } ?: applicable
         return InGameMenuModel(
             values = withProfile, gameName = loadingName, art = loadingArt.value, player = menuPlayerPicture, paused = menuPaused.value, status = menuStatus.value,
             notes = notes, logSessions = menuLogSessions.value, savedChanges = if (autoSave.value) sessionChanges.intValue else 0,

@@ -78,6 +78,8 @@ import xendroid.compose.shots.Phone
 import xendroid.compose.shots.ShotApp
 import xendroid.compose.shots.app
 import xendroid.compose.ui.design.InputMode
+import xendroid.compose.ui.design.LocalXdToast
+import xendroid.compose.ui.design.XdToastState
 import xendroid.compose.ui.design.XdSkin
 import xendroid.compose.ui.drivers.DriversScreen
 import xendroid.compose.ui.settings.driverName
@@ -196,6 +198,34 @@ class DriverDirectCheckScreenTest {
                 DriversScreen(vm, onBack = {}, initialSection = section)
             }
         }
+    }
+
+    /** The reason a choice was refused is said in the app's language. */
+    @Test fun aRefusedChoiceSaysWhy() {
+        val (vm, _) = world(optionOn = false, chosen = false)
+        val toast = XdToastState()
+        compose.app {
+            CompositionLocalProvider(LocalActivityResultRegistryOwner provides owner, LocalXdToast provides toast) {
+                DriversScreen(vm, onBack = {}, initialSection = "drv:inst")
+            }
+        }
+        ready { useButtons() }.press()
+        waitFor { requests.size == 1 }
+        choose(null, optionOn = true)
+        passes()
+        val refused = Fixture.context.getString(R.string.drv_probe_failed, text(R.string.drv_probe_option_changed))
+        waitFor { toast.current?.message == refused }
+    }
+
+    @Test fun settingsThatCannotBeReadAreSaidAndTheWarningCloses() {
+        val (vm, _) = world(optionOn = false)
+        // A folder where the file was: every read of it fails from here on.
+        val config = xendroid.compose.Application.get_global_config_file()
+        assertTrue(config.delete() && config.mkdir())
+        show(vm)
+        waitForCount(1) { compose.onAllNodesWithText(text(R.string.set_config_failed)) }
+        compose.onNodeWithText(text(R.string.common_close)).performClick()
+        waitForCount(0) { compose.onAllNodesWithText(text(R.string.set_config_failed)) }
     }
 
     /** The screen of the drawer: left and come back to, with its model kept. */

@@ -38,7 +38,6 @@ import xendroid.compose.ui.design.xdBackdrop
 import xendroid.compose.R
 import xendroid.compose.core.AllFilesAccess
 import xendroid.compose.data.Game
-import xendroid.compose.data.GameFormat
 import xendroid.compose.settings.GameSettingsViewModel
 import xendroid.compose.settings.PinnedSettings
 import xendroid.compose.ui.compress.GameCompressViewModel
@@ -72,22 +71,9 @@ private const val SCAN_PROGRESS_DELAY_MS = 700L
 @Composable
 fun GameLibraryScreen(
     viewModel: GameLibraryViewModel,
-    onOpenSettings: () -> Unit,
-    onOpenKeymap: () -> Unit,
-    onOpenAbout: () -> Unit,
     onOpenProfiles: () -> Unit,
-    onOpenTouchControls: () -> Unit,
-    onOpenPerGameSettings: (titleId: String, gameName: String, format: GameFormat, launchUri: String) -> Unit,
-    onOpenGamePatches: (titleId: String, gameName: String) -> Unit,
-    onOpenContentManager: (titleId: String, gameName: String) -> Unit,
-    onOpenSaves: (titleId: String, gameName: String) -> Unit,
-    onOpenDiagnostics: (String?) -> Unit,
-    onOpenInstallContent: () -> Unit,
     onInstallFromDisc: (String) -> Unit,
     compressVm: GameCompressViewModel,
-    onOpenPhoneController: () -> Unit = {},
-    onOpenControllerTest: () -> Unit = {},
-    onOpenBenchmark: () -> Unit = {},
     /** The game sheet, at a section ("settings") or its overview (null). */
     onOpenGame: (Game, String?) -> Unit = { _, _ -> },
     /** This game's settings view model (the panel's quick settings); null hides them. */

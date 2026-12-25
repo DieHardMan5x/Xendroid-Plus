@@ -34,6 +34,26 @@ upstream BSD/MIT files.
 | JetBrains Mono (app font, IDs and config keys) | google/fonts `ofl/jetbrainsmono` (variable) | SIL Open Font License 1.1, `app/src/main/assets/font-licenses/JetBrainsMono-OFL.txt` |
 | Open Sans (Xbox 360 Experience dashboard font) | `@fontsource/open-sans` 5.3.0, weights 300/400/600, latin and latin-ext subsets merged to `res/font/x360_open_sans_*.ttf` | SIL Open Font License 1.1, `app/src/main/assets/font-licenses/OpenSans-OFL.txt` |
 | Snapdragon Game Super Resolution 1 | SnapdragonStudios/snapdragon-gsr `d926f074bcb9d714e179f1ce0fcb9ee2eeb5074e` (`sgsr/v1/include/glsl/sgsr1_shader_mobile.frag`) | `third_party/sgsr/LICENSE` (BSD-3-Clause); ported to XESL as `xenia/src/xenia/ui/shaders/guest_output_sgsr.xesli` with the notice kept |
+| libadrenotools (custom GPU driver loading), with its `lib/linkernsbypass` | Vendored source | `xenia/third_party/libadrenotools/LICENSE` and `xenia/third_party/libadrenotools/lib/linkernsbypass/LICENSE` (BSD-2-Clause) |
+| LZ4 | Vendored source | `xenia/third_party/lz4/LICENSE` (BSD-2-Clause) |
+| Zstandard | Vendored source | `xenia/third_party/zstd/LICENSE` (BSD-3-Clause, the BSD option of its dual license) |
+| zlib-ng | Vendored source | `xenia/third_party/zlib-ng/LICENSE.md` (zlib) |
+| ZArchive | Vendored source | `xenia/third_party/zarchive/LICENSE` (MIT-0) |
+| Boost.Context (assembly primitives only) | Vendored source | BSL-1.0 per its source headers (`xenia/third_party/boost_context/context/include/boost/context/detail/fcontext.hpp`); same text as `xenia/third_party/asio/LICENSE_1_0.txt` |
+| Asio | Vendored source | `xenia/third_party/asio/LICENSE_1_0.txt` (BSL-1.0) |
+| UTF8-CPP | Vendored source | `xenia/third_party/utfcpp/LICENSE` (BSL-1.0) |
+| toml++ | Vendored source | `xenia/third_party/tomlplusplus/LICENSE` (MIT) |
+| date | Vendored source | `xenia/third_party/date/LICENSE.txt` (MIT, per file) |
+| disruptorplus | Vendored source | `xenia/third_party/disruptorplus/LICENSE.txt` (MIT) |
+| RapidJSON | Vendored source | `xenia/third_party/rapidjson/license.txt` (MIT) |
+| half (included by the x64 backend and the trace viewer sources) | Vendored source | `xenia/third_party/half/LICENSE.txt` (MIT) |
+| Vulkan Memory Allocator | Vendored source | `xenia/third_party/VulkanMemoryAllocator/LICENSE.txt` (MIT) |
+| FidelityFX CAS and FSR | Vendored source | `xenia/third_party/FidelityFX-CAS/LICENSE.txt`, `xenia/third_party/FidelityFX-FSR/license.txt` (MIT) |
+| xbyak_aarch64 | Vendored source | `xenia/third_party/xbyak_aarch64/LICENSE` (Apache-2.0) |
+| Vulkan-Headers | Vendored source | `xenia/third_party/Vulkan-Headers/LICENSE.md` (Apache-2.0) |
+| FXAA | Vendored source | `xenia/third_party/fxaa/LICENSE` (BSD-3-Clause) |
+| AndroidX and Jetpack Compose, Kotlin and kotlinx, Coil, Retrofit, OkHttp, Gson | Gradle dependencies (`app/build.gradle`, `emulator-core/build.gradle`) | Apache-2.0, as declared in their Maven POMs |
+| Game patches (`xenia-canary/game-patches`) | `patches/xenia-canary`, bundled as `assets/game-patches/` | No license file in the local copy; credited to the xenia-canary/game-patches contributors |
 
 Paths above are relative to `emulator-core/src/main/cpp` unless fully qualified.
 XenDroid-specific modifications are recorded in each `XENDROID_INTEGRATION.md`.

@@ -38,7 +38,6 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import xendroid.compose.AppContainer
-import xendroid.compose.data.GameFormat
 import xendroid.compose.gamepad.GamepadController
 import xendroid.compose.gamepad.GamepadEditorScreen
 import xendroid.compose.settings.GameSettingsViewModel
@@ -50,7 +49,6 @@ import xendroid.compose.ui.content.InstallContentViewModel
 import xendroid.compose.ui.content.InstallContentScreen
 import xendroid.compose.ui.library.GameLibraryScreen
 import xendroid.compose.ui.library.GameLibraryViewModel
-import xendroid.compose.ui.settings.PerGameSettingsScreen
 import xendroid.compose.ui.settings.SettingsScreen
 import xendroid.compose.ui.about.AboutScreen
 import xendroid.compose.ui.keymap.KeymapScreen
@@ -74,8 +72,6 @@ object Routes {
     const val PROFILES = "profiles"
     const val USERDATA = "userdata"   // action, not a destination (see GameLibraryScreen)
     const val GAMEPAD_EDITOR = "gamepad_editor"
-    // "$PER_GAME_SETTINGS/{titleId}?name={name}&format={format}&uri={uri}"
-    const val PER_GAME_SETTINGS = "per_game_settings"
     // "$GAME_PATCHES/{titleId}?name={name}"
     const val GAME_PATCHES = "game_patches"
     // "$CONTENT_MANAGER/{titleId}?name={name}"
@@ -275,38 +271,10 @@ fun AppNavHost(
                     collectionsArea = collectionsArea,
                     areaReset = areaReset,
                     onAreaHandled = { areaReset = false },
-                    onOpenSettings = { navigateOnce(Routes.SETTINGS) },
-                    onOpenKeymap = { navigateOnce(Routes.KEYMAP) },
-                    onOpenAbout = { navigateOnce(Routes.ABOUT) },
                     onOpenProfiles = { navigateOnce(Routes.PROFILES) },
-                    onOpenTouchControls = { navigateOnce(Routes.GAMEPAD_EDITOR) },
-                    onOpenPerGameSettings = { titleId, name, format, launchUri ->
-                        navigateOnce(
-                            "${Routes.PER_GAME_SETTINGS}/$titleId" +
-                                "?name=${Uri.encode(name)}" +
-                                "&format=${format.name}" +
-                                "&uri=${Uri.encode(launchUri)}"
-                        )
-                    },
-                    onOpenGamePatches = { titleId, name ->
-                        navigateOnce("${Routes.GAME_PATCHES}/$titleId?name=${Uri.encode(name)}")
-                    },
-                    onOpenContentManager = { titleId, name ->
-                        navigateOnce("${Routes.CONTENT_MANAGER}/$titleId?name=${Uri.encode(name)}")
-                    },
-                    onOpenSaves = { titleId, name ->
-                        navigateOnce("${Routes.SAVES}/$titleId?name=${Uri.encode(name)}")
-                    },
-                    onOpenDiagnostics = { titleId ->
-                        navigateOnce("${Routes.DIAGNOSTICS}?title=${titleId.orEmpty()}")
-                    },
-                    onOpenInstallContent = { navigateOnce("${Routes.CONTENT}?section=${xendroid.compose.ui.content.ContentSections.INSTALL}") },
                     onInstallFromDisc = { path ->
                         navigateOnce("${Routes.INSTALL_CONTENT}?src=" + Uri.encode(path))
                     },
-                    onOpenPhoneController = { navigateOnce(Routes.PHONE_CONTROLLER) },
-                    onOpenControllerTest = { navigateOnce(Routes.CONTROLLER_TEST) },
-                    onOpenBenchmark = { navigateOnce(Routes.BENCHMARK) },
                     onOpenUpdates = { navigateOnce(Routes.UPDATES) },
                     onCreateProfile = { tag ->
                         val locale = java.util.Locale.getDefault().let { xendroid.compose.ui.library.FirstRun.guestLocale(it.language, it.country) }
@@ -463,25 +431,6 @@ fun AppNavHost(
             GamepadEditorScreen(
                 controller = controller, onDone = entry.backOnce(nav),
                 titleId = entry.arguments?.getString("titleId"), gameName = entry.arguments?.getString("name"),
-            )
-        }
-        composable(
-            route = "${Routes.PER_GAME_SETTINGS}/{titleId}?name={name}&format={format}&uri={uri}",
-            arguments = listOf(
-                navArgument("titleId") { type = NavType.StringType },
-                navArgument("name") { type = NavType.StringType; nullable = true; defaultValue = null },
-                navArgument("format") { type = NavType.StringType; nullable = true; defaultValue = null },
-                navArgument("uri") { type = NavType.StringType; nullable = true; defaultValue = null },
-            ),
-        ) { backStackEntry ->
-            val titleId = backStackEntry.arguments?.getString("titleId") ?: return@composable
-            val gameName = backStackEntry.arguments?.getString("name") ?: ""
-            val vm: GameSettingsViewModel =
-                viewModel(factory = container.gameSettingsViewModelFactory(titleId))
-            PerGameSettingsScreen(
-                vm = vm,
-                gameName = gameName,
-                onBack = backStackEntry.backOnce(nav),
             )
         }
         composable(

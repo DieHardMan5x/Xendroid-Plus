@@ -1,5 +1,7 @@
 package xendroid.compose.roadmap
 
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -31,14 +33,16 @@ import xendroid.compose.settings.GameSettingsViewModel.ProfileMessage
 import xendroid.compose.settings.GameSettingsViewModel.ProfilePreview
 import xendroid.compose.settings.Setting
 import xendroid.compose.settings.SettingsSchema
-import xendroid.compose.ui.settings.PerGameSettingsScreen
+import xendroid.compose.ui.game.SettingsDialogs
+import xendroid.compose.ui.settings.RecommendedProfilesCard
 import xendroid.compose.ui.theme.xendroidTheme
 
 /**
  * Roadmap item 35 (C05): a settings profile file put in the user data's settings-profiles
- * folder ("teste.json", as in the roadmap). A game's settings screen offers it ("From the file
- * teste.json…"); with this game's widescreen set Off by the player, the preview says the frame
- * limit goes 60 → 30 and widescreen stays Off; applying writes only that, for this game;
+ * folder ("teste.json", as in the roadmap). The game sheet's recommended card offers it ("From the
+ * file teste.json…"; the card and its dialogs are shown on their own here); with this game's
+ * widescreen set Off by the player, the preview says the frame limit goes 60 → 30 and widescreen
+ * stays Off; applying writes only that, for this game;
  * restoring puts the limit back to following the global one, but keeps a value the player
  * changed after applying. A newer format or an unknown requirement refuses the file; a GPU
  * requirement this phone does not meet says "Not offered on this phone".
@@ -108,7 +112,7 @@ class Item35RecommendedSettingsTest {
         val offered = loaded(vm).offered.single { it.profile.id == "teste-30" }
         assertEquals(ProfileSource.LOCAL, offered.source)
         assertEquals("teste.json", offered.origin)
-        compose.setContent { xendroidTheme { PerGameSettingsScreen(vm, gameName = "Roadmap", onBack = {}) } }
+        compose.setContent { xendroidTheme { Recommended(vm) } }
         waitFor(Device.string(R.string.prof_title))
         compose.onNodeWithText(name).assertExists()
         compose.onNodeWithText(Device.string(R.string.prof_from_file, "teste.json")).assertExists()
@@ -158,9 +162,7 @@ class Item35RecommendedSettingsTest {
 
     @Test fun refusedFilesAndOtherPhonesAreSaid() {
         var shown by mutableStateOf<GameSettingsViewModel?>(null)
-        compose.setContent {
-            xendroidTheme { shown?.let { vm -> key(vm) { PerGameSettingsScreen(vm, gameName = "Roadmap", onBack = {}) } } }
-        }
+        compose.setContent { xendroidTheme { shown?.let { vm -> key(vm) { Recommended(vm) } } } }
         fun open(): GameSettingsViewModel = viewModel().also { shown = it }
 
         profiles(version = 2)
@@ -179,4 +181,12 @@ class Item35RecommendedSettingsTest {
         assertEquals(name, state.notHere.single().first.profile.name)
         waitFor(Device.string(R.string.prof_not_here))
     }
+}
+
+/** The recommended profiles as the game sheet shows them. */
+@Composable
+private fun Recommended(vm: GameSettingsViewModel) {
+    val profiles by vm.profilesState.collectAsState()
+    if (!profiles.isEmpty) RecommendedProfilesCard(profiles, vm::previewProfile, vm::previewRestore)
+    SettingsDialogs(vm)
 }

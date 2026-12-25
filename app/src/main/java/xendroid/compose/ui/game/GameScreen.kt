@@ -466,7 +466,7 @@ private fun PresetsSheet(gameName: String, editing: SettingsEditing, vm: GameSet
 
 /** The dialogs of the recommended and community profiles (their previews and results). */
 @Composable
-private fun SettingsDialogs(vm: GameSettingsViewModel) {
+internal fun SettingsDialogs(vm: GameSettingsViewModel) {
     val preview by vm.profilePreview.collectAsStateWithLifecycle()
     val message by vm.profileMessage.collectAsStateWithLifecycle()
     val community by vm.communityState.collectAsStateWithLifecycle()

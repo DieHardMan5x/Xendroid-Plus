@@ -56,6 +56,21 @@ def syncEngineLicenses = tasks.register('syncEngineLicenses', Sync) {
         from('../emulator-core/src/main/cpp/xenia/third_party/mbedtls/LICENSE') { rename { 'mbedtls-license.txt' } }
         from('../emulator-core/src/main/cpp/xenia/third_party/libjuice/LICENSE') { rename { 'libjuice-MPL-2.0.txt' } }
         from('../emulator-core/src/main/cpp/xenia/third_party/miniupnp/miniupnpc/LICENSE') { rename { 'miniupnpc-BSD-3-Clause.txt' } }
+        from('../emulator-core/src/main/cpp/xenia/third_party/libadrenotools/LICENSE') { rename { 'adrenotools-BSD-2-Clause.txt' } }
+        from('../emulator-core/src/main/cpp/xenia/third_party/lz4/LICENSE') { rename { 'lz4-BSD-2-Clause.txt' } }
+        from('../emulator-core/src/main/cpp/xenia/third_party/zstd/LICENSE') { rename { 'zstd-BSD-3-Clause.txt' } }
+        from('../emulator-core/src/main/cpp/xenia/third_party/zlib-ng/LICENSE.md') { rename { 'zlib-ng-license.txt' } }
+        from('../emulator-core/src/main/cpp/xenia/third_party/zarchive/LICENSE') { rename { 'zarchive-license.txt' } }
+        from('../emulator-core/src/main/cpp/xenia/third_party/fxaa/LICENSE') { rename { 'fxaa-BSD-3-Clause.txt' } }
+        from('../emulator-core/src/main/cpp/xenia/third_party/xbyak_aarch64/LICENSE') { rename { 'xbyak-aarch64-Apache-2.0.txt' } }
+        from('../emulator-core/src/main/cpp/xenia/third_party/asio/LICENSE_1_0.txt') { rename { 'boost-BSL-1.0.txt' } }
+        from('../emulator-core/src/main/cpp/xenia/third_party/tomlplusplus/LICENSE') { rename { 'tomlplusplus-MIT.txt' } }
+        from('../emulator-core/src/main/cpp/xenia/third_party/date/LICENSE.txt') { rename { 'date-MIT.txt' } }
+        from('../emulator-core/src/main/cpp/xenia/third_party/disruptorplus/LICENSE.txt') { rename { 'disruptorplus-MIT.txt' } }
+        from('../emulator-core/src/main/cpp/xenia/third_party/rapidjson/license.txt') { rename { 'rapidjson-license.txt' } }
+        from('../emulator-core/src/main/cpp/xenia/third_party/VulkanMemoryAllocator/LICENSE.txt') { rename { 'vma-MIT.txt' } }
+        from('../emulator-core/src/main/cpp/xenia/third_party/FidelityFX-CAS/LICENSE.txt') { rename { 'fidelityfx-cas-MIT.txt' } }
+        from('../emulator-core/src/main/cpp/xenia/third_party/FidelityFX-FSR/license.txt') { rename { 'fidelityfx-fsr-MIT.txt' } }
         from('../THIRD-PARTY-NOTICES.md') { rename { 'xendroid-notices.txt' } }
         from('../LICENSE') { rename { 'xendroid-AGPL-3.0.txt' } }
     }

@@ -1,8 +1,8 @@
 package xendroid.compose.settings
 
-import xendroid.compose.driver.DirectDriverProbe
 import android.content.Context
 import androidx.core.content.edit
+import xendroid.compose.driver.DirectDriverProbe
 
 /**
  * The redesign's view of the settings (docs/ui-redesign/bc, lote 1 and the game sheet): each

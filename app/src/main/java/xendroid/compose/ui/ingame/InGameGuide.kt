@@ -473,13 +473,14 @@ internal fun GuideLine(
         ) {
             Icon(icon, null, Modifier.size(m.px(24f)), tint = if (selected) Color.White else GuideIcon)
             Column(Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(m.px(8f))) {
+                // The tag goes under a name that needs the whole line, so the name is never broken in two.
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(m.px(8f)), verticalArrangement = Arrangement.Center) {
                     Text(
                         label.capitalized(), style = x360Style(m.px(20f).coerceAtLeast(12.dp), if (selected) FontWeight.SemiBold else FontWeight.Normal, X360_LIST_FONT_SCALE),
                         color = if (danger && !selected) GuideDanger else ink, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
+                        modifier = Modifier.align(Alignment.CenterVertically),
                     )
-                    if (own) GuideTag(m, selected)
+                    if (own) GuideTag(m, selected, Modifier.align(Alignment.CenterVertically))
                 }
                 sub?.let { Text(it, style = x360Style(m.px(15f).coerceAtLeast(10.dp), maxScale = X360_LIST_FONT_SCALE), color = soft, maxLines = 2, overflow = TextOverflow.Ellipsis) }
             }
@@ -566,8 +567,8 @@ private fun GuidePill(m: X360Metrics, text: String, on: Boolean, check: Boolean,
 
 /** "this game": the value is the game's own. */
 @Composable
-private fun GuideTag(m: X360Metrics, selected: Boolean) {
-    Box(Modifier.background(if (selected) Color.Black.copy(alpha = 0.22f) else GuideTagGround).padding(horizontal = m.px(6f), vertical = m.px(1f))) {
+private fun GuideTag(m: X360Metrics, selected: Boolean, modifier: Modifier) {
+    Box(modifier.background(if (selected) Color.Black.copy(alpha = 0.22f) else GuideTagGround).padding(horizontal = m.px(6f), vertical = m.px(1f))) {
         Text(
             stringResource(R.string.menu_tag_game), style = x360Style(m.px(12f).coerceAtLeast(9.dp), FontWeight.SemiBold),
             color = if (selected) Color.White else X360Colors.ink, maxLines = 1,

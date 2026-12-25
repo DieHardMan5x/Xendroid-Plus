@@ -292,7 +292,7 @@ internal fun X360GamesView(
         ) {
             itemsIndexed(games, key = { _, g -> g.stableId }) { i, g ->
                 GameCard(
-                    m = m, game = g, art = art(g), line = playedAgo(data.played(g))?.let { stringResource(R.string.x360_last_played, it) }
+                    m = m, game = g, art = art(g), line = playedAgo(data.played(g), inSentence = true)?.let { stringResource(R.string.x360_last_played, it) }
                         ?: stringResource(R.string.x360_not_played),
                     pinned = data.favorite(g), rooms = data.liveCount(g), width = cardW, coverH = coverH, grow = grow,
                     focused = top < 0 && i == focused,

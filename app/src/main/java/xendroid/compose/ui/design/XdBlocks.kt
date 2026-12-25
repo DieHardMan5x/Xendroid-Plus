@@ -282,7 +282,7 @@ fun XdStatusPill(text: String, tone: CompatTone, modifier: Modifier = Modifier) 
     val c = Xd.colors
     val state = c.statusTone(tone)
     Row(
-        modifier.clip(RoundedCornerShape(50)).background(state.ground).padding(start = 8.dp, end = 9.dp, top = 3.dp, bottom = 3.dp),
+        modifier.clip(xdPill()).background(state.ground).padding(start = 8.dp, end = 9.dp, top = 3.dp, bottom = 3.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Box(Modifier.size(7.dp).clip(CircleShape).background(c.status(tone)))
