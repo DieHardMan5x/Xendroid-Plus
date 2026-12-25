@@ -28,12 +28,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -61,7 +64,7 @@ import xendroid.compose.ui.multiplayer.networkSummary
  * Lets a running host/client generate `XDP2O:` offers, accept remote offers/answers, inspect ICE
  * peers, disconnect individual peers, or reset the active P2P session without leaving the game.
  */
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalComposeUiApi::class)
 @Composable
 fun InGameMultiplayerOverlay(
     p2pStatus: P2pStatusSnapshot?,
@@ -89,6 +92,7 @@ fun InGameMultiplayerOverlay(
     val virtualIpLabel = stringResource(R.string.mp_overlay_virtual_ip)
     val onlineLabel = stringResource(R.string.mp_overlay_online)
     val controller = c.controller
+    val inputMode = LocalInputModeManager.current
     val offerFocus = remember { FocusRequester() }
     val closeFocus = remember { FocusRequester() }
     var held by remember { mutableStateOf(false) }
@@ -96,9 +100,13 @@ fun InGameMultiplayerOverlay(
     var parked by remember { mutableStateOf(false) }
     // A controller lands on the offer as the panel comes up, and again if the focused button goes away. While the
     // panel is busy the offer cannot take it, so Close does, and hands it back once done if the player is still there.
+    // The game takes the D-pad for itself up to here, so Android may still be in touch mode, where no button takes
+    // the focus.
     if (controller) LaunchedEffect(busy) {
         withFrameNanos { }
+        // Read first: leaving touch mode puts the focus on the panel's first button.
         val goes = !held || (!busy && parked && atClose)
+        inputMode.requestInputMode(InputMode.Keyboard)
         if (goes) runCatching { (if (busy) closeFocus else offerFocus).requestFocus() }
         parked = busy && atClose
     }

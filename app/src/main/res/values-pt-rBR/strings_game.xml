@@ -183,7 +183,7 @@
     <string name="menu_group_save_states">Salvar/Carregar</string>
     <string name="menu_t_save_states">Salvar/Carregar</string>
     <string name="menu_save_states_note">Salve ou carregue estados em 6 slots</string>
-    <string name="savestate_title">Save states</string>
+    <string name="savestate_title">Salvar estados</string>
     <string name="savestate_load_title">Carregar estados</string>
     <string name="savestate_slot_quick">Rápido</string>
     <string name="savestate_slot_numbered">Slot %1$d</string>

@@ -2,6 +2,7 @@ package xendroid.compose.screens
 
 import android.graphics.BitmapFactory
 import android.view.KeyEvent as NativeKeyEvent
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -27,6 +28,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performKeyPress
 import androidx.compose.ui.unit.Density
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
 import com.github.takahirom.roborazzi.ExperimentalRoborazziApi
 import com.github.takahirom.roborazzi.RoborazziOptions
 import com.github.takahirom.roborazzi.RoborazziTaskType
@@ -54,10 +56,14 @@ import xendroid.compose.shots.Phone
 import xendroid.compose.shots.ShotApp
 import xendroid.compose.shots.app
 import xendroid.compose.ui.design.InputMode
+import xendroid.compose.ui.design.LocalInputMode
+import xendroid.compose.ui.design.LocalXdToast
 import xendroid.compose.ui.design.Xd
 import xendroid.compose.ui.design.XdSkin
+import xendroid.compose.ui.design.XdToastState
 import xendroid.compose.ui.ingame.InGameMultiplayerOverlay
 import xendroid.compose.ui.ingame.SaveStatesOverlay
+import xendroid.compose.ui.theme.xendroidTheme
 
 /**
  * The save states screens and the in-game multiplayer panel with a controller. The host turns the pad into
@@ -225,18 +231,26 @@ class PadFocusTest {
         } finally { file.delete() }
     }
 
-    private fun panel(x360: Boolean) {
+    private fun panel(x360: Boolean, touchMode: Boolean = false) {
         XdSkin.x360 = x360
         val peer = P2pPeerStatus("10.0.0.2", "connected", "local", "remote", 0, 0)
         val status = P2pStatusSnapshot(active = true, role = "host", virtualIp = "10.0.0.1", portOffset = 0, injectorPort = 0,
             peers = listOf(peer))
-        compose.app(InputMode.CONTROLLER, keys = true) {
+        val overlay = @Composable {
             InGameMultiplayerOverlay(
                 p2pStatus = status, netplayStatus = null, generatedInvite = null, workerSummary = null, busy = busy,
                 feedbackMessage = null, feedbackIsError = false, onCreateOffer = { done += "offer" }, onApplyToken = {},
                 onRemovePeer = { done += "remove $it" }, onResetP2p = {}, onRefreshStatus = {}, onClose = { done += "close" },
             )
         }
+        if (touchMode) {
+            InstrumentationRegistry.getInstrumentation().setInTouchMode(true)
+            compose.setContent {
+                CompositionLocalProvider(LocalInputMode provides InputMode.CONTROLLER, LocalXdToast provides XdToastState()) {
+                    xendroidTheme(mode = InputMode.CONTROLLER) { overlay() }
+                }
+            }
+        } else compose.app(InputMode.CONTROLLER, keys = true) { overlay() }
         compose.waitForIdle()
     }
 
@@ -269,6 +283,14 @@ class PadFocusTest {
     @Test fun panel360Landscape() = walkThePanel(x360 = true)
     @Config(qualifiers = Phone.PORT) @Test fun panelStandardPortrait() = walkThePanel(x360 = false)
     @Config(qualifiers = Phone.PORT) @Test fun panel360Portrait() = walkThePanel(x360 = true)
+
+    /** In a game the host reads the D-pad, so the window is still in touch mode when the panel comes up. */
+    @Test fun thePanelTakesTheControllerOutOfTouchMode() {
+        panel(x360 = false, touchMode = true)
+        compose.onNodeWithText(text(R.string.mp_p2p_generate_offer)).assertIsFocused()
+        press(NativeKeyEvent.KEYCODE_DPAD_CENTER)
+        assertEquals("offer", done.last())
+    }
 
     @Test fun theOfferGetsTheControllerBackOnceItIsMade() {
         panel(x360 = false)
