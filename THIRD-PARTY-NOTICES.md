@@ -47,6 +47,18 @@ upstream BSD/MIT files.
 | disruptorplus | Vendored source | `xenia/third_party/disruptorplus/LICENSE.txt` (MIT) |
 | RapidJSON | Vendored source | `xenia/third_party/rapidjson/license.txt` (MIT) |
 | half (included by the x64 backend and the trace viewer sources) | Vendored source | `xenia/third_party/half/LICENSE.txt` (MIT) |
+| capstone | Vendored source | `xenia/third_party/capstone/LICENSES/LICENSE.TXT` and `xenia/third_party/capstone/LICENSES/LICENSE_LLVM.TXT` (BSD-3-Clause and NCSA) |
+| cxxopts | Vendored source | `xenia/third_party/cxxopts/LICENSE` (MIT) |
+| discord-rpc | Vendored source | `xenia/third_party/discord-rpc/LICENSE` (MIT) |
+| FFmpeg (libavcodec, libavutil, libavformat) | Vendored source | `xenia/third_party/FFmpeg/COPYING.LGPLv2.1` (LGPL-2.1-or-later) |
+| fmt | Vendored source | `xenia/third_party/fmt/LICENSE` (MIT) |
+| glslang (SPIR-V builder) | Vendored source | `xenia/third_party/glslang/LICENSE.txt` (BSD-3-Clause and others) |
+| Dear ImGui | Vendored source | `xenia/third_party/imgui/LICENSE.txt` (MIT) |
+| mspack | Vendored source | `xenia/third_party/mspack/COPYING.LIB` (LGPL-2.1) |
+| pugixml | Vendored source | `xenia/third_party/pugixml/LICENSE.md` (MIT) |
+| snappy | Vendored source | `xenia/third_party/snappy/COPYING` (BSD-3-Clause) |
+| xxHash | Vendored source | `xenia/third_party/xxhash/LICENSE` (BSD-2-Clause) |
+| stb (image and sprintf headers) | Vendored source | At the end of each header in `xenia/third_party/stb` (MIT or public domain) |
 | Vulkan Memory Allocator | Vendored source | `xenia/third_party/VulkanMemoryAllocator/LICENSE.txt` (MIT) |
 | FidelityFX CAS and FSR | Vendored source | `xenia/third_party/FidelityFX-CAS/LICENSE.txt`, `xenia/third_party/FidelityFX-FSR/license.txt` (MIT) |
 | xbyak_aarch64 | Vendored source | `xenia/third_party/xbyak_aarch64/LICENSE` (Apache-2.0) |

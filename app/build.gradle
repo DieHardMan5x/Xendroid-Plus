@@ -71,6 +71,18 @@ def syncEngineLicenses = tasks.register('syncEngineLicenses', Sync) {
         from('../emulator-core/src/main/cpp/xenia/third_party/VulkanMemoryAllocator/LICENSE.txt') { rename { 'vma-MIT.txt' } }
         from('../emulator-core/src/main/cpp/xenia/third_party/FidelityFX-CAS/LICENSE.txt') { rename { 'fidelityfx-cas-MIT.txt' } }
         from('../emulator-core/src/main/cpp/xenia/third_party/FidelityFX-FSR/license.txt') { rename { 'fidelityfx-fsr-MIT.txt' } }
+        from('../emulator-core/src/main/cpp/xenia/third_party/capstone/LICENSES/LICENSE.TXT') { rename { 'capstone-BSD-3-Clause.txt' } }
+        from('../emulator-core/src/main/cpp/xenia/third_party/capstone/LICENSES/LICENSE_LLVM.TXT') { rename { 'capstone-LLVM.txt' } }
+        from('../emulator-core/src/main/cpp/xenia/third_party/cxxopts/LICENSE') { rename { 'cxxopts-MIT.txt' } }
+        from('../emulator-core/src/main/cpp/xenia/third_party/discord-rpc/LICENSE') { rename { 'discord-rpc-MIT.txt' } }
+        from('../emulator-core/src/main/cpp/xenia/third_party/FFmpeg/COPYING.LGPLv2.1') { rename { 'ffmpeg-LGPL-2.1.txt' } }
+        from('../emulator-core/src/main/cpp/xenia/third_party/fmt/LICENSE') { rename { 'fmt-MIT.txt' } }
+        from('../emulator-core/src/main/cpp/xenia/third_party/glslang/LICENSE.txt') { rename { 'glslang-license.txt' } }
+        from('../emulator-core/src/main/cpp/xenia/third_party/imgui/LICENSE.txt') { rename { 'imgui-MIT.txt' } }
+        from('../emulator-core/src/main/cpp/xenia/third_party/mspack/COPYING.LIB') { rename { 'mspack-LGPL-2.1.txt' } }
+        from('../emulator-core/src/main/cpp/xenia/third_party/pugixml/LICENSE.md') { rename { 'pugixml-MIT.txt' } }
+        from('../emulator-core/src/main/cpp/xenia/third_party/snappy/COPYING') { rename { 'snappy-BSD-3-Clause.txt' } }
+        from('../emulator-core/src/main/cpp/xenia/third_party/xxhash/LICENSE') { rename { 'xxhash-BSD-2-Clause.txt' } }
         from('../THIRD-PARTY-NOTICES.md') { rename { 'xendroid-notices.txt' } }
         from('../LICENSE') { rename { 'xendroid-AGPL-3.0.txt' } }
     }
