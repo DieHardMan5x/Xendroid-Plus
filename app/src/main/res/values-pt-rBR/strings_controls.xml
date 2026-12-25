@@ -130,7 +130,7 @@
     <string name="xd_km_restored">Teclas restauradas</string>
     <string name="xd_km_swapped_on">A/B e X/Y trocados</string>
     <string name="xd_km_swapped_off">A/B e X/Y de volta</string>
-    <string name="xd_te_tools">Ferramentas de edição</string>
+    <string name="xd_te_tools">Ferramentas e salvar</string>
     <string name="xd_te_collapse">Recolher</string>
     <string name="xd_te_tip_touch">Arraste um controle para mover. Toque nele para ver o tamanho e a zona morta.</string>
     <string name="xd_te_tip_pad">LB/RB escolhem um controle; o direcional move uma casa da grade.</string>

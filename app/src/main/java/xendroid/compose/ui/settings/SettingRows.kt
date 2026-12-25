@@ -30,6 +30,7 @@ import xendroid.compose.driver.DriverPackageIO
 import xendroid.compose.driver.DriverPackageInstaller
 import xendroid.compose.settings.Setting
 import xendroid.compose.settings.SettingsHost
+import xendroid.compose.ui.design.Xd
 import xendroid.compose.ui.design.controllerLeaves
 
 @Composable
@@ -76,7 +77,7 @@ private fun RowTitle(text: String, modified: Boolean, sub: String? = null, desc:
             Text(
                 sub,
                 style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.primary
+                color = Xd.colors.accText
             )
         }
     }
@@ -87,7 +88,7 @@ private fun RowValue(value: String) {
     Text(
         value,
         style = MaterialTheme.typography.bodyMedium,
-        color = MaterialTheme.colorScheme.primary,
+        color = Xd.colors.accText,
         modifier = Modifier.padding(start = 12.dp)
     )
 }
@@ -606,7 +607,7 @@ private fun DriverActionRow(
 
                                     if (driver == suggested && adreno != null) {
                                         Text(stringResource(R.string.drv_suggested, adreno),
-                                            style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                                            style = MaterialTheme.typography.labelMedium, color = Xd.colors.accText)
                                     }
 
                                     Text(

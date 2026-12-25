@@ -461,11 +461,11 @@ private fun RowMeta(s: Setting, editing: SettingsEditing, changed: Boolean, onSh
     FlowRow(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
         val tag = XdText.tiny.copy(fontWeight = FontWeight.SemiBold)
         val (srcText, srcBg, srcFg) = when {
-            editing.forGame && changed -> Triple(stringResource(R.string.xd_set_src_game), c.acc.copy(alpha = 0.22f), c.acc)
+            editing.forGame && changed -> Triple(stringResource(R.string.xd_set_src_game), c.accTone.ground, c.accTone.ink)
             editing.forGame -> Triple(
                 if (editing.globalRaw(s) != editing.defaultRaw(s)) stringResource(R.string.xd_set_src_global_changed) else stringResource(R.string.xd_set_src_global),
                 c.s3, c.fg2)
-            changed -> Triple(stringResource(R.string.xd_set_src_changed), c.changed.copy(alpha = 0.2f), c.changed)
+            changed -> Triple(stringResource(R.string.xd_set_src_changed), c.changedTone.ground, c.changedTone.ink)
             else -> Triple(stringResource(R.string.xd_set_src_default), c.s3, c.fg2)
         }
         Text(srcText, style = tag, color = srcFg, modifier = Modifier.align(Alignment.CenterVertically).clip(xdRound(6.dp))
@@ -476,9 +476,9 @@ private fun RowMeta(s: Setting, editing: SettingsEditing, changed: Boolean, onSh
         }
         val applyIcon = if (meta.live) XdIcons.bolt else XdIcons.restart
         Row(Modifier.align(Alignment.CenterVertically), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            Icon(applyIcon, null, Modifier.size(12.dp), tint = if (meta.live) c.acc else c.fg3)
+            Icon(applyIcon, null, Modifier.size(12.dp), tint = if (meta.live) c.accText else c.fg3)
             Text(stringResource(if (s is Setting.Action && s.name == "dump_session_logs") R.string.xd_set_action
-                else if (meta.live) R.string.xd_set_live else R.string.xd_set_next_launch), style = tag, color = if (meta.live) c.acc else c.fg3)
+                else if (meta.live) R.string.xd_set_live else R.string.xd_set_next_launch), style = tag, color = if (meta.live) c.accText else c.fg3)
         }
         if (s !is Setting.Action || s.name == "vulkan_lib_path") {
             Text(s.key.replace('|', '.'), style = XdText.monoSm, color = c.fg3, modifier = Modifier.align(Alignment.CenterVertically))

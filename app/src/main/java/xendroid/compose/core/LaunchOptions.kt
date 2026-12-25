@@ -68,6 +68,18 @@ data class LaunchOptions(
         }
         private val slotKeys: Set<String> by lazy { (0 until ProfileSlots.COUNT).map { ProfileSlots.key(it) }.toSet() }
 
+        /** This launch's arguments: [own] ones, with those for this one start ([once]) in place of theirs. */
+        fun withOnce(own: List<String>, once: List<String>): List<String> {
+            val names = once.map { it.substringBefore('=') + "=" }
+            return own.filterNot { arg -> names.any { arg.startsWith(it) } } + once
+        }
+
+        /**
+         * The once options of a restart that must bring the patches back: this start's own ([once]),
+         * with patches said to be on, since the launch's options or the settings may turn them off.
+         */
+        fun onceWithPatches(once: List<String>): List<String> = withOnce(once, listOf("--apply_patches=true"))
+
         /** [raw] as the core's option parser takes it for [s]. */
         fun cliValue(s: Setting, raw: String): String = when (s) {
             is Setting.Bool -> ConfigValueShape.bool(ConfigValueShape.parseBool(raw, s.default))

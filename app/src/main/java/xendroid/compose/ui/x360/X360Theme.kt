@@ -24,15 +24,19 @@ internal object X360Colors {
     val bgTop = Color(0xFF3A3E3C)
     val bgMid = Color(0xFF1E2120)
     val bgBottom = Color(0xFF0B0C0C)
-    val green = Color(0xFF4C9A2A)
+    /** Dark enough for the white small print on it. */
+    val green = Color(0xFF408322)
     val greenDeep = Color(0xFF3A7D1F)
+    /** The "LIVE" seal: dark enough for white small print. */
+    val seal = Color(0xFF3F7A12)
     val channel = Color(0xFFFFFFFF)
-    val channelIdle = Color(0xFF7D8280)
+    /** The other channels read on the floor (4.5:1 where its light falls), so the current one is told by its weight as well. */
+    val channelIdle = Color(0xFFDDE1DF)
     val text = Color(0xFFF1F3F2)
-    val textSoft = Color(0xFFA3A8A6)
+    val textSoft = Color(0xFFCDD2D0)
     /** Type on the white search box. */
     val ink = Color(0xFF2C2E2D)
-    val inkSoft = Color(0xFF6C706E)
+    val inkSoft = Color(0xFF5F6361)
     val frame = Color(0xFFFFFFFF)
     /** Placeholders and empty states: a sheet of frosted glass over the background. */
     val panel = Color(0x24FFFFFF)
@@ -70,17 +74,25 @@ internal const val X360_ENTRY_TILE_MS = 460f
 /** A selected tile grows by this much, as on the console. */
 internal const val X360_FOCUS_SCALE = 1.08f
 
-/** Type in the dashboard's face, sized in dp so it keeps the tiles' proportions. */
+/** How far the system's font size may grow the dashboard's type: its tiles and bars are drawn to scale. */
+private const val X360_MAX_FONT_SCALE = 1.3f
+
+/** The same for lines and notes in a list that scrolls, which only grow taller: as far as Android goes. */
+internal const val X360_LIST_FONT_SCALE = 2f
+
+/** Type in the dashboard's face, sized in dp to keep the tiles' proportions, then by the font size up to [maxScale]. */
 @Composable
-internal fun x360Style(size: Dp, weight: FontWeight = FontWeight.Normal): TextStyle {
+internal fun x360Style(size: Dp, weight: FontWeight = FontWeight.Normal, maxScale: Float = X360_MAX_FONT_SCALE): TextStyle {
     val density = LocalDensity.current
-    return remember(size, weight, density) {
+    return remember(size, weight, density, maxScale) {
         with(density) {
+            // toSp() undoes the font scale, so it is put back here, capped.
+            val scaled = size * density.fontScale.coerceAtMost(maxScale)
             TextStyle(
                 fontFamily = X360Fonts.family,
                 fontWeight = weight,
-                fontSize = size.toSp(),
-                lineHeight = (size * 1.22f).toSp(),
+                fontSize = scaled.toSp(),
+                lineHeight = (scaled * 1.22f).toSp(),
             )
         }
     }

@@ -44,19 +44,22 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -65,27 +68,32 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.coerceAtLeast
 import androidx.compose.ui.unit.dp
-import coil.compose.AsyncImage
 import xendroid.compose.R
 import xendroid.compose.gamepad.ButtonGlyphs
 import xendroid.compose.ui.design.ButtonGlyph
+import xendroid.compose.ui.design.FitRow
+import xendroid.compose.ui.design.hintRank
 import xendroid.compose.ui.design.LocalButtonGlyphStyle
 import xendroid.compose.ui.design.LocalSwapConfirm
 import xendroid.compose.ui.design.XdIcons
+import xendroid.compose.ui.x360.BumperGrey
 import xendroid.compose.ui.x360.GuidePaper
 import xendroid.compose.ui.x360.LocalX360Sound
 import xendroid.compose.ui.x360.X360Sound
 import xendroid.compose.ui.x360.GuideCorner
 import xendroid.compose.ui.x360.X360Gamerpic
 import xendroid.compose.ui.x360.GuideHint
-import xendroid.compose.ui.x360.GuideRing
+import xendroid.compose.ui.x360.GuideIcon
 import xendroid.compose.ui.x360.GuideSpine
 import xendroid.compose.ui.x360.GuideStrips
 import xendroid.compose.ui.x360.GuideVerticalText
 import xendroid.compose.ui.x360.X360Colors
 import xendroid.compose.ui.x360.X360Ease
 import xendroid.compose.ui.x360.X360Metrics
+import xendroid.compose.ui.x360.X360_LIST_FONT_SCALE
 import xendroid.compose.ui.x360.capitalized
+import xendroid.compose.ui.x360.guideScrollbar
+import xendroid.compose.ui.x360.lineHeight
 import xendroid.compose.ui.x360.x360Style
 
 /** How many lines of the blade show at once: the same as the dashboard's Guide, which is as tall as its fullest tab. */
@@ -93,6 +101,11 @@ private const val GUIDE_ROWS = 9
 
 internal val GuideDanger = Color(0xFFC1372F)
 internal val GuideHairline = Color(0x24000000)
+/** The empty part of a slider, a switch that is off, the ground of the "this game" tag and a button that neither starts nor ends anything. */
+internal val GuideTrack = Color(0xFFC3C8C6)
+internal val GuideSwitchOff = Color(0xFFB4B9B7)
+internal val GuideTagGround = Color(0x1A000000)
+internal val GuidePlainButton = Color(0xFF8A8F8D)
 
 /**
  * The Xbox 360 Experience's in-game menu drawn as the console's Guide, the layout the dashboard's Guide
@@ -172,17 +185,7 @@ internal fun InGameGuide(
                 GuideStrips(m, beforeLabels) { onPage(before[it]) }
                 Row(
                     Modifier.weight(1f).fillMaxHeight().background(GuidePaper)
-                        // A slim bar down the right edge when the lines run past the blade.
-                        .drawWithContent {
-                            drawContent()
-                            val max = scrollState.maxValue
-                            if (max in 1 until Int.MAX_VALUE) {
-                                val h = size.height
-                                val bar = (h * h / (h + max)).coerceAtLeast(24.dp.toPx())
-                                val y = (h - bar) * (scrollState.value.toFloat() / max)
-                                drawRect(Color.Black.copy(alpha = 0.22f), Offset(size.width - 4.dp.toPx(), y), Size(2.dp.toPx(), bar))
-                            }
-                        },
+                        .guideScrollbar(scrollState),
                 ) {
                     Box(Modifier.width(m.px(54f)).fillMaxHeight().background(GuideSpine), contentAlignment = Alignment.TopCenter) {
                         GuideVerticalText(
@@ -249,7 +252,7 @@ private fun GuideSounds(state: InGameMenuState) {
 @Composable
 private fun GuideHead(m: X360Metrics, model: InGameMenuModel) {
     val shade = Shadow(Color.Black.copy(alpha = 0.6f), Offset(0f, 2f), 4f)
-    Box(Modifier.fillMaxWidth().height(m.px(64f)).padding(bottom = m.px(8f))) {
+    Box(Modifier.fillMaxWidth().heightIn(min = m.px(64f)).padding(bottom = m.px(8f))) {
         Column(Modifier.align(Alignment.CenterStart).fillMaxWidth(0.4f)) {
             Text(
                 model.gameName ?: stringResource(R.string.app_name),
@@ -280,7 +283,12 @@ private fun GuideStatus(m: X360Metrics, model: InGameMenuModel, showFigures: Boo
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(m.px(12f)),
     ) {
         if (model.savedChanges > 0) Row(
-            Modifier.height(m.px(22f)).background(X360Colors.green).pointerInput(Unit) { detectTapGestures { onChanges() } }
+            Modifier.height(m.px(22f)).background(X360Colors.green)
+                .semantics(mergeDescendants = true) {
+                    role = Role.Button
+                    onClick { onChanges(); true }
+                }
+                .pointerInput(Unit) { detectTapGestures { onChanges() } }
                 .padding(horizontal = m.px(8f)),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(m.px(6f)),
         ) {
@@ -329,7 +337,7 @@ private fun ColumnScope.GuidePageRows(
     }
     var group: MenuGroup? = null
     state.actions().forEachIndexed { index, action ->
-        val here = if (action == InGameAction.MORE_OPTIONS) null else groupOf(state.page, action)
+        val here = if (action == InGameAction.MORE_OPTIONS || state.isGuideTop(action)) null else groupOf(state.page, action)
         if (here != null && here !== group) {
             group = here
             here.title?.let { GuideGroup(m, stringResource(it)) }
@@ -381,6 +389,7 @@ private fun GuideActionLine(
     GuideLine(
         m, action.guideIcon(), action.title(), selected, modifier,
         own = value.own, danger = danger, enabled = value.enabled, sub = under, note = value.note,
+        on = if (kind == RowKind.TOGGLE) value.on else null,
         trailing = { soft ->
             when (kind) {
                 RowKind.TOGGLE -> GuideSwitch(m, value.on, selected)
@@ -407,7 +416,7 @@ private fun GuideActionLine(
                 RowKind.SLIDER -> MetroSlider(
                     value.fraction, value.steps, value.enabled, onSet, onSetDone,
                     Modifier.padding(start = m.px(52f), end = m.px(14f), bottom = m.px(8f)).fillMaxWidth().height(m.px(26f)),
-                    track = if (selected) Color.Black.copy(alpha = 0.28f) else Color(0xFFC3C8C6),
+                    track = if (selected) Color.Black.copy(alpha = 0.28f) else GuideTrack,
                     fill = if (selected) Color.White else X360Colors.green,
                     handle = if (selected) Color.White else X360Colors.ink,
                 )
@@ -436,10 +445,12 @@ internal fun GuideLine(
     note: String? = null,
     trailing: @Composable RowScope.(Color) -> Unit = {},
     below: @Composable ColumnScope.(Color) -> Unit = {},
+    /** What a line that is a switch says to a screen reader; null for the others. */
+    on: Boolean? = null,
     onClick: () -> Unit,
 ) {
     val ink = if (selected) Color.White else X360Colors.ink
-    val soft = if (selected) Color.White.copy(alpha = 0.9f) else X360Colors.inkSoft
+    val soft = if (selected) Color.White else X360Colors.inkSoft
     val tap by rememberUpdatedState(onClick)
     Column(
         modifier.fillMaxWidth()
@@ -448,31 +459,36 @@ internal fun GuideLine(
                 drawLine(GuideHairline, Offset(0f, size.height - 1f), Offset(size.width, size.height - 1f), 1f)
             })
             .alpha(if (enabled) 1f else 0.45f)
-            .semantics(mergeDescendants = true) { this.selected = selected }
+            .semantics(mergeDescendants = true) {
+                this.selected = selected
+                role = if (on != null) Role.Switch else Role.Button
+                if (on != null) toggleableState = ToggleableState(on)
+                if (enabled) onClick { tap(); true } else disabled()
+            }
             .pointerInput(enabled) { if (enabled) detectTapGestures { tap() } },
     ) {
         Row(
-            Modifier.fillMaxWidth().heightIn(min = m.px(46f)).padding(horizontal = m.px(14f), vertical = if (sub != null) m.px(6f) else 0.dp),
+            Modifier.fillMaxWidth().heightIn(min = m.lineHeight(46f)).padding(horizontal = m.px(14f), vertical = if (sub != null) m.px(6f) else 0.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(m.px(14f)),
         ) {
-            Icon(icon, null, Modifier.size(m.px(24f)), tint = if (selected) Color.White else Color(0xFF4A4F4D))
+            Icon(icon, null, Modifier.size(m.px(24f)), tint = if (selected) Color.White else GuideIcon)
             Column(Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(m.px(8f))) {
                     Text(
-                        label.capitalized(), style = x360Style(m.px(20f).coerceAtLeast(12.dp), if (selected) FontWeight.SemiBold else FontWeight.Normal),
-                        color = if (danger && !selected) GuideDanger else ink, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        label.capitalized(), style = x360Style(m.px(20f).coerceAtLeast(12.dp), if (selected) FontWeight.SemiBold else FontWeight.Normal, X360_LIST_FONT_SCALE),
+                        color = if (danger && !selected) GuideDanger else ink, maxLines = 2, overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false),
                     )
                     if (own) GuideTag(m, selected)
                 }
-                sub?.let { Text(it, style = x360Style(m.px(15f).coerceAtLeast(10.dp)), color = soft, maxLines = 2, overflow = TextOverflow.Ellipsis) }
+                sub?.let { Text(it, style = x360Style(m.px(15f).coerceAtLeast(10.dp), maxScale = X360_LIST_FONT_SCALE), color = soft, maxLines = 2, overflow = TextOverflow.Ellipsis) }
             }
             trailing(soft)
         }
         below(ink)
         note?.let {
             Text(
-                it, style = x360Style(m.px(14f).coerceAtLeast(10.dp)), color = soft,
+                it, style = x360Style(m.px(14f).coerceAtLeast(10.dp), maxScale = X360_LIST_FONT_SCALE), color = soft,
                 modifier = Modifier.padding(start = m.px(52f), end = m.px(14f), bottom = m.px(8f)),
             )
         }
@@ -493,22 +509,32 @@ private fun GuideValue(m: X360Metrics, text: String, color: Color) {
 private fun GuideStepper(m: X360Metrics, text: String, color: Color, enabled: Boolean, onAdjust: (Int) -> Unit) {
     val step by rememberUpdatedState(onAdjust)
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(m.px(6f))) {
-        Icon(
-            XdIcons.chevL, null,
-            Modifier.size(m.px(20f)).pointerInput(enabled) { if (enabled) detectTapGestures { step(-1) } }, tint = color,
-        )
+        GuideArrow(m, XdIcons.chevL, stringResource(R.string.xd_step_previous), color, enabled) { step(-1) }
         GuideValue(m, text, color)
-        Icon(
-            XdIcons.chevR, null,
-            Modifier.size(m.px(20f)).pointerInput(enabled) { if (enabled) detectTapGestures { step(1) } }, tint = color,
-        )
+        GuideArrow(m, XdIcons.chevR, stringResource(R.string.xd_step_next), color, enabled) { step(1) }
     }
+}
+
+/** One arrow of a stepper: a button of its own, or the line's click would be all a screen reader found. */
+@Composable
+private fun GuideArrow(m: X360Metrics, icon: ImageVector, name: String, color: Color, enabled: Boolean, onTap: () -> Unit) {
+    val tap by rememberUpdatedState(onTap)
+    Icon(
+        icon, name,
+        Modifier.size(m.px(20f))
+            .semantics(mergeDescendants = true) {
+                role = Role.Button
+                if (enabled) onClick { tap(); true } else disabled()
+            }
+            .pointerInput(enabled) { if (enabled) detectTapGestures { tap() } },
+        tint = color,
+    )
 }
 
 /** A flat switch: a square handle at one end of a bar. */
 @Composable
 private fun GuideSwitch(m: X360Metrics, on: Boolean, selected: Boolean) {
-    val bar = if (selected) (if (on) Color.White else Color.Black.copy(alpha = 0.28f)) else (if (on) X360Colors.green else Color(0xFFB4B9B7))
+    val bar = if (selected) (if (on) Color.White else Color.Black.copy(alpha = 0.28f)) else (if (on) X360Colors.green else GuideSwitchOff)
     val handle = if (selected && on) X360Colors.green else Color.White
     Box(
         Modifier.size(m.px(44f), m.px(22f)).background(bar).padding(m.px(3f)),
@@ -516,13 +542,19 @@ private fun GuideSwitch(m: X360Metrics, on: Boolean, selected: Boolean) {
     ) { Box(Modifier.size(m.px(16f)).background(handle)) }
 }
 
-/** A choice of the chosen row: white when it is the one, a pale square when it is not (a check for the chips that are on). */
+/** A choice of the chosen row: white when it is the one, a darker square when it is not (a check for the chips that are on). */
 @Composable
 private fun GuidePill(m: X360Metrics, text: String, on: Boolean, check: Boolean, cursor: Boolean, enabled: Boolean, onClick: () -> Unit) {
     val tap by rememberUpdatedState(onClick)
     Row(
-        Modifier.height(m.px(32f)).background(if (on) Color.White else Color.White.copy(alpha = 0.22f))
+        Modifier.height(m.lineHeight(32f)).background(if (on) Color.White else Color.Black.copy(alpha = 0.22f))
             .then(if (cursor) Modifier.border(m.px(2f).coerceAtLeast(1.dp), Color.White) else Modifier)
+            .semantics(mergeDescendants = true) {
+                // A chip of a choice is one of several; one of a multiple choice is on or off.
+                role = if (check) Role.Checkbox else Role.RadioButton
+                if (check) toggleableState = ToggleableState(on) else selected = on
+                if (enabled) onClick { tap(); true } else disabled()
+            }
             .pointerInput(enabled) { if (enabled) detectTapGestures { tap() } }
             .padding(horizontal = m.px(12f)),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(m.px(5f)),
@@ -535,10 +567,10 @@ private fun GuidePill(m: X360Metrics, text: String, on: Boolean, check: Boolean,
 /** "this game": the value is the game's own. */
 @Composable
 private fun GuideTag(m: X360Metrics, selected: Boolean) {
-    Box(Modifier.background(if (selected) Color.Black.copy(alpha = 0.22f) else Color(0x1A000000)).padding(horizontal = m.px(6f), vertical = m.px(1f))) {
+    Box(Modifier.background(if (selected) Color.Black.copy(alpha = 0.22f) else GuideTagGround).padding(horizontal = m.px(6f), vertical = m.px(1f))) {
         Text(
             stringResource(R.string.menu_tag_game), style = x360Style(m.px(12f).coerceAtLeast(9.dp), FontWeight.SemiBold),
-            color = if (selected) Color.White else X360Colors.inkSoft, maxLines = 1,
+            color = if (selected) Color.White else X360Colors.ink, maxLines = 1,
         )
     }
 }
@@ -559,7 +591,7 @@ private fun GuideGroup(m: X360Metrics, text: String) {
 @Composable
 internal fun GuideNote(m: X360Metrics, text: String) {
     Text(
-        text, style = x360Style(m.px(14f).coerceAtLeast(10.dp)), color = X360Colors.inkSoft,
+        text, style = x360Style(m.px(14f).coerceAtLeast(10.dp), maxScale = X360_LIST_FONT_SCALE), color = X360Colors.inkSoft,
         modifier = Modifier.fillMaxWidth().padding(horizontal = m.px(14f), vertical = m.px(6f)),
     )
 }
@@ -603,10 +635,8 @@ private fun ColumnScope.GuideLogs(
 private fun GuideFoot(m: X360Metrics, controller: Boolean, dialog: Boolean, onResume: () -> Unit, onQuit: () -> Unit, onClassic: () -> Unit) {
     val swap = LocalSwapConfirm.current
     val glyphStyle = LocalButtonGlyphStyle.current
-    Row(
-        Modifier.fillMaxWidth().padding(top = m.px(12f)).padding(horizontal = m.px(18f), vertical = m.px(9f)),
-        horizontalArrangement = Arrangement.spacedBy(m.px(22f)), verticalAlignment = Alignment.CenterVertically,
-    ) {
+    val ranks = if (controller && !dialog) listOf("A", "B", "◀/▶", "LB/RB", "Y").map(::hintRank) else emptyList()
+    FitRow(ranks, m.px(22f), Modifier.fillMaxWidth().padding(top = m.px(12f)).padding(horizontal = m.px(18f), vertical = m.px(9f))) {
         if (controller) {
             GuideHint(m, if (swap) "B" else "A", stringResource(R.string.x360_select))
             GuideHint(m, if (swap) "A" else "B", stringResource(if (dialog) R.string.x360_back else R.string.xd_close))
@@ -618,13 +648,18 @@ private fun GuideFoot(m: X360Metrics, controller: Boolean, dialog: Boolean, onRe
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(m.px(6f)), verticalAlignment = Alignment.CenterVertically) {
                     for (bumper in listOf("LB", "RB")) Box(
-                        Modifier.height(m.px(24f)).clip(RoundedCornerShape(m.px(7f))).background(Color(0xFF8A8F8D)).padding(horizontal = m.px(8f)),
+                        Modifier.height(m.px(24f)).clip(RoundedCornerShape(m.px(7f))).background(BumperGrey).padding(horizontal = m.px(8f)),
                         contentAlignment = Alignment.Center,
                     ) { Text(ButtonGlyphs.mapLabel(bumper, glyphStyle), style = x360Style(m.px(14f).coerceAtLeast(10.dp), FontWeight.SemiBold), color = Color.White, maxLines = 1) }
                     Text(stringResource(R.string.x360_guide_tabs).capitalized(), style = x360Style(m.px(18f).coerceAtLeast(11.dp)), color = Color.White, maxLines = 1)
                 }
                 // The way back to the side bar is a button too, for a tap on a device that has a controller.
-                Box(Modifier.pointerInput(Unit) { detectTapGestures { onClassic() } }) {
+                Box(
+                    Modifier.semantics(mergeDescendants = true) {
+                        role = Role.Button
+                        onClick { onClassic(); true }
+                    }.pointerInput(Unit) { detectTapGestures { onClassic() } },
+                ) {
                     GuideHint(m, "Y", stringResource(R.string.menu_guide_classic))
                 }
             }
@@ -632,7 +667,7 @@ private fun GuideFoot(m: X360Metrics, controller: Boolean, dialog: Boolean, onRe
             GuideAction(m, XdIcons.play, X360Colors.green, stringResource(R.string.menu_continue), onResume)
             if (!dialog) {
                 GuideAction(m, XdIcons.exit, GuideDanger, stringResource(R.string.menu_exit_game), onQuit)
-                GuideAction(m, XdIcons.menu, Color(0xFF8A8F8D), stringResource(R.string.menu_guide_classic), onClassic)
+                GuideAction(m, XdIcons.menu, GuidePlainButton, stringResource(R.string.menu_guide_classic), onClassic)
             }
         }
     }
@@ -643,18 +678,23 @@ private fun GuideFoot(m: X360Metrics, controller: Boolean, dialog: Boolean, onRe
 internal fun GuideAction(m: X360Metrics, icon: ImageVector, color: Color, label: String, onClick: () -> Unit) {
     val tap by rememberUpdatedState(onClick)
     Row(
-        Modifier.pointerInput(Unit) { detectTapGestures { tap() } },
+        Modifier.semantics(mergeDescendants = true) {
+            role = Role.Button
+            onClick { tap(); true }
+        }.pointerInput(Unit) { detectTapGestures { tap() } },
         horizontalArrangement = Arrangement.spacedBy(m.px(8f)), verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(Modifier.size(m.px(26f)).clip(CircleShape).background(color), contentAlignment = Alignment.Center) {
             Icon(icon, null, Modifier.size(m.px(16f)), tint = Color.White)
         }
-        Text(label.capitalized(), style = x360Style(m.px(18f).coerceAtLeast(11.dp)), color = Color.White, maxLines = 1)
+        Text(label.capitalized(), style = x360Style(m.px(18f).coerceAtLeast(11.dp)), color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
 /** The glyph of a row: what it is about, the category's own where nothing fits better. */
-private fun InGameAction.guideIcon(): ImageVector = when (this) {
+internal fun InGameAction.guideIcon(): ImageVector = when (this) {
+    InGameAction.PATCHES_CHEATS -> XdIcons.patch
+    InGameAction.APPLY_RECOMMENDED_PROFILE -> XdIcons.wand
     InGameAction.DISPLAY_MODE -> XdIcons.monitor
     InGameAction.SCALING_EFFECT, InGameAction.ANTIALIASING, InGameAction.SHARPNESS,
     InGameAction.DITHER, InGameAction.COLOR_FILTER, InGameAction.STRETCH -> XdIcons.sliders

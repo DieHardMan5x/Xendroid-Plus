@@ -71,7 +71,14 @@ private const val LIVE_STATS_RETRY_MS = 30_000L
 /** Which long-press action triggered title-id resolution (both need the id, then branch). */
 enum class GameAction { PER_GAME_SETTINGS, GAME_PATCHES, MANAGE_CONTENT, SAVES, DIAGNOSTICS }
 enum class LibrarySort(val label: String) {
+    // The names are stored on disk: never rename one.
     NAME_ASC("Name A–Z"), NAME_DESC("Name Z–A"), FORMAT("Format"), RECENT("Recently played"),
+    MOST_PLAYED("Most played"), ONLINE_ROOMS("Online rooms"), COMPATIBILITY("Compatibility");
+
+    companion object {
+        /** The stored name; anything else (nothing yet, a newer build's order) is the default. */
+        fun fromStored(raw: String?): LibrarySort = entries.firstOrNull { it.name == raw } ?: NAME_ASC
+    }
 }
 
 /** Orders by the title's last finished run (newest first); never-played games follow by name. */
@@ -100,7 +107,7 @@ class GameLibraryViewModel(
         .catch { Log.w("GameLibrary", "Reading favorites failed", it); emit(emptySet()) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptySet())
     val sort = preferences.librarySort
-        .map { raw -> LibrarySort.entries.firstOrNull { it.name == raw } ?: LibrarySort.NAME_ASC }
+        .map { raw -> LibrarySort.fromStored(raw) }
         .catch { Log.w("GameLibrary", "Reading library sort failed", it); emit(LibrarySort.NAME_ASC) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), LibrarySort.NAME_ASC)
 
@@ -198,6 +205,65 @@ class GameLibraryViewModel(
             }.onFailure {
                 lastLiveStatsFetchMs = now - xendroid.compose.core.XeniaWebServicesClient.LIBRARY_STATS_INTERVAL_MS + LIVE_STATS_RETRY_MS
                 Log.d("GameLibrary", "Live lobby stats unavailable: ${it.message}")
+            }
+        }
+    }
+
+    private val _badges = MutableStateFlow<Map<String, LibraryBadge>>(emptyMap())
+    /** The card's one icon per Title ID, see [refreshBadges]. */
+    val badges: StateFlow<Map<String, LibraryBadge>> = _badges.asStateFlow()
+    private var badgeJob: Job? = null
+
+    /** Reads which titles of [games] have a recommended profile or patches and plugins on. */
+    fun refreshBadges(games: List<Game>) {
+        badgeJob?.cancel()
+        badgeJob = viewModelScope.launch(Dispatchers.IO) {
+            try {
+                _badges.value = readBadges(games.mapNotNull { validTitle(it) }.distinct())
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w("GameLibrary", "Reading card badges failed", e)
+            }
+        }
+    }
+
+    private fun readBadges(titles: List<String>): Map<String, LibraryBadge> {
+        val recommended = runCatching {
+            xendroid.compose.compatibility.SettingsProfileStore(
+                bundled = {
+                    runCatching {
+                        appContext.assets.open(xendroid.compose.compatibility.SettingsProfileStore.ASSET)
+                            .use { it.readBytes().toString(Charsets.UTF_8) }
+                    }.getOrNull()
+                },
+                localDir = File(xendroid.compose.Utils.get_storage_root_path(), xendroid.compose.compatibility.SettingsProfileStore.LOCAL_FOLDER),
+                recordsDir = File(xendroid.compose.Application.get_internal_data_dir(), "settings-profiles-applied"),
+            ).load().profiles.flatMapTo(HashSet()) { loaded -> loaded.profile.titleIds.map { it.uppercase() } }
+        }.getOrDefault(emptySet<String>())
+        // Only the copies on disk: a file the emulator never got a copy of switches nothing on.
+        val patchFiles = runCatching {
+            xendroid.compose.patches.PatchPaths.patchesDir().listFiles { f -> f.name.endsWith(".patch.toml") }
+        }.getOrNull().orEmpty().groupBy { it.name.take(8).uppercase() }
+        val allowPlugins = runCatching {
+            val handle = xendroid.compose.settings.ConfigStore(appContext).openLiveSnapshot()
+            try {
+                handle.getBool("General", "allow_plugins", false)
+            } finally {
+                handle.closeDiscard()
+            }
+        }.getOrDefault(false)
+        return buildMap {
+            for (title in titles) {
+                var active = patchFiles[title].orEmpty().sumOf { file ->
+                    runCatching {
+                        xendroid.compose.patches.PatchTomlParser.parse(file.name, file.readText())?.entries?.count { it.isEnabled }
+                    }.getOrNull() ?: 0
+                }
+                if (allowPlugins) active += runCatching {
+                    xendroid.compose.patches.PluginManager.load(titleId = title).entries.count { it.isEnabled && it.fileExists }
+                }.getOrDefault(0)
+                libraryBadge(title in recommended, active)?.let { put(title, it) }
             }
         }
     }

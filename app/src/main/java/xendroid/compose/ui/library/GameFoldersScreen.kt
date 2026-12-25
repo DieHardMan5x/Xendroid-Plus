@@ -51,6 +51,7 @@ import xendroid.compose.ui.design.XdIcons
 import xendroid.compose.ui.design.XdNote
 import xendroid.compose.ui.design.XdSingleScreen
 import xendroid.compose.ui.design.XdText
+import xendroid.compose.ui.design.statePlate
 
 /**
  * L03, lote 6: the folders the library looks in, as a screen: how many games each holds, which
@@ -148,7 +149,8 @@ private fun FolderRow(
     }
     Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Icon(XdIcons.folder, null, Modifier.size(24.dp), tint = if (away) c.warn else c.fg3)
+        Icon(XdIcons.folder, null, (if (away) Modifier.statePlate(c, c.warnTone) else Modifier).size(24.dp),
+            tint = if (away) c.warnTone.word else c.fg3)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(displayPath(path), style = XdText.label, color = if (away) c.fg2 else c.fg)
             if (install || away) FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {

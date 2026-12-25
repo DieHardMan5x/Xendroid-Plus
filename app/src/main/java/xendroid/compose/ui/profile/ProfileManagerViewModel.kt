@@ -42,6 +42,8 @@ class ProfileManagerViewModel(
         val country: Int,
         val hasAvatar: Boolean,
         val isActive: Boolean,
+        /** What a title sees while on Xbox Live, as the core gives it. */
+        val onlineXuid: String = "",
     )
 
     sealed interface ListState {
@@ -102,6 +104,7 @@ class ProfileManagerViewModel(
                         country = it.country,
                         hasAvatar = it.hasAvatar,
                         isActive = it.xuid.equals(active, ignoreCase = true),
+                        onlineXuid = it.onlineXuid.orEmpty(),
                     )
                 }?.sortedBy { it.gamertag.lowercase() }
                     ?: return@withContext ListState.Error(appContext.getString(R.string.pf_read_failed))

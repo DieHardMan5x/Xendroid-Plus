@@ -122,6 +122,7 @@ fun GameLibraryScreen(
     val collections by viewModel.collections.collectAsStateWithLifecycle()
     val activeProfile by viewModel.activeProfile.collectAsStateWithLifecycle()
     val liveStats by viewModel.liveStats.collectAsStateWithLifecycle()
+    val badges by viewModel.badges.collectAsStateWithLifecycle()
     val details by viewModel.details.collectAsStateWithLifecycle()
     val missing by viewModel.missing.collectAsStateWithLifecycle()
 
@@ -310,8 +311,10 @@ fun GameLibraryScreen(
         LibraryEmpty(state, viewModel, allFilesGranted, startRealPathMode, missing, openFolders, onMenu = { menuOpen = true }) { missingOpen = true }
     } else {
         LaunchedEffect(loaded.games.size) { viewModel.refreshLiveStats() }
-        val data = remember(loaded.games, favorites, activity, compat, collections, sort, liveStats) {
-            LibraryData(loaded.games, favorites, activity, compat, collections, sort, liveStats)
+        // Again on every entry: patches may have been switched in their own screen meanwhile.
+        LaunchedEffect(loaded.games) { viewModel.refreshBadges(loaded.games) }
+        val data = remember(loaded.games, favorites, activity, compat, collections, sort, liveStats, badges) {
+            LibraryData(loaded.games, favorites, activity, compat, collections, sort, liveStats, badges)
         }
         val artOf: (Game) -> CoverArt = { game ->
             CoverArt(viewModel.iconFileOrFallback(game), !viewModel.hasCustomCover(game))
@@ -335,19 +338,19 @@ fun GameLibraryScreen(
         }
         if (Xd.controller) {
             val tab = LibraryFilter.parse(tabKey ?: if (activity.isEmpty()) "all" else "recent")
-            val shown = data.shown(tab, "")
+            val shown = rememberShown(data, tab, "").orEmpty()
             val focused = shown.firstOrNull { it.stableId == selectedId } ?: shown.firstOrNull()
             LaunchedEffect(focused?.identityKey) { focused?.let { viewModel.loadDetails(it) } }
             LibraryController(
                 data, tab, { tabKey = it.key }, focused?.stableId, { selectedId = it }, art, lastFps, patchesOf,
                 onPlay = actions::play, onOpen = { onOpenGame(it, null) }, onFavorite = actions::toggleFavorite,
-                gamertag = activeProfile, preparing = actions.preparing, onMenu = { menuOpen = true },
+                gamertag = activeProfile, preparing = actions.preparing, onMenu = { menuOpen = true }, onSort = viewModel::setSort,
             )
         } else {
             val defaultFilter = if (collectionsArea) collections.firstOrNull()?.let { LibraryFilter.Collection(it.name) } ?: LibraryFilter.All else LibraryFilter.All
             val filter = filterKey?.let(LibraryFilter::parse) ?: defaultFilter
-            val shown = data.shown(filter, query)
-            val selected = shown.firstOrNull { it.stableId == selectedId } ?: shown.firstOrNull()
+            val shown = rememberShown(data, filter, query)
+            val selected = shown?.firstOrNull { it.stableId == selectedId } ?: shown?.firstOrNull()
             LaunchedEffect(selected?.identityKey) { selected?.let { viewModel.loadDetails(it) } }
             PullToRefreshBox(isRefreshing = isRefreshing, onRefresh = { viewModel.refresh() }, modifier = Modifier.fillMaxSize()) {
                 LibraryTouch(
@@ -366,6 +369,7 @@ fun GameLibraryScreen(
                         )
                     },
                     area = if (filter is LibraryFilter.Collection) XdArea.COLLECTIONS else XdArea.GAMES,
+                    shown = shown,
                 )
             }
         }

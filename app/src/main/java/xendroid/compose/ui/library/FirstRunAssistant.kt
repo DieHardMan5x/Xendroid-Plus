@@ -155,7 +155,7 @@ fun FirstRunAssistant(
             if (c.controller) { withFrameNanos { }; runCatching { primary.requestFocus() } }
         }
         BoxWithConstraints(Modifier.fillMaxSize().xdBackdrop(c).windowInsetsPadding(WindowInsets.safeDrawing)) {
-            val wide = maxWidth > maxHeight
+            val wide = !XdLayout.phonePortrait(maxWidth.value, maxHeight.value)
             val body: @Composable (Modifier) -> Unit = { modifier ->
                 Column(modifier.verticalScroll(rememberScrollState()).padding(horizontal = if (wide) 32.dp else 20.dp, vertical = 22.dp)) {
                     Column(Modifier.widthIn(max = 680.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -246,7 +246,7 @@ private fun StepItem(s: FirstRunStep, current: FirstRunStep, onStep: (FirstRunSt
             .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Box(Modifier.size(24.dp).clip(CircleShape).background(if (done || on) c.acc else c.s3), contentAlignment = Alignment.Center) {
+        Box(Modifier.size(24.dp).clip(CircleShape).background(if (done || on) c.accFill else c.s3), contentAlignment = Alignment.Center) {
             if (done) Icon(XdIcons.check, null, Modifier.size(14.dp), tint = c.onAcc)
             else Text("${s.ordinal + 1}", style = XdText.monoNum, color = if (on) c.onAcc else c.fg2)
         }

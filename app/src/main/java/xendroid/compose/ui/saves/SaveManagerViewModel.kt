@@ -17,12 +17,16 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import xendroid.compose.core.StorageAccess
+import xendroid.compose.saves.BackupFailure
+import xendroid.compose.saves.BackupRefusedException
 import xendroid.compose.saves.PreparedSaveRestore
 import xendroid.compose.saves.SaveProfile
 import xendroid.compose.saves.BackupSync
 import xendroid.compose.saves.ProfileTrash
 import xendroid.compose.saves.SaveEntry
 import xendroid.compose.saves.SaveHeaders
+import xendroid.compose.saves.readingBackup
+import xendroid.compose.saves.requireSavesArchive
 import xendroid.compose.core.ContentPaths
 import xendroid.compose.core.EmulatorRuntime
 
@@ -83,7 +87,10 @@ class SaveManagerViewModel(context: Context, val titleId: String) : ViewModel() 
     }
     private fun error(e: Throwable) {
         if (e is CancellationException) throw e
-        _operation.value = Operation.Result(e.message ?: context.getString(xendroid.compose.R.string.sv_failed), false)
+        android.util.Log.w("Saves", "Save operation failed", e)
+        // The exception's own words are in English, for the log.
+        val text = BackupFailure.of(e)?.let(GameBackupViewModel::textOf) ?: xendroid.compose.R.string.sv_failed
+        _operation.value = Operation.Result(context.getString(text), false)
     }
     fun dismiss() {
         val preview = prepared
@@ -100,11 +107,13 @@ class SaveManagerViewModel(context: Context, val titleId: String) : ViewModel() 
                 withContext(Dispatchers.IO) {
                     val coroutine = currentCoroutineContext()
                     val temporary = File.createTempFile("save-backup-", ".zip", context.cacheDir)
+                    val target = GameBackupViewModel.picked(context, uri)
                     try {
                         store.export(titleId, xuids, temporary, includeProfiles) { coroutine.ensureActive() }
-                        context.contentResolver.openOutputStream(uri)?.use { output ->
-                            temporary.inputStream().use { it.copyTo(output) }
-                        } ?: error(context.getString(xendroid.compose.R.string.sv_write_failed))
+                        target.write { output -> temporary.inputStream().use { it.copyTo(output) } }
+                    } catch (e: Exception) {
+                        target.discard()
+                        throw e
                     } finally { temporary.delete() }
                 }
                 _operation.value = Operation.Result(context.getString(xendroid.compose.R.string.sv_backed_up), true)
@@ -129,11 +138,12 @@ class SaveManagerViewModel(context: Context, val titleId: String) : ViewModel() 
                                 val n = input.read(buffer)
                                 if (n < 0) break
                                 bytes += n
-                                require(bytes <= 512L * 1024 * 1024) { "Backup archive too large" }
+                                if (bytes > 512L * 1024 * 1024) throw BackupRefusedException(BackupFailure.TOO_LARGE, "Backup archive too large")
                                 output.write(buffer, 0, n)
                             }
-                        } } ?: error(context.getString(xendroid.compose.R.string.sv_read_failed))
-                        store.prepare(temporary, titleId) { coroutine.ensureActive() }
+                        } } ?: throw BackupRefusedException(BackupFailure.CANNOT_READ, "Cannot open the picked file")
+                        requireSavesArchive(temporary)
+                        readingBackup { store.prepare(temporary, titleId) { coroutine.ensureActive() } }
                     } finally { temporary.delete() }
                 }
                 prepared = result
@@ -145,6 +155,8 @@ class SaveManagerViewModel(context: Context, val titleId: String) : ViewModel() 
     fun restore(overwriteProfiles: Boolean) {
         val preview = prepared ?: return
         if (_operation.value is Operation.Busy) return
+        // The restore owns it from here: onCleared must not discard what is being moved.
+        prepared = null
         _operation.value = Operation.Busy(context.getString(xendroid.compose.R.string.sv_restoring))
         viewModelScope.launch {
             try {
@@ -152,10 +164,9 @@ class SaveManagerViewModel(context: Context, val titleId: String) : ViewModel() 
                     val coroutine = currentCoroutineContext()
                     store.restore(preview, overwrite = true, overwriteProfiles = overwriteProfiles) { coroutine.ensureActive() }
                 }
-                prepared = null
                 _operation.value = Operation.Result(context.getString(xendroid.compose.R.string.sv_restored, backup.name), true)
                 refresh()
-            } catch (e: Exception) { prepared = null; error(e) }
+            } catch (e: Exception) { error(e) }
         }
     }
 

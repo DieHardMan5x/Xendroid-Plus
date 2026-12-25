@@ -298,7 +298,7 @@ fun PhonePadView(playing: State.Playing, controls: List<OnScreenControl>, opacit
                 .padding(start = 16.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text("P${playing.slot + 1}", style = XdText.monoNum.copy(fontSize = 14.sp), color = c.acc)
+            Text("P${playing.slot + 1}", style = XdText.monoNum.copy(fontSize = 14.sp), color = c.accText)
             playing.latencyMs?.let { Text("$it ms", style = XdText.mono.copy(fontSize = 12.5.sp), color = c.fg2) }
             XdButton(stringResource(R.string.pc_leave), onLeave, kind = XdButtonKind.SECONDARY, size = XdButtonSize.SM, icon = XdIcons.exit)
         }

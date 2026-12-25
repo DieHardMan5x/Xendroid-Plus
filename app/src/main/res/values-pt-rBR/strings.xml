@@ -208,8 +208,8 @@
     <string name="lib_patches">Patches do jogo</string>
     <string name="lib_patches_enabled">%1$d de %2$d ativados</string>
     <string name="lib_manage_content">Gerenciar conteúdo</string>
-    <string name="lib_no_tu">Sem title update</string>
-    <string name="lib_tu">Title update: %1$s</string>
+    <string name="lib_no_tu">Sem atualização de título</string>
+    <string name="lib_tu">Atualização de título: %1$s</string>
     <string name="lib_dlc_none">sem DLC</string>
     <string name="lib_dlc_count">%1$d DLC</string>
     <string name="lib_saves">Saves · backup e restauração</string>
@@ -546,10 +546,8 @@
     <string name="sv_publishing">Copiando o backup verificado para a pasta escolhida…</string>
     <string name="sv_published">Backup verificado na pasta escolhida: %1$s</string>
     <string name="sv_backing_up">Fazendo backup dos saves…</string>
-    <string name="sv_write_failed">Não deu para gravar o arquivo de backup</string>
     <string name="sv_backed_up">Backup criado com os XUIDs originais e os cabeçalhos dos saves.</string>
     <string name="sv_validating">Validando o backup…</string>
-    <string name="sv_read_failed">Não deu para ler o arquivo de backup</string>
     <string name="sv_restoring">Restaurando os saves…</string>
     <string name="sv_restored">Saves restaurados. As pastas originais ficaram em %1$s para recuperação.</string>
     <string name="ci_corrupt">O pacote está danificado ou não é suportado.</string>
@@ -576,7 +574,7 @@
     <string name="cm_removed">“%1$s” removido.</string>
     <string name="ci_open_failed">Não deu para abrir o arquivo do pacote.</string>
     <string name="ci_not_package">Não é um pacote de conteúdo reconhecido (precisa ser CON/LIVE/PIRS).</string>
-    <string name="cm_wrong_type">Este pacote tem o tipo de conteúdo 0x%1$s. Só DLC ou title updates podem ser instalados.</string>
+    <string name="cm_wrong_type">Este pacote tem o tipo de conteúdo 0x%1$s. Só DLC ou atualizações de título podem ser instaladas.</string>
     <string name="cm_wrong_title">Este pacote é do título %1$s, não deste jogo (%2$s).</string>
     <string name="ci_installing">Instalando…</string>
     <string name="cm_installed">“%1$s” instalado. Fica disponível na próxima vez que o jogo abrir.</string>
@@ -599,7 +597,7 @@
     <string name="cm_tab_trash">Lixeira</string>
     <string name="cm_tab_trash_n">Lixeira (%1$d)</string>
     <string name="cm_no_dlc">Nenhum DLC instalado.</string>
-    <string name="cm_no_tu">Nenhuma title update instalada.</string>
+    <string name="cm_no_tu">Nenhuma atualização de título instalada.</string>
     <string name="cm_remove_title">Remover conteúdo?</string>
     <string name="cm_remove_text">Mandar “%1$s” para a lixeira? O jogo deixa de vê-lo; dá para restaurar na aba Lixeira, ou apagar de vez lá.</string>
     <string name="cm_trash_full">A lixeira está cheia</string>
@@ -611,7 +609,7 @@
     <string name="cm_empty_title">Esvaziar a lixeira?</string>
     <string name="cm_empty_text">Todos os pacotes da lixeira, de todos os jogos, serão apagados. Isso não pode ser desfeito.</string>
     <string name="cm_trash_usage">Lixeira: %1$s de %2$s</string>
-    <string name="cm_trash_note">DLC e title updates removidos ficam aqui até você restaurar ou apagar de vez. Nada é apagado sozinho.</string>
+    <string name="cm_trash_note">DLC e atualizações de título removidas ficam aqui até você restaurar ou apagar de vez. Nada é apagado sozinho.</string>
     <string name="cm_empty">Esvaziar</string>
     <string name="cm_trash_none">Nada deste jogo está na lixeira.</string>
     <string name="cm_trash_entry">%1$s · %2$s · removido em %3$s</string>

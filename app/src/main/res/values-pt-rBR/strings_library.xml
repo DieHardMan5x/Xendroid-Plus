@@ -21,7 +21,7 @@
     <string name="xd_lib_empty_tab">Nada nesta aba.</string>
     <string name="xd_lib_never_played">Nunca jogado</string>
     <string name="xd_lib_patches_short">%1$s patches</string>
-    <string name="xd_lib_search_title">Buscar</string>
+    <string name="xd_lib_search_title">Buscar e filtrar</string>
     <string name="xd_lib_rescan">Procurar de novo nas pastas</string>
     <string name="xd_lib_fps_line">%1$d FPS mediana · %2$d nos piores 5%%</string>
     <string name="xd_lib_disc_badge">Disco %1$d/%2$d</string>
@@ -64,9 +64,9 @@
     <string name="xd_game_patches_none">Nenhum patch para este jogo na pasta de patches.</string>
     <string name="xd_game_patches_note">Conferidos contra a versão do jogo que você joga. Só valem com “Aplicar patches” ligado.</string>
     <string name="xd_game_rate">Avaliar compatibilidade</string>
-    <string name="xd_game_tu">Title update</string>
+    <string name="xd_game_tu">Atualização de título</string>
     <string name="xd_game_dlc">DLC</string>
-    <string name="xd_game_tu_dlc">Title update e DLC</string>
+    <string name="xd_game_tu_dlc">Atualização de título e DLC</string>
     <string name="xd_game_file">Arquivo</string>
     <string name="xd_game_format">Formato</string>
     <string name="xd_game_discs">Discos</string>
@@ -184,4 +184,12 @@
     <string name="xd_game_version_of">versão %1$s</string>
     <string name="xd_launch_xex_pick">Escolher executável</string>
     <string name="xd_launch_xex_pick_sub">Coletânea ou módulos na pasta</string>
+    <string name="xd_lib_online">Online</string>
+    <string name="xd_lib_any_compat">Qualquer compatibilidade</string>
+    <string name="xd_lib_sort_most">Mais jogados</string>
+    <string name="xd_lib_sort_online">Salas online</string>
+    <string name="xd_lib_sort_compat">Compatibilidade</string>
+    <string name="xd_lib_badge_profile">Há um perfil de ajustes recomendado</string>
+    <string name="xd_lib_badge_active">%1$dP</string>
+    <string name="xd_lib_badge_active_cd">Patches e plugins ligados: %1$d</string>
 </resources>

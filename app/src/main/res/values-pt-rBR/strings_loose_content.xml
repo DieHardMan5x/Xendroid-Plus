@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- DLC and title updates used straight from the folders of the player. -->
+    <string name="loose_switch">Usar direto daqui</string>
+    <string name="loose_switch_note">Vale na próxima abertura do jogo</string>
+    <string name="loose_unreadable">Sem acesso: o jogo abre sem o conteúdo desta pasta</string>
+    <string name="loose_bad_path">O caminho tem \";\" e não pode ser usado direto. Renomeie a pasta.</string>
+    <string name="loose_in_use">Em uso daqui</string>
+    <string name="loose_available">Disponível daqui</string>
+    <string name="loose_one_update">O jogo usa uma só atualização de título: a mais nova feita para ele</string>
+    <string name="loose_same_name">Nome repetido</string>
+    <string name="loose_same_name_note">Outro arquivo tem este nome: o jogo usa só um deles</string>
+    <string name="loose_too_deep">Fundo demais: use uma subpasta</string>
+    <string name="loose_too_deep_note">O jogo procura até %1$d pastas abaixo: adicione uma mais perto do arquivo</string>
+    <string name="loose_bad_name">Nome não aceito</string>
+    <string name="loose_bad_name_note">Renomeie: até %1$d caracteres, sem acentos, vírgulas, ; ou =</string>
+    <string name="loose_updates_off">Atualizações de título desligadas</string>
+    <string name="loose_updates_off_note">Atualizações de título desligadas nos ajustes: o jogo abre sem ela</string>
+    <string name="loose_installed_wins">Vale a cópia instalada. Excluída de vez, ela libera %1$s</string>
+    <string name="loose_install_copy">Instalar cópia</string>
+    <string name="loose_own_list">Este jogo tem lista própria de pastas: as chaves não valem para ele</string>
+    <string name="loose_save_failed">Não foi possível salvar a lista de pastas. Nada mudou.</string>
+</resources>

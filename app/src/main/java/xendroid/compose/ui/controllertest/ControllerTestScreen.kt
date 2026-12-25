@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.clickable
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -37,6 +38,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -58,7 +60,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlin.math.cos
 import kotlin.math.hypot
+import kotlin.math.sin
 import kotlinx.coroutines.launch
 import xendroid.compose.R
 import xendroid.compose.gamepad.ButtonGlyphStyle
@@ -68,9 +72,9 @@ import xendroid.compose.gamepad.ControlOptionsStore
 import xendroid.compose.gamepad.ControllerTestModel
 import xendroid.compose.gamepad.ControllerUse
 import xendroid.compose.gamepad.GamepadCapture
-import xendroid.compose.gamepad.PadAxes
 import xendroid.compose.gamepad.RumbleIntensity
 import xendroid.compose.gamepad.SonyPadLayout
+import xendroid.compose.gamepad.StickCircularity
 import xendroid.compose.gamepad.StickRange
 import xendroid.compose.gamepad.TestedDevice
 import xendroid.compose.gamepad.usesSystemRumbleFallback
@@ -78,6 +82,7 @@ import xendroid.compose.settings.Setting
 import xendroid.compose.settings.SettingsSchema
 import xendroid.compose.settings.SettingsViewModel
 import xendroid.compose.gamepad.PadMotors
+import xendroid.compose.gamepad.rumbleAmplitude
 import xendroid.compose.ui.controls.InputDevices
 import xendroid.compose.ui.controls.PadRumbleState
 import xendroid.compose.ui.controls.rememberPadRumble
@@ -95,6 +100,7 @@ import xendroid.compose.ui.design.XdCard
 import xendroid.compose.ui.design.XdHint
 import xendroid.compose.ui.design.XdIcons
 import xendroid.compose.ui.design.XdNote
+import xendroid.compose.ui.design.XdSegmented
 import xendroid.compose.ui.design.XdSingleScreen
 import xendroid.compose.ui.design.XdStepper
 import xendroid.compose.ui.design.XdText
@@ -102,6 +108,7 @@ import xendroid.compose.ui.rumbleLabel
 import xendroid.compose.ui.settings.GlobalSettingsEditing
 import xendroid.compose.ui.settings.stepped
 import xendroid.compose.ui.settings.valueLabel
+import xendroid.compose.ui.design.statePlate
 import xendroid.compose.ui.design.xdRound
 
 /** How long B must be held to leave with a controller only. */
@@ -124,8 +131,12 @@ fun ControllerTestScreen(
     model: ControllerTestModel = remember { ControllerTestModel() },
     listen: Boolean = true,
     onKeymap: (() -> Unit)? = null,
+    circularity: CircularityStore = remember { CircularityStore() },
+    motorsOf: ((TestedDevice) -> Int)? = null,
 ) {
     val context = LocalContext.current
+    // The same choice as the in-game menu's "button icons".
+    var glyphChoice by remember { mutableStateOf(ButtonGlyphs.read(context)) }
     var devices by remember { mutableStateOf(model.all) }
     var events by remember { mutableStateOf(model.events) }
     val gyro = remember { mutableStateMapOf<Int, FloatArray>() }
@@ -168,7 +179,7 @@ fun ControllerTestScreen(
         }
         input.registerInputDeviceListener(listener, handler)
         input.inputDeviceIds.forEach(::add)
-        GamepadCapture.listener = { event -> handle(event, model, onBack).also { if (it) publish() } }
+        GamepadCapture.listener = { event -> handle(event, model, onBack, circularity).also { if (it) publish() } }
         onDispose {
             GamepadCapture.listener = null
             input.unregisterInputDeviceListener(listener)
@@ -200,7 +211,7 @@ fun ControllerTestScreen(
     var pickedId by rememberSaveable { mutableStateOf<Int?>(null) }
     val shown = devices.firstOrNull { it.id == pickedId } ?: devices.firstOrNull { it.connected } ?: devices.firstOrNull()
     val sideContent: @Composable ColumnScope.() -> Unit = {
-        if (split && shown != null) FittedPad { m -> TestPad(shown, m) }
+        if (split && shown != null) FittedPad { m -> TestPad(shown, glyphChoice, m) }
         else XdNote(stringResource(R.string.ct_intro), tone = NoteTone.INFO, icon = XdIcons.info)
     }
     XdSingleScreen(
@@ -239,6 +250,10 @@ fun ControllerTestScreen(
                     options = options,
                     editing = editing,
                     withPad = !split,
+                    glyphChoice = glyphChoice,
+                    onGlyphChoice = { ButtonGlyphs.write(context, it); glyphChoice = it },
+                    circularity = circularity,
+                    motorsOf = motorsOf,
                     onBorrow = { pad ->
                         // A pad the app could not tell is built in: the player says it rumbles through the device's motor.
                         PadMotors.setBorrowed(context, pad.descriptor, true)
@@ -263,7 +278,7 @@ fun ControllerTestScreen(
 }
 
 /** True when the event belonged to a controller (it is then the test's alone). */
-private fun handle(event: InputEvent, model: ControllerTestModel, onBack: () -> Unit): Boolean {
+private fun handle(event: InputEvent, model: ControllerTestModel, onBack: () -> Unit, circularity: CircularityStore): Boolean {
     val controller = event.source and InputDevice.SOURCE_GAMEPAD == InputDevice.SOURCE_GAMEPAD ||
         event.source and InputDevice.SOURCE_JOYSTICK == InputDevice.SOURCE_JOYSTICK
     if (!controller) return false   // the phone's own Back and touch keep working
@@ -279,7 +294,9 @@ private fun handle(event: InputEvent, model: ControllerTestModel, onBack: () -> 
             if (key.repeatCount == 0) model.key(key.deviceId, key.keyCode, key.action == KeyEvent.ACTION_DOWN)
         }
         is MotionEvent -> if (event.action == MotionEvent.ACTION_MOVE) {
-            model.motion(event.deviceId, SonyPadLayout.readPadAxes(event))
+            val axes = SonyPadLayout.readPadAxes(event)
+            circularity.add(event.deviceId, axes)
+            model.motion(event.deviceId, axes)
         }
     }
     return true
@@ -303,19 +320,15 @@ private fun DeviceCard(
     options: ControlOptions,
     editing: GlobalSettingsEditing?,
     onOuterDeadzoneChange: (Boolean, Float) -> Unit,
+    glyphChoice: ButtonGlyphStyle,
+    onGlyphChoice: (ButtonGlyphStyle) -> Unit,
+    circularity: CircularityStore,
+    motorsOf: ((TestedDevice) -> Int)?,
     withPad: Boolean = true,
     onBorrow: (TestedDevice) -> Unit = {},
 ) {
     val context = LocalContext.current
-    val globalGlyph = LocalButtonGlyphStyle.current
-    val glyphStyle = remember(device.vendor, device.product, globalGlyph) {
-        val pref = ButtonGlyphs.read(context)
-        if (pref == ButtonGlyphStyle.AUTO && device.vendor != 0) {
-            ButtonGlyphs.detectFromVendorProduct(device.vendor, device.product)
-        } else {
-            globalGlyph
-        }
-    }
+    val glyphStyle = glyphFor(glyphChoice, device.vendor, device.product, LocalButtonGlyphStyle.current)
     val hasHandheldMotor = remember { PadMotors.handheld(context) != null }
     val default = options.rumble
     val c = Xd.colors
@@ -334,11 +347,19 @@ private fun DeviceCard(
                 ?: stringResource(if (device.descriptor in ControllerUse.descriptors) R.string.ct_no_slot else R.string.ct_plays_on_press),
                 tone = if (slot != null) BadgeTone.ACCENT else BadgeTone.WARN)
         }
+        // The controller's family, and the glyphs every screen and the game's menu use.
+        val familyName = stringResource(glyphName(ButtonGlyphs.detectFromVendorProduct(device.vendor, device.product)))
+        Text(stringResource(R.string.ct_family, familyName), style = XdText.bodySm, color = c.fg2)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(stringResource(R.string.ct_glyphs), style = XdText.bodySm, color = c.fg2, modifier = Modifier.align(Alignment.CenterVertically))
+            val choices = glyphChoices(glyphChoice).map { it to stringResource(glyphName(it)) }
+            XdSegmented(choices, glyphChoice, onGlyphChoice, compact = true)
+        }
         BoxWithConstraints {
             val wide = withPad && maxWidth >= 640.dp
             val drawing: @Composable () -> Unit = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    if (withPad) TestPad(device, Modifier.widthIn(max = 320.dp))
+                    if (withPad) TestPad(device, glyphChoice, Modifier.widthIn(max = 320.dp))
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         ControllerTestModel.CHECKLIST.forEach { button ->
                             CheckChip(ButtonGlyphs.mapLabel(button, glyphStyle), button in device.pressed, button in device.seen)
@@ -347,10 +368,12 @@ private fun DeviceCard(
                 }
             }
             val readings: @Composable () -> Unit = {
+                val resets = circularity.version   // a reset redraws the sticks
+                val (leftTurn, rightTurn) = circularity.of(device.id)
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Stick(device.axes.lx, device.axes.ly, dzLeft, options.leftStickOuterDeadzone, stringResource(R.string.xd_ct_left))
-                        Stick(device.axes.rx, device.axes.ry, dzRight, options.rightStickOuterDeadzone, stringResource(R.string.xd_ct_right))
+                        Stick(device.axes.lx, device.axes.ly, dzLeft, options.leftStickOuterDeadzone, stringResource(R.string.xd_ct_left), leftTurn, resets)
+                        Stick(device.axes.rx, device.axes.ry, dzRight, options.rightStickOuterDeadzone, stringResource(R.string.xd_ct_right), rightTurn, resets)
                         Column(Modifier.weight(1f)) {
                             val leftShort = stringResource(R.string.xd_ct_left_short)
                             val rightShort = stringResource(R.string.xd_ct_right_short)
@@ -358,6 +381,13 @@ private fun DeviceCard(
                             Text("$leftShort ${n2(gets(device.axes.lx, dzLeft, options.leftStickOuterDeadzone))}; ${n2(gets(device.axes.ly, dzLeft, options.leftStickOuterDeadzone))}", style = XdText.mono.copy(fontSize = 12.sp), color = c.fg)
                             Text("$rightShort ${n2(gets(device.axes.rx, dzRight, options.rightStickOuterDeadzone))}; ${n2(gets(device.axes.ry, dzRight, options.rightStickOuterDeadzone))}", style = XdText.mono.copy(fontSize = 12.sp), color = c.fg)
                         }
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        // Values, not the stick's own object: that one is the same after a turn, and the row would be skipped.
+                        Roundness(stringResource(R.string.xd_ct_left), leftTurn.coverage, leftTurn.error())
+                        Roundness(stringResource(R.string.xd_ct_right), rightTurn.coverage, rightTurn.error())
+                        XdButton(stringResource(R.string.ct_round_reset), { circularity.reset(device.id) }, Modifier.heightIn(min = 48.dp),
+                            kind = XdButtonKind.GHOST, size = XdButtonSize.SM, icon = XdIcons.reset)
                     }
                     Trigger(ButtonGlyphs.mapLabel("LT", glyphStyle), device.axes.lt)
                     Trigger(ButtonGlyphs.mapLabel("RT", glyphStyle), device.axes.rt)
@@ -382,7 +412,6 @@ private fun DeviceCard(
                     }
                     if (device.hasGyro) Text(gyro?.let { stringResource(R.string.ct_gyro, it[0], it[1], it[2]) } ?: stringResource(R.string.ct_gyro_wait),
                         style = XdText.mono.copy(fontSize = 12.sp), color = c.fg2)
-                    val context = LocalContext.current
                     val usesSystemFallback = usesSystemRumbleFallback(
                         deviceHasVibrator = device.canVibrate,
                         systemFallbackAvailable = device.systemFallbackAvailable,
@@ -399,20 +428,42 @@ private fun DeviceCard(
                             XdButton(stringResource(R.string.ct_game_rumble, own?.let { rumbleLabel(it) } ?: stringResource(R.string.ct_rumble_default)), {
                                 // Default → Off → Low → Medium → High → default again.
                                 rumble.set(device.descriptor, when (own) { null -> RumbleIntensity.OFF; RumbleIntensity.HIGH -> null; else -> own.next() })
-                            }, size = XdButtonSize.SM)
-                            if (device.connected) XdButton(
-                                stringResource(R.string.ct_vibrate),
-                                { InputDevices.vibrate(context, device.id, effective, allowSystemFallback = usesSystemFallback) },
-                                kind = XdButtonKind.GHOST,
-                                size = XdButtonSize.SM,
-                                icon = XdIcons.vibrate,
-                                enabled = effective != RumbleIntensity.OFF,
-                            )
+                            }, Modifier.heightIn(min = 48.dp), size = XdButtonSize.SM)
+                            if (device.connected) {
+                                // Nothing vibrates on its own: one button per motor the device really has.
+                                val motors = remember(device.id, device.canVibrate, usesSystemFallback) {
+                                    val found = motorsOf?.invoke(device)
+                                        ?: InputDevice.getDevice(device.id)?.let { PadMotors.motorCount(context, it) } ?: 0
+                                    found.coerceAtLeast(1)
+                                }
+                                motorSides(motors).forEach { side ->
+                                    val label = if (motors < 2) R.string.ct_vibrate else when (side) {
+                                        MotorSide.LEFT -> R.string.ct_motor_left
+                                        MotorSide.RIGHT -> R.string.ct_motor_right
+                                        MotorSide.BOTH -> R.string.ct_motor_both
+                                    }
+                                    XdButton(
+                                        stringResource(label),
+                                        {
+                                            if (motors < 2) InputDevices.vibrate(context, device.id, effective, allowSystemFallback = usesSystemFallback)
+                                            else InputDevice.getDevice(device.id)?.let {
+                                                val (left, right) = motorAmplitudes(side, rumbleAmplitude(0xFFFFL, effective))
+                                                PadMotors.vibrateSides(it, left, right, 300L)
+                                            }
+                                        },
+                                        Modifier.heightIn(min = 48.dp),
+                                        kind = XdButtonKind.GHOST,
+                                        size = XdButtonSize.SM,
+                                        icon = XdIcons.vibrate,
+                                        enabled = effective != RumbleIntensity.OFF,
+                                    )
+                                }
+                            }
                         }
                     } else Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         XdNote(stringResource(R.string.ct_no_motor))
                         if (device.connected && hasHandheldMotor) XdButton(stringResource(R.string.x360_ct_handheld_motor), { onBorrow(device) },
-                            size = XdButtonSize.SM, icon = XdIcons.vibrate)
+                            Modifier.heightIn(min = 48.dp), size = XdButtonSize.SM, icon = XdIcons.vibrate)
                     }
                 }
             }
@@ -434,7 +485,7 @@ private fun DevicePicker(devices: List<TestedDevice>, shownId: Int?, onPick: (In
         devices.forEach { device ->
             val on = device.id == shownId
             Text(device.name, style = XdText.chip.copy(fontSize = 12.sp), color = if (on) c.onAcc else c.fg2, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.widthIn(max = 220.dp).height(30.dp).clip(shape).background(if (on) c.acc else c.s2)
+                modifier = Modifier.minimumInteractiveComponentSize().widthIn(max = 220.dp).height(30.dp).clip(shape).background(if (on) c.accFill else c.s2)
                     .clickable { onPick(device.id) }.padding(horizontal = 12.dp, vertical = 6.dp))
         }
     }
@@ -446,13 +497,13 @@ private fun CheckChip(name: String, pressed: Boolean, seen: Boolean) {
     val shape = xdRound(50.dp)
     Row(
         Modifier.height(28.dp).clip(shape)
-            .background(when { pressed -> c.acc; seen -> c.acc.copy(alpha = 0.16f); else -> c.s2 })
+            .background(when { pressed -> c.accFill; seen -> c.acc.copy(alpha = 0.16f); else -> c.s2 })
             .then(if (seen && !pressed) Modifier.border(1.dp, c.acc.copy(alpha = 0.5f), shape) else Modifier)
             .padding(horizontal = 10.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         Text(name, style = XdText.chip.copy(fontSize = 12.sp), color = if (pressed) c.onAcc else if (seen) c.fg else c.fg2, maxLines = 1)
-        if (seen && !pressed) Icon(XdIcons.check, null, Modifier.size(13.dp), tint = c.acc)
+        if (seen && !pressed) Icon(XdIcons.check, null, Modifier.size(13.dp), tint = c.accText)
     }
 }
 
@@ -505,9 +556,39 @@ private fun eventText(event: ControllerTestModel.Event): String = stringResource
     ControllerTestModel.Event.Kind.DISCONNECTED -> R.string.ct_event_disconnected
 }, event.name)
 
+private fun glyphName(style: ButtonGlyphStyle): Int = when (style) {
+    ButtonGlyphStyle.AUTO -> R.string.menu_glyphs_auto
+    ButtonGlyphStyle.XBOX -> R.string.ct_glyph_xbox
+    ButtonGlyphStyle.PLAYSTATION -> R.string.ct_glyph_playstation
+    ButtonGlyphStyle.NINTENDO -> R.string.ct_glyph_nintendo
+}
+
+/** One stick's circularity: the share of the turn still missing, then the mean error. */
+@Composable
+private fun Roundness(side: String, coverage: Float, error: Float?) {
+    val c = Xd.colors
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(side, style = XdText.bodySm, color = c.fg2, modifier = Modifier.weight(1f))
+        val state = when (error?.let { StickCircularity.grade(it) }) {
+            null -> null
+            StickCircularity.Grade.GOOD -> c.okTone
+            StickCircularity.Grade.FAIR -> c.warnTone
+            StickCircularity.Grade.POOR -> c.errorTone
+        }
+        Text(
+            if (error == null) stringResource(R.string.ct_round_turn, (coverage * 100).toInt())
+            else stringResource(R.string.ct_round_value, error),
+            style = XdText.mono.copy(fontSize = 12.sp),
+            color = state?.word ?: c.fg3,
+            modifier = if (state == null) Modifier else Modifier.statePlate(c, state),
+        )
+    }
+}
+
 /** The stick's raw position over its dead zone: inside the inner circle the game gets nothing. */
 @Composable
-private fun Stick(x: Float, y: Float, deadZone: Float, outerDeadZone: Float, label: String) {
+private fun Stick(x: Float, y: Float, deadZone: Float, outerDeadZone: Float, label: String, turn: StickCircularity,
+                  /** Changes when [turn] was emptied in place, so its trail is drawn again. */ resets: Int) {
     val c = Xd.colors
     val outer = StickRange.sanitizeOuterDeadzone(outerDeadZone)
     val dead = hypot(x, y) < deadZone
@@ -521,6 +602,18 @@ private fun Stick(x: Float, y: Float, deadZone: Float, outerDeadZone: Float, lab
             }
             drawCircle(Color(0xFFE9A23B).copy(alpha = 0.25f), radius * deadZone.coerceIn(0f, 1f))
             drawCircle(Color(0xFFE9A23B).copy(alpha = 0.6f), radius * deadZone.coerceIn(0f, 1f), style = Stroke(1.5f))
+            // The farthest the stick has reached each way: a round trail is a healthy stick.
+            val trail = 1.5.dp.toPx()
+            for (i in 0 until StickCircularity.SECTORS) {
+                val j = (i + 1) % StickCircularity.SECTORS
+                val from = turn.reachOf(i)
+                val to = turn.reachOf(j)
+                if (from <= 0f || to <= 0f) continue
+                val a = StickCircularity.angleOf(i)
+                val b = StickCircularity.angleOf(j)
+                drawLine(c.fg2, center + Offset(cos(a), sin(a)) * (radius * from.coerceAtMost(1.15f)),
+                    center + Offset(cos(b), sin(b)) * (radius * to.coerceAtMost(1.15f)), strokeWidth = trail)
+            }
             drawCircle(if (dead) c.fg3 else c.acc, 7.dp.toPx(), center + Offset(x.coerceIn(-1f, 1f) * radius, y.coerceIn(-1f, 1f) * radius))
         }
         Text(label, style = XdText.small, color = c.fg3)

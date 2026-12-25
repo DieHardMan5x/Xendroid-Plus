@@ -49,7 +49,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
-import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
@@ -76,6 +75,7 @@ import xendroid.compose.savestate.SaveStateSlot
 import xendroid.compose.savestate.SaveStateStatusMapper
 import xendroid.compose.savestate.SaveStatesSection
 import xendroid.compose.savestate.SaveStatesUiState
+import xendroid.compose.ui.design.MetroSlotGround
 import xendroid.compose.ui.design.CHints
 import xendroid.compose.ui.design.LocalSwapConfirm
 import xendroid.compose.ui.design.Xd
@@ -85,6 +85,7 @@ import xendroid.compose.ui.design.XdHint
 import xendroid.compose.ui.design.XdIcons
 import xendroid.compose.ui.design.XdMetroPanelColors
 import xendroid.compose.ui.design.XdSize
+import xendroid.compose.ui.design.XdLayout
 import xendroid.compose.ui.design.XdText
 import xendroid.compose.ui.design.part
 import xendroid.compose.ui.design.xdHeading
@@ -121,7 +122,7 @@ internal fun SaveStatesMetro(
             // A tap beside the panel closes it (not while a save, a load or a delete is under way).
             .pointerInput(state.isBusy) { detectTapGestures { if (!state.isBusy) onClose() } },
     ) {
-        val portrait = maxHeight > maxWidth
+        val portrait = XdLayout.phonePortrait(maxWidth.value, maxHeight.value)
         val short = maxHeight < 400.dp
         val roomy = maxHeight >= 460.dp
         val question = state.confirm.takeIf { !state.isBusy }
@@ -354,7 +355,7 @@ private fun MetroSaveBanner(state: SaveStatesUiState) {
     val c = Xd.colors
     val (color, icon, text) = when {
         banner != null -> Triple(
-            if (banner.isError) GuideDanger else c.acc,
+            if (banner.isError) GuideDanger else c.accFill,
             if (banner.isError) XdIcons.alert else XdIcons.checkCircle,
             if (banner.arg != null) stringResource(banner.messageRes, banner.arg) else stringResource(banner.messageRes),
         )
@@ -376,7 +377,7 @@ private fun MetroSlotCard(slot: SaveStateSlot, selected: Boolean, enabled: Boole
     val shape = xdRound(12.dp)
     // The highlight eases onto the slot the controller moves to (and off the one it leaves), as the menu's rows do.
     val pick by animateFloatAsState(if (selected) 1f else 0f, tween(durationMillis = 110), label = "slotCard")
-    val lit = c.acc.copy(alpha = 0.4f).compositeOver(c.solid(c.s1))
+    val lit = c.lit
     Row(
         modifier.fillMaxWidth().heightIn(min = 62.dp).alpha(if (dim) 0.5f else 1f)
             .semantics(mergeDescendants = true) { this.selected = selected }
@@ -389,7 +390,7 @@ private fun MetroSlotCard(slot: SaveStateSlot, selected: Boolean, enabled: Boole
     ) {
         Box(
             Modifier.size(82.dp, 46.dp).clip(xdRound(6.dp))
-                .background(if (slot.exists) Color(0xFF1E2120) else Color.Black.copy(alpha = 0.22f)),
+                .background(if (slot.exists) MetroSlotGround else Color.Black.copy(alpha = 0.22f)),
             contentAlignment = Alignment.Center,
         ) {
             if (slot.hasThumbnail) {
@@ -419,16 +420,17 @@ private fun MetroSlotCard(slot: SaveStateSlot, selected: Boolean, enabled: Boole
 /** How the file stands (a damaged one, one for another game, one that loads from a cold start or only in the session), as a tag at the right. */
 @Composable
 private fun MetroSlotTag(slot: SaveStateSlot) {
+    val c = Xd.colors
     val meta = slot.metadata
-    val (label, color) = when {
-        slot.corruptHeader -> stringResource(R.string.savestate_badge_corrupt) to Color(0xFFFF7A6E)
-        slot.titleMismatch -> stringResource(R.string.savestate_badge_wrong_game) to Color(0xFFFF7A6E)
-        meta?.relocatableJitStacks == true -> stringResource(R.string.savestate_badge_cold_ok, meta.formatVersion) to MenuGreen
-        meta != null -> stringResource(R.string.savestate_badge_session_only, meta.formatVersion) to Color(0xFFE6B13A)
+    val (label, tone) = when {
+        slot.corruptHeader -> stringResource(R.string.savestate_badge_corrupt) to c.errorTone
+        slot.titleMismatch -> stringResource(R.string.savestate_badge_wrong_game) to c.errorTone
+        meta?.relocatableJitStacks == true -> stringResource(R.string.savestate_badge_cold_ok, meta.formatVersion) to c.okTone
+        meta != null -> stringResource(R.string.savestate_badge_session_only, meta.formatVersion) to c.warnTone
         else -> return
     }
-    Box(Modifier.clip(xdRound(6.dp)).background(Color.Black.copy(alpha = 0.28f)).padding(horizontal = 7.dp, vertical = 3.dp)) {
-        Text(label, style = XdText.labelSm, color = color, maxLines = 1)
+    Box(Modifier.clip(xdRound(6.dp)).background(tone.ground).padding(horizontal = 7.dp, vertical = 3.dp)) {
+        Text(label, style = XdText.labelSm, color = tone.ink, maxLines = 1)
     }
 }
 

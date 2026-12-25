@@ -130,7 +130,7 @@
     <string name="xd_km_restored">Keys restored</string>
     <string name="xd_km_swapped_on">A/B and X/Y swapped</string>
     <string name="xd_km_swapped_off">A/B and X/Y back</string>
-    <string name="xd_te_tools">Editing tools</string>
+    <string name="xd_te_tools">Tools and save</string>
     <string name="xd_te_collapse">Collapse</string>
     <string name="xd_te_tip_touch">Drag a control to move it. Tap it to see its size and dead zone.</string>
     <string name="xd_te_tip_pad">LB/RB pick a control; the D-pad moves it one grid cell.</string>

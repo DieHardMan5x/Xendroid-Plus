@@ -2,6 +2,8 @@ package xendroid.compose.gamepad
 
 import android.content.Context
 import android.os.Build
+import android.os.CombinedVibration
+import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
 import android.view.InputDevice
@@ -53,6 +55,29 @@ object PadMotors {
         val next = p.getStringSet(BORROW_KEY, null).orEmpty().toMutableSet()
         if (on) next.add(key) else next.remove(key)
         p.edit().putStringSet(BORROW_KEY, next).apply()
+    }
+
+    /** Motors a test can move one by one: 2 when the pad lists its own pair, else 1 or none. */
+    fun motorCount(context: Context, device: InputDevice): Int {
+        if (Build.VERSION.SDK_INT >= 31 && own(device) != null) return device.vibratorManager.vibratorIds.size.coerceIn(1, 2)
+        return if (vibratorOf(context, device) != null) 1 else 0
+    }
+
+    /** The pad's own pair: Android lists the heavy (left) motor first and the sharp one second. */
+    fun vibrateSides(device: InputDevice, left: Int, right: Int, durationMs: Long) {
+        if (Build.VERSION.SDK_INT < 31) return
+        runCatching {
+            val manager = device.vibratorManager
+            val ids = manager.vibratorIds
+            val moved = ids.take(2).zip(listOf(left, right)).filter { it.second > 0 }
+            if (ids.size < 2 || moved.isEmpty()) return
+            val combined = CombinedVibration.startParallel()
+            for ((id, amplitude) in moved) {
+                val effective = effectiveVibrationAmplitude(amplitude, manager.getVibrator(id).hasAmplitudeControl())
+                combined.addVibrator(id, VibrationEffect.createOneShot(durationMs, effective))
+            }
+            manager.vibrate(combined.combine())
+        }
     }
 
     /** The motor that moves [device]: its own, else (built in, or chosen by the player) the handheld's. */

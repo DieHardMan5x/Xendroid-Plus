@@ -16,6 +16,7 @@ import xendroid.compose.compatibility.CompatibilityStore
 import xendroid.compose.core.EmulatorRuntime
 import xendroid.compose.data.PreferencesStore
 import xendroid.compose.gamepad.GamepadConfigDto
+import xendroid.compose.gamepad.GamepadConfigSerializer
 import xendroid.compose.gamepad.GamepadLayoutStore
 import xendroid.compose.settings.ConfigFileTransaction
 import xendroid.compose.settings.ConfigHandle
@@ -27,23 +28,19 @@ object DataBundleIo {
     private val gameConfigName = Regex("([0-9A-Fa-f]{8})\\.config\\.toml")
     private const val KEEP_BACKUPS = 5
 
-    /**
-     * Paths that only mean something on the device that wrote them: storage roots
-     * (content_root redirects saves), the custom driver library, trace/sound files.
-     * They never leave in a bundle, and an import keeps this device's own values.
-     */
-    private val devicePaths = listOf("Storage" to "cache_root", "Storage" to "content_root", "Storage" to "storage_root",
-        "Vulkan" to "vulkan_lib_path", "CPU" to "trace_function_data_path", "General" to "notification_sound_path")
-
-    /** [text] with the device paths taken from [local] (removed when [local] has none). */
-    private fun withPathsOf(text: String, local: String?): String {
+    /** [text] with the [DEVICE_PATHS] taken from [local] (removed when [local] has none); as it is when neither has any. */
+    internal fun withPathsOf(text: String, local: String?): String {
         val values = local?.let { source ->
             val handle = ConfigHandle.openString(source)
-            try { devicePaths.associateWith { (section, name) -> handle.getString(section, name) } } finally { handle.closeDiscard() }
+            try { DEVICE_PATHS.associateWith { (section, name) -> handle.getString(section, name) } } finally { handle.closeDiscard() }
         }.orEmpty()
         val handle = ConfigHandle.openString(text)
         try {
-            devicePaths.forEach { key ->
+            if (values.values.all { it == null } && DEVICE_PATHS.all { (section, name) -> handle.getString(section, name) == null }) {
+                handle.closeDiscard()
+                return text
+            }
+            DEVICE_PATHS.forEach { key ->
                 val value = values[key]
                 if (value != null) handle.putString(key.first, key.second, value) else handle.remove(key.first, key.second)
             }
@@ -86,10 +83,15 @@ object DataBundleIo {
             globalConfig = current.globalConfig?.let { withPathsOf(it, null) },
             gameConfigs = current.gameConfigs.mapValues { (_, text) -> withPathsOf(text, null) },
         )
-        context.contentResolver.openOutputStream(uri, "w")?.use {
+        write(context, uri, bundle)
+        parts(bundle)
+    }
+
+    /** "wt": a plain "w" may leave the end of a longer older file behind the new one. */
+    internal fun write(context: Context, uri: Uri, bundle: DataBundle) {
+        context.contentResolver.openOutputStream(uri, "wt")?.use {
             DataBundles.write(it, bundle, BuildConfig.VERSION_NAME, System.currentTimeMillis())
         } ?: throw BundleException(BundleException.Why.CANNOT_WRITE)
-        parts(bundle)
     }
 
     /** Reads and validates [uri] and compares it with the current state; nothing is written. */
@@ -146,7 +148,8 @@ object DataBundleIo {
             handle.closeDiscard()
         }
         bundle.gamepadLayout?.let {
-            runCatching { json.decodeFromString(GamepadConfigDto.serializer(), it) }
+            // Encoded as the store will write it: one it could not read back is refused before any write.
+            runCatching { GamepadConfigSerializer.encode(json.decodeFromString(GamepadConfigDto.serializer(), it)) }
                 .getOrElse { throw BundleException(BundleException.Why.BAD_LAYOUT) }
         }
     }

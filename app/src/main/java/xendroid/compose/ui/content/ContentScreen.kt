@@ -8,21 +8,30 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -34,6 +43,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -41,9 +51,13 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import java.text.DateFormat
 import java.util.Date
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import xendroid.compose.R
 import xendroid.compose.core.ContentPaths
+import xendroid.compose.core.EmulatorRuntime
 import xendroid.compose.saves.TrashedContent
+import xendroid.compose.settings.ConfigStore
 import xendroid.compose.ui.content.ContentManagerViewModel.ContentEntry
 import xendroid.compose.ui.content.ContentManagerViewModel.DeleteState
 import xendroid.compose.ui.content.ContentManagerViewModel.GameContent
@@ -67,8 +81,10 @@ import xendroid.compose.ui.design.XdNote
 import xendroid.compose.ui.design.XdSection
 import xendroid.compose.ui.design.XdSectionedScreen
 import xendroid.compose.ui.design.XdSheet
+import xendroid.compose.ui.design.XdSwitch
 import xendroid.compose.ui.design.XdText
 import xendroid.compose.ui.design.XdTwoColumns
+import xendroid.compose.ui.design.focusRing
 import xendroid.compose.ui.library.FolderBrowserScreen
 import xendroid.compose.ui.design.xdRound
 
@@ -116,6 +132,7 @@ fun ContentScreen(
     val deleteState by vm.deleteState.collectAsStateWithLifecycle()
     val found by vm.found.collectAsStateWithLifecycle()
     val folders by vm.folderCounts.collectAsStateWithLifecycle()
+    val direct by vm.direct.collectAsStateWithLifecycle()
     val free by vm.freeBytes.collectAsStateWithLifecycle()
     val installerState = installer?.state?.collectAsStateWithLifecycle()?.value ?: ContentInstallState.Idle
     var picking by remember { mutableStateOf(false) }
@@ -133,7 +150,7 @@ fun ContentScreen(
 
     // What the installer put in place shows once it is done.
     LaunchedEffect(installerState) {
-        if (installerState is ContentInstallState.Done) { vm.refresh(); vm.lookForPackages() }
+        if (installerState is ContentInstallState.Done) vm.refresh()
     }
     if (picking) {
         FolderBrowserScreen(onFileChosen = { path -> picking = false; install(path) }, onCancel = { picking = false })
@@ -149,21 +166,24 @@ fun ContentScreen(
     val name: (String) -> String = { title -> links.gameName(title) ?: context.getString(R.string.xd_cm_title_n, title) }
     val size: (Long) -> String = { Formatter.formatShortFileSize(context, it) }
     val trash = XdSection(ContentSections.TRASH, stringResource(R.string.cm_tab_trash), XdIcons.trash,
-        badge = loaded?.trashed?.size?.takeIf { it > 0 }?.toString()) {
+        badge = loaded?.trashed?.size?.takeIf { it > 0 }?.toString(), scroll = false) {
         Listed(listState) { s ->
             TrashBody(s, all, name, size, busy, onEmpty = vm::requestEmptyTrash, onRestore = vm::restore, onPurge = vm::requestPurge)
         }
     }
     val installSection = XdSection(ContentSections.INSTALL, stringResource(R.string.xd_cm_sec_install), XdIcons.plus,
-        heading = stringResource(R.string.xd_cm_install_heading)) {
-        LaunchedEffect(Unit) { if (vm.found.value == null) vm.lookForPackages() }
-        InstallBody(all, found, folders, free, busy, name, size, onPick = { picking = true }, onInstall = { install(it.path) },
-            onLookAgain = vm::lookForPackages, onAddFolder = { addingFolder = true }, onRemoveFolder = vm::removeFolder)
+        // The list scrolls by itself: a folder may hold hundreds of packages.
+        heading = stringResource(R.string.xd_cm_install_heading), scroll = false) {
+        LaunchedEffect(Unit) { if (vm.found.value == null) vm.lookForPackages() else vm.refreshDirect() }
+        InstallBody(all, found, folders, direct, free, busy, name, size, onPick = { picking = true }, onInstall = { install(it.path) },
+            onLookAgain = { vm.lookForPackages() }, onAddFolder = { addingFolder = true }, onRemoveFolder = { vm.removeFolder(it) },
+            onDirect = { path, on -> vm.setDirect(path, on) })
     }
     val sections = if (all) listOf(
         XdSection(ContentSections.INSTALLED, stringResource(R.string.xd_cm_sec_installed), XdIcons.box,
             badge = loaded?.let { (it.dlc.size + it.updates.size).takeIf { n -> n > 0 }?.toString() },
-            heading = stringResource(R.string.xd_cm_installed_heading)) {
+            // The list scrolls by itself: every game with something installed is in it.
+            heading = stringResource(R.string.xd_cm_installed_heading), scroll = false) {
             Listed(listState) { s ->
                 InstalledAll(s, name, links.gameArt, size, busy, onOpen = { links.onOpenGame(it.titleId, name(it.titleId)) },
                     onRemove = vm::requestDelete, onInstall = { section = ContentSections.INSTALL })
@@ -172,12 +192,12 @@ fun ContentScreen(
         trash,
         installSection,
     ) else listOf(
-        XdSection(ContentSections.DLC, "DLC", XdIcons.box, badge = loaded?.dlc?.size?.takeIf { it > 0 }?.toString()) {
-            Listed(listState) { s -> PackageCard(s.dlc, stringResource(R.string.cm_no_dlc), size, busy, vm::requestDelete) }
+        XdSection(ContentSections.DLC, "DLC", XdIcons.box, badge = loaded?.dlc?.size?.takeIf { it > 0 }?.toString(), scroll = false) {
+            Listed(listState) { s -> PackageList(s.dlc, stringResource(R.string.cm_no_dlc), size, busy, vm::requestDelete) }
         },
         XdSection(ContentSections.UPDATES, stringResource(R.string.cm_tab_updates), XdIcons.download,
-            badge = loaded?.updates?.size?.takeIf { it > 0 }?.toString(), heading = stringResource(R.string.xd_cm_updates_heading)) {
-            Listed(listState) { s -> PackageCard(s.updates, stringResource(R.string.cm_no_tu), size, busy, vm::requestDelete) }
+            badge = loaded?.updates?.size?.takeIf { it > 0 }?.toString(), heading = stringResource(R.string.xd_cm_updates_heading), scroll = false) {
+            Listed(listState) { s -> PackageList(s.updates, stringResource(R.string.cm_no_tu), size, busy, vm::requestDelete) }
         },
         trash,
         installSection,
@@ -245,7 +265,7 @@ private fun Listed(state: ListState, content: @Composable (ListState.Loaded) -> 
 
 /** Every game's content, a card per game. */
 @Composable
-private fun InstalledAll(
+internal fun InstalledAll(
     s: ListState.Loaded,
     name: (String) -> String,
     art: (String) -> Any?,
@@ -263,52 +283,62 @@ private fun InstalledAll(
         return
     }
     val packages = s.dlc.size + s.updates.size
-    BoxWithConstraints {
+    // The names arrive with the library, so they are a key too.
+    val names = s.games.map { name(it.titleId) }
+    val games = remember(s.games, names) { s.games.zip(names).sortedBy { it.second.lowercase() }.map { it.first } }
+    val bytes = remember(s.games) { s.games.sumOf { it.bytes } }
+    BoxWithConstraints(Modifier.fillMaxSize()) {
         val narrow = maxWidth < 480.dp
-        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            XdNote(stringResource(R.string.xd_cm_all_note, pluralStringResource(R.plurals.xd_cm_packages, packages, packages),
-                size(s.games.sumOf { it.bytes }), pluralStringResource(R.plurals.xd_cm_games, s.games.size, s.games.size)))
-            s.games.sortedBy { name(it.titleId).lowercase() }.forEach { g ->
-                XdCard(Modifier.fillMaxWidth()) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Cover(art(g.titleId), 40.dp)
-                        Column(Modifier.weight(1f)) {
-                            Text(name(g.titleId), style = XdText.label, color = c.fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(stringResource(R.string.xd_cm_game_line, g.dlc.size,
-                                g.updates.firstOrNull()?.displayName ?: stringResource(R.string.xd_cm_no_tu), size(g.bytes)),
-                                style = XdText.small, color = c.fg3, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        // A game with hundreds of DLC must not compose at once, so each package is an item of its own, packed under its game.
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 26.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            item(key = "note") {
+                XdNote(stringResource(R.string.xd_cm_all_note, pluralStringResource(R.plurals.xd_cm_packages, packages, packages),
+                    size(bytes), pluralStringResource(R.plurals.xd_cm_games, s.games.size, s.games.size)))
+            }
+            games.forEach { g ->
+                item(key = "game:" + g.titleId) {
+                    XdCard(Modifier.fillMaxWidth().padding(top = 6.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Cover(art(g.titleId), 40.dp)
+                            Column(Modifier.weight(1f)) {
+                                Text(name(g.titleId), style = XdText.label, color = c.fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(stringResource(R.string.xd_cm_game_line, g.dlc.size,
+                                    g.updates.firstOrNull()?.displayName ?: stringResource(R.string.xd_cm_no_tu), size(g.bytes)),
+                                    style = XdText.small, color = c.fg3, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            }
+                            XdButton(stringResource(R.string.xd_open), { onOpen(g) }, kind = XdButtonKind.GHOST, size = XdButtonSize.SM)
                         }
-                        XdButton(stringResource(R.string.xd_open), { onOpen(g) }, kind = XdButtonKind.GHOST, size = XdButtonSize.SM)
                     }
-                    Column {
-                        val items = g.updates + g.dlc
-                        items.forEachIndexed { i, e -> PackageRow(e, divider = i < items.lastIndex, narrow, size, busy, onRemove) }
-                    }
+                }
+                items(g.updates + g.dlc, key = { g.titleId + ":" + it.contentType + ":" + it.pkgDir }) { e ->
+                    XdCard(Modifier.fillMaxWidth(), tight = true) { PackageRow(e, narrow, size, busy, onRemove) }
                 }
             }
         }
     }
 }
 
-/** One game's DLC or title updates. */
+/** One game's DLC or title updates; a music game has hundreds, so the list scrolls by itself. */
 @Composable
-private fun PackageCard(items: List<ContentEntry>, empty: String, size: (Long) -> String, busy: Boolean, onRemove: (ContentEntry) -> Unit) {
+internal fun PackageList(items: List<ContentEntry>, empty: String, size: (Long) -> String, busy: Boolean, onRemove: (ContentEntry) -> Unit) {
     if (items.isEmpty()) {
         XdEmpty(empty)
         return
     }
-    BoxWithConstraints {
+    BoxWithConstraints(Modifier.fillMaxSize()) {
         val narrow = maxWidth < 480.dp
-        XdCard(Modifier.fillMaxWidth()) {
-            Column { items.forEachIndexed { i, e -> PackageRow(e, divider = i < items.lastIndex, narrow, size, busy, onRemove) } }
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 26.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            items(items, key = { it.pkgDir }) { e ->
+                XdCard(Modifier.fillMaxWidth(), tight = true) { PackageRow(e, narrow, size, busy, onRemove) }
+            }
         }
     }
 }
 
 @Composable
-private fun PackageRow(e: ContentEntry, divider: Boolean, narrow: Boolean, size: (Long) -> String, busy: Boolean, onRemove: (ContentEntry) -> Unit) {
+private fun PackageRow(e: ContentEntry, narrow: Boolean, size: (Long) -> String, busy: Boolean, onRemove: (ContentEntry) -> Unit) {
     ItemRow(e.displayName, listOfNotNull(typeText(e.contentType), e.version?.let { stringResource(R.string.xd_game_version_of, it) }, size(e.size))
-        .joinToString(" · "), iconOf(e.contentType), divider, narrow) {
+        .joinToString(" · "), iconOf(e.contentType), divider = false, narrow) {
         XdButton(stringResource(R.string.common_remove), { onRemove(e) }, kind = XdButtonKind.GHOST, size = XdButtonSize.SM, icon = XdIcons.trash,
             enabled = !busy)
     }
@@ -316,7 +346,7 @@ private fun PackageRow(e: ContentEntry, divider: Boolean, narrow: Boolean, size:
 
 /** The trash: how full it is (every game's), then its packages to restore or delete for good. */
 @Composable
-private fun TrashBody(
+internal fun TrashBody(
     s: ListState.Loaded,
     all: Boolean,
     name: (String) -> String,
@@ -327,31 +357,31 @@ private fun TrashBody(
     onPurge: (TrashedContent) -> Unit,
 ) {
     val c = Xd.colors
-    BoxWithConstraints {
+    BoxWithConstraints(Modifier.fillMaxSize()) {
         val narrow = maxWidth < 520.dp
-        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            XdCard(Modifier.fillMaxWidth()) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(stringResource(R.string.cm_trash_usage, size(s.trashUsed), size(s.trashQuota)), style = XdText.label, color = c.fg,
-                        modifier = Modifier.weight(1f))
-                    XdButton(stringResource(R.string.cm_empty), onEmpty, kind = XdButtonKind.GHOST, size = XdButtonSize.SM,
-                        enabled = s.trashUsed > 0 && !busy)
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 26.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            item(key = "usage") {
+                XdCard(Modifier.fillMaxWidth()) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(stringResource(R.string.cm_trash_usage, size(s.trashUsed), size(s.trashQuota)), style = XdText.label, color = c.fg,
+                            modifier = Modifier.weight(1f))
+                        XdButton(stringResource(R.string.cm_empty), onEmpty, kind = XdButtonKind.GHOST, size = XdButtonSize.SM,
+                            enabled = s.trashUsed > 0 && !busy)
+                    }
+                    val used = if (s.trashQuota > 0) s.trashUsed.toFloat() / s.trashQuota else 0f
+                    XdBar(used, warn = used > 0.8f)
+                    Text(stringResource(R.string.cm_trash_note) + " " + stringResource(R.string.xd_cm_trash_all_games), style = XdText.note, color = c.fg3)
                 }
-                val used = if (s.trashQuota > 0) s.trashUsed.toFloat() / s.trashQuota else 0f
-                XdBar(used, warn = used > 0.8f)
-                Text(stringResource(R.string.cm_trash_note) + " " + stringResource(R.string.xd_cm_trash_all_games), style = XdText.note, color = c.fg3)
             }
-            if (s.trashed.isEmpty()) XdEmpty(stringResource(if (all) R.string.xd_cm_trash_empty else R.string.cm_trash_none))
-            else XdCard(Modifier.fillMaxWidth()) {
-                Column {
-                    s.trashed.forEachIndexed { i, t ->
-                        val date = DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(t.deletedAt))
-                        val line = stringResource(R.string.cm_trash_entry, typeText(t.contentType), size(t.bytes), date)
-                        ItemRow(t.displayName, if (all) line + " · " + name(t.titleId) else line, iconOf(t.contentType), i < s.trashed.lastIndex, narrow) {
-                            XdButton(stringResource(R.string.prof_restore), { onRestore(t) }, size = XdButtonSize.SM, enabled = !busy)
-                            XdButton(stringResource(R.string.cm_delete_for_good), { onPurge(t) }, kind = XdButtonKind.GHOST, size = XdButtonSize.SM,
-                                enabled = !busy)
-                        }
+            if (s.trashed.isEmpty()) item(key = "none") { XdEmpty(stringResource(if (all) R.string.xd_cm_trash_empty else R.string.cm_trash_none)) }
+            items(s.trashed, key = { "trash:" + it.id }) { t ->
+                val date = remember(t.deletedAt) { DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(t.deletedAt)) }
+                val line = stringResource(R.string.cm_trash_entry, typeText(t.contentType), size(t.bytes), date)
+                XdCard(Modifier.fillMaxWidth(), tight = true) {
+                    ItemRow(t.displayName, if (all) line + " · " + name(t.titleId) else line, iconOf(t.contentType), false, narrow) {
+                        XdButton(stringResource(R.string.prof_restore), { onRestore(t) }, size = XdButtonSize.SM, enabled = !busy)
+                        XdButton(stringResource(R.string.cm_delete_for_good), { onPurge(t) }, kind = XdButtonKind.GHOST, size = XdButtonSize.SM,
+                            enabled = !busy)
                     }
                 }
             }
@@ -365,10 +395,11 @@ private fun TrashBody(
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun InstallBody(
+internal fun InstallBody(
     all: Boolean,
     found: List<FoundPackage>?,
     folders: List<ContentManagerViewModel.FolderCount>,
+    direct: ContentManagerViewModel.DirectView,
     free: Long?,
     busy: Boolean,
     name: (String) -> String,
@@ -378,67 +409,150 @@ private fun InstallBody(
     onLookAgain: () -> Unit,
     onAddFolder: () -> Unit,
     onRemoveFolder: (String) -> Unit,
+    onDirect: (String, Boolean) -> Unit,
 ) {
     val c = Xd.colors
-    BoxWithConstraints {
+    // Not yet installed first; among them, the newest.
+    val ordered = remember(found) { found.orEmpty().sortedWith(compareBy<FoundPackage> { it.installed }.thenByDescending { it.modified }) }
+    // An installed package moves to the end; the list would follow its key there, so it keeps its index instead.
+    val list = rememberLazyListState()
+    val shown = remember { arrayOfNulls<List<FoundPackage>>(1) }
+    SideEffect {
+        if (shown[0] !== null && shown[0] !== ordered) list.requestScrollToItem(list.firstVisibleItemIndex, list.firstVisibleItemScrollOffset)
+        shown[0] = ordered
+    }
+    BoxWithConstraints(Modifier.fillMaxSize()) {
         val wide = maxWidth > 640.dp
         val narrow = maxWidth < 480.dp
-        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            XdTwoColumns(wide, left = {
-                XdCard(Modifier.fillMaxWidth(), title = stringResource(R.string.xd_cm_install_card), icon = XdIcons.plus) {
-                    Steps(listOf(stringResource(R.string.xd_cm_step1),
-                        stringResource(if (all) R.string.xd_cm_step2 else R.string.xd_cm_step2_game),
-                        stringResource(if (all) R.string.xd_cm_step3 else R.string.xd_cm_step3_game)))
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        XdButton(stringResource(R.string.xd_cm_pick_file), onPick, kind = XdButtonKind.PRIMARY, size = XdButtonSize.SM,
-                            icon = XdIcons.folder, enabled = !busy)
-                        if (free != null) Text(stringResource(R.string.xd_cm_free, size(free)), style = XdText.note, color = c.fg3,
-                            modifier = Modifier.align(Alignment.CenterVertically))
-                    }
-                }
-                XdCard(Modifier.fillMaxWidth(), title = stringResource(R.string.xd_cm_folders_title), icon = XdIcons.folder) {
-                    Text(stringResource(R.string.xd_cm_folders_note), style = XdText.note, color = c.fg3)
-                    Column {
-                        val inDownloads = found?.count { it.folder == null }
-                        XdListRow(stringResource(R.string.xd_cm_downloads), icon = XdIcons.download, divider = folders.isNotEmpty(),
-                            subtitle = inDownloads?.let { pluralStringResource(R.plurals.xd_cm_folder_packages, it, it) })
-                        folders.forEachIndexed { i, f ->
-                            XdListRow(java.io.File(f.path).name.ifEmpty { f.path }, icon = XdIcons.folder, divider = i < folders.lastIndex,
-                                subtitle = listOf(xendroid.compose.ui.library.displayPath(f.path),
-                                    if (f.readable) pluralStringResource(R.plurals.xd_cm_folder_packages, f.packages, f.packages)
-                                    else stringResource(R.string.xd_cm_folder_unreadable)).joinToString(" · ")) {
-                                XdIconButton(XdIcons.x, stringResource(R.string.common_remove), { onRemoveFolder(f.path) })
-                            }
+        LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(bottom = 26.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            item(key = "how") {
+                XdTwoColumns(wide, left = {
+                    XdCard(Modifier.fillMaxWidth(), title = stringResource(R.string.xd_cm_install_card), icon = XdIcons.plus) {
+                        Steps(listOf(stringResource(R.string.xd_cm_step1),
+                            stringResource(if (all) R.string.xd_cm_step2 else R.string.xd_cm_step2_game),
+                            stringResource(if (all) R.string.xd_cm_step3 else R.string.xd_cm_step3_game)))
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            XdButton(stringResource(R.string.xd_cm_pick_file), onPick, kind = XdButtonKind.PRIMARY, size = XdButtonSize.SM,
+                                icon = XdIcons.folder, enabled = !busy)
+                            if (free != null) Text(stringResource(R.string.xd_cm_free, size(free)), style = XdText.note, color = c.fg3,
+                                modifier = Modifier.align(Alignment.CenterVertically))
                         }
                     }
-                    XdButton(stringResource(R.string.xd_cm_folder_add), onAddFolder, size = XdButtonSize.SM, icon = XdIcons.plus, enabled = !busy)
-                }
-            }, right = {
-                XdCard(Modifier.fillMaxWidth(), title = stringResource(R.string.xd_cm_found_title), icon = XdIcons.box,
-                    trailing = found?.size?.takeIf { it > 0 }?.toString()) {
-                    when {
-                        found == null -> Text(stringResource(R.string.xd_cm_looking_folders), style = XdText.note, color = c.fg3)
-                        found.isEmpty() -> Text(stringResource(if (all) R.string.xd_cm_found_none else R.string.xd_cm_found_none_game),
-                            style = XdText.note, color = c.fg3)
-                        else -> Column {
-                            // Not yet installed first; among them, the newest.
-                            val ordered = found.sortedWith(compareBy<FoundPackage> { it.installed }.thenByDescending { it.modified })
-                            ordered.forEachIndexed { i, f ->
-                                ItemRow(f.fileName, describe(f, name, size), iconOf(f.contentType), i < ordered.lastIndex, narrow || wide,
-                                    badge = if (f.installed) stringResource(R.string.xd_cm_installed_badge) else null) {
-                                    XdButton(stringResource(if (f.installed) R.string.xd_cm_install_again else R.string.xd_cm_install), { onInstall(f) },
-                                        size = XdButtonSize.SM, kind = if (f.installed) XdButtonKind.GHOST else XdButtonKind.SECONDARY, enabled = !busy)
+                }, right = {
+                    XdCard(Modifier.fillMaxWidth(), title = stringResource(R.string.xd_cm_folders_title), icon = XdIcons.folder) {
+                        Text(stringResource(R.string.xd_cm_folders_note), style = XdText.note, color = c.fg3)
+                        Column {
+                            val inDownloads = found?.count { it.folder == null }
+                            XdListRow(stringResource(R.string.xd_cm_downloads), icon = XdIcons.download, divider = folders.isNotEmpty(),
+                                subtitle = inDownloads?.let { pluralStringResource(R.plurals.xd_cm_folder_packages, it, it) })
+                            folders.forEachIndexed { i, f ->
+                                XdListRow(java.io.File(f.path).name.ifEmpty { f.path }, icon = XdIcons.folder, divider = false,
+                                    subtitle = listOf(xendroid.compose.ui.library.displayPath(f.path),
+                                        if (f.readable) pluralStringResource(R.plurals.xd_cm_folder_packages, f.packages, f.packages)
+                                        else stringResource(R.string.xd_cm_folder_unreadable)).joinToString(" · ")) {
+                                    XdIconButton(XdIcons.x, stringResource(R.string.common_remove), { onRemoveFolder(f.path) })
                                 }
+                                DirectSwitch(f, on = f.path in direct.folders, divider = i < folders.lastIndex, onChange = { onDirect(f.path, it) })
                             }
                         }
+                        if (direct.ownList) XdNote(stringResource(R.string.loose_own_list), tone = NoteTone.WARN)
+                        XdButton(stringResource(R.string.xd_cm_folder_add), onAddFolder, size = XdButtonSize.SM, icon = XdIcons.plus, enabled = !busy)
                     }
+                })
+            }
+            item(key = "found") {
+                XdCard(Modifier.fillMaxWidth(), title = stringResource(R.string.xd_cm_found_title), icon = XdIcons.box,
+                    trailing = ordered.size.takeIf { it > 0 }?.toString()) {
+                    if (ordered.isEmpty()) Text(stringResource(when {
+                        found == null -> R.string.xd_cm_looking_folders
+                        all -> R.string.xd_cm_found_none
+                        else -> R.string.xd_cm_found_none_game
+                    }), style = XdText.note, color = c.fg3)
                     XdButton(stringResource(R.string.xd_cm_look_again), onLookAgain, kind = XdButtonKind.GHOST, size = XdButtonSize.SM,
                         icon = XdIcons.refresh, enabled = found != null && !busy)
                 }
-            })
-            if (!all) XdNote(stringResource(R.string.xd_cm_install_game_note))
+            }
+            items(ordered, key = { it.path }) { f ->
+                val state = direct.states[f.path]
+                // Used where it lies: installing stays possible, but is no longer the thing to do.
+                val used = state == DirectState.IN_USE || state == DirectState.ONE_OF_UPDATES
+                val line = listOfNotNull(describe(f, name, size), state?.let { directNote(it, f, size) }).joinToString("\n")
+                XdCard(Modifier.fillMaxWidth(), tight = true) {
+                    ItemRow(f.fileName, line, iconOf(f.contentType), divider = false, stacked = narrow,
+                        badge = state?.let { directBadge(it) }
+                            ?: if (f.installed) stringResource(R.string.xd_cm_installed_badge) to BadgeTone.OK else null) {
+                        XdButton(stringResource(when {
+                            f.installed -> R.string.xd_cm_install_again
+                            used -> R.string.loose_install_copy
+                            else -> R.string.xd_cm_install
+                        }), { onInstall(f) }, size = XdButtonSize.SM,
+                            kind = if (f.installed || used) XdButtonKind.GHOST else XdButtonKind.SECONDARY, enabled = !busy)
+                    }
+                }
+            }
+            if (!all) item(key = "note") { XdNote(stringResource(R.string.xd_cm_install_game_note)) }
         }
     }
+}
+
+/**
+ * "Use directly from here" for a content folder, the whole row being the switch. The core reads
+ * the list when a game starts, so the row says when it counts.
+ */
+@Composable
+private fun DirectSwitch(folder: ContentManagerViewModel.FolderCount, on: Boolean, divider: Boolean, onChange: (Boolean) -> Unit) {
+    val storable = LooseContent.canStore(folder.path)
+    val row = Modifier.heightIn(min = 48.dp).focusRing(xdRound(12.dp))
+        .toggleable(value = on, enabled = storable, role = Role.Switch, onValueChange = onChange)
+    Column {
+        XdListRow(stringResource(R.string.loose_switch), modifier = row, subtitle = stringResource(R.string.loose_switch_note),
+            lead = {}, divider = divider) { XdSwitch(on, null, enabled = storable) }
+        if (!storable) XdNote(stringResource(R.string.loose_bad_path), Modifier.padding(bottom = 8.dp), tone = NoteTone.WARN)
+        else if (on && !folder.readable) XdNote(stringResource(R.string.loose_unreadable), Modifier.padding(bottom = 8.dp), tone = NoteTone.WARN)
+    }
+}
+
+@Composable
+private fun directBadge(state: DirectState): Pair<String, BadgeTone>? = when (state) {
+    DirectState.IN_USE -> stringResource(R.string.loose_in_use) to BadgeTone.OK
+    DirectState.ONE_OF_UPDATES -> stringResource(R.string.loose_available) to BadgeTone.OK
+    DirectState.INSTALLED_WINS -> null
+    DirectState.SAME_NAME -> stringResource(R.string.loose_same_name) to BadgeTone.WARN
+    DirectState.TOO_DEEP -> stringResource(R.string.loose_too_deep) to BadgeTone.WARN
+    DirectState.BAD_NAME -> stringResource(R.string.loose_bad_name) to BadgeTone.WARN
+    DirectState.UPDATES_OFF -> stringResource(R.string.loose_updates_off) to BadgeTone.WARN
+}
+
+/** The line under a package that needs more than its badge. */
+@Composable
+private fun directNote(state: DirectState, f: FoundPackage, size: (Long) -> String): String? = when (state) {
+    DirectState.IN_USE -> null
+    DirectState.ONE_OF_UPDATES -> stringResource(R.string.loose_one_update)
+    DirectState.INSTALLED_WINS -> stringResource(R.string.loose_installed_wins, size(f.installedBytes))
+    DirectState.SAME_NAME -> stringResource(R.string.loose_same_name_note)
+    DirectState.TOO_DEEP -> stringResource(R.string.loose_too_deep_note, LooseContent.CORE_DEPTH)
+    DirectState.BAD_NAME -> stringResource(R.string.loose_bad_name_note, LooseContent.CORE_NAME_BYTES)
+    DirectState.UPDATES_OFF -> stringResource(R.string.loose_updates_off_note)
+}
+
+/** Whether [titleId]'s own settings name the loose content folders, which then win over the switches. */
+@Composable
+fun rememberOwnLooseList(titleId: String?): Boolean {
+    val context = LocalContext.current.applicationContext
+    return produceState(false, titleId) {
+        value = titleId != null && withContext(Dispatchers.IO) {
+            runCatching {
+                EmulatorRuntime.ensureLoaded()
+                val handle = ConfigStore(context).openGameConfig(titleId)
+                try {
+                    handle.getString(LooseContent.SECTION, LooseContent.NAME) != null
+                } finally {
+                    handle.closeDiscard()
+                }
+            }.getOrDefault(false)
+        }
+    }.value
 }
 
 /** Numbered steps. */
@@ -469,12 +583,12 @@ private fun ItemRow(
     icon: ImageVector,
     divider: Boolean,
     stacked: Boolean,
-    badge: String? = null,
+    badge: Pair<String, BadgeTone>? = null,
     actions: @Composable () -> Unit,
 ) {
     val c = Xd.colors
     val badges: (@Composable androidx.compose.foundation.layout.RowScope.() -> Unit)? =
-        badge?.let { text -> { XdBadge(text, tone = BadgeTone.OK, modifier = Modifier.align(Alignment.CenterVertically)) } }
+        badge?.let { (text, tone) -> { XdBadge(text, tone = tone, modifier = Modifier.align(Alignment.CenterVertically)) } }
     if (!stacked || c.controller) {
         XdListRow(title, subtitle = subtitle, icon = icon, divider = divider, badges = badges) { actions() }
         return
@@ -487,7 +601,7 @@ private fun ItemRow(
                     if (badge == null) Text(title, style = XdText.label, color = c.fg)
                     else FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(title, style = XdText.label, color = c.fg, modifier = Modifier.align(Alignment.CenterVertically))
-                        XdBadge(badge, tone = BadgeTone.OK, modifier = Modifier.align(Alignment.CenterVertically))
+                        XdBadge(badge.first, tone = badge.second, modifier = Modifier.align(Alignment.CenterVertically))
                     }
                     Text(subtitle, style = XdText.small, color = c.fg3, modifier = Modifier.padding(top = 2.dp))
                 }

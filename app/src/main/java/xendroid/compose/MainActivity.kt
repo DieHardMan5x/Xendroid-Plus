@@ -1,6 +1,5 @@
 package xendroid.compose
 
-import android.app.ActivityManager
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
@@ -33,6 +32,8 @@ import kotlinx.coroutines.launch
 import xendroid.compose.core.EmulatorRuntime
 import xendroid.compose.core.FrontendLaunch
 import xendroid.compose.core.LaunchToken
+import xendroid.compose.core.LiveInviteHandoff
+import xendroid.compose.core.LiveP2pBridgeStore
 import xendroid.compose.ui.library.ACTION_LAUNCH_GAME
 import xendroid.compose.ui.library.EXTRA_GAME_URI
 import xendroid.compose.core.SessionLogs
@@ -64,6 +65,7 @@ class MainActivity : ComponentActivity() {
 
     private var updateResult by mutableStateOf<UpdateResult?>(null)
     private var pendingJoin by mutableStateOf<SystemLink.JoinInvite?>(null)
+    private var pendingDrivers by mutableStateOf(false)
     private var backupSyncJob: Job? = null
 
     // 15l: the UI scale chosen in Settings, followed as it changes (the listener is held here
@@ -183,20 +185,24 @@ class MainActivity : ComponentActivity() {
         setIntent(intent)
         relaunchIfAsked(intent)
         handleJoinIntent(intent)
+        handleOpenDrivers(intent)
     }
 
     private fun handleJoinIntent(request: Intent?): Boolean {
         val rawUri = request?.dataString ?: return false
         val parsed = SystemLink.parseJoinUri(rawUri) ?: return false
-        val emuRunning = getSystemService(ActivityManager::class.java)
-            ?.runningAppProcesses
-            ?.any { it.processName.endsWith(":emu") } == true
         val token = when (parsed) {
             is SystemLink.JoinInvite.P2pAnswer -> parsed.invite
             is SystemLink.JoinInvite.P2pOffer -> parsed.invite
             else -> null
         }
-        if (emuRunning && token != null) {
+        // A token goes straight to the running game only when it is not meant for another title.
+        if (token != null && LiveInviteHandoff.forwardsSilently(
+                parsed,
+                LiveP2pBridgeStore.readRunning(this),
+                LiveP2pBridgeStore.isEmuRunning(this),
+            )
+        ) {
             runCatching {
                 startActivity(
                     Intent(this, EmulatorHostActivity::class.java).apply {
@@ -215,6 +221,12 @@ class MainActivity : ComponentActivity() {
         }
         pendingJoin = parsed
         return true
+    }
+
+    /** The game process found no Turnip to start a game with: the player picks one in Drivers. */
+    private fun handleOpenDrivers(request: Intent?) {
+        if (request?.getBooleanExtra(EmulatorHostActivity.EXTRA_OPEN_DRIVERS, false) == true &&
+            referrer?.host == packageName) pendingDrivers = true
     }
 
     /** 15e: "Try again" from the game process: the same game, discs and loading picture, in a new
@@ -318,6 +330,8 @@ class MainActivity : ComponentActivity() {
                         container = container,
                         pendingJoin = pendingJoin,
                         onPendingJoinConsumed = { pendingJoin = null },
+                        openDrivers = pendingDrivers,
+                        onOpenDriversConsumed = { pendingDrivers = false },
                     )
                     XdToastHost(toast, Modifier.align(Alignment.BottomCenter))
                 }

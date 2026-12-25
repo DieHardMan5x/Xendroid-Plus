@@ -245,8 +245,11 @@ class MultiplayerP2pTest {
         val netplay = NativeNetworkStatus.parseNetplayStatus(
             """{"network_enabled":true,"network_mode":2,"init_state":"ready","connected":true,"api_address":"https://xenia.example/","online_ip":"10.0.0.1","player_port":3074,"nat_type":1,"upnp_enabled":true,"systemlink_active":true,"p2p_active":true,"nat":{"upnp_status":"mapped"}}"""
         )
-        val summary = NativeNetworkStatus.formatCompactSummary(p2p, netplay)
-        assertEquals("Xbox Live: Online (NAT Open) · P2P host: 1/1 peers (10.251.0.1)", summary)
+        val words = NativeNetworkStatus.SummaryWords({ "<$it>" }, "open", "moderate", "strict", { on, all, ip -> "$on of $all at $ip" }, "link")
+        assertEquals("Xbox Live: <connected> (open) · 1 of 1 at 10.251.0.1", NativeNetworkStatus.formatCompactSummary(p2p, netplay, words))
+        val waiting = netplay!!.copy(connected = false, initState = "pending", natType = 3, systemlinkActive = true)
+        assertEquals("Xbox Live: <pending> (strict) · link", NativeNetworkStatus.formatCompactSummary(null, waiting, words))
+        assertNull(NativeNetworkStatus.formatCompactSummary(null, null, words))
         assertNull(NativeNetworkStatus.parseNatProbe("bad"))
     }
 

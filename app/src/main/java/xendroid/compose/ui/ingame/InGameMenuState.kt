@@ -110,6 +110,10 @@ enum class InGameAction(val kind: RowKind) {
     // Session
     /** XSAV v3 per-game save states overlay (6 slots with thumbnails and undo). */
     SAVE_STATES(RowKind.BUTTON),
+    /** The running game's patches and cheats. Shown only when the host offers it ([optionalActions]). */
+    PATCHES_CHEATS(RowKind.BUTTON),
+    /** The settings profile recommended for this title; hidden when there is none. */
+    APPLY_RECOMMENDED_PROFILE(RowKind.BUTTON),
     /** In-game P2P / Netplay status, offer generation, and remote invite panel. */
     MULTIPLAYER_P2P(RowKind.BUTTON),
     VOLUME(RowKind.SLIDER), MUTE(RowKind.TOGGLE),
@@ -155,9 +159,9 @@ val inGamePageGroups: Map<InGamePage, List<MenuGroup>> = mapOf(
             InGameAction.BACKGROUND_POLICY)),
     ),
     InGamePage.HUD to listOf(
-        MenuGroup(null, listOf(InGameAction.HUD_PRESET, InGameAction.HUD_LAYOUT, InGameAction.HUD_METRICS,
+        MenuGroup(null, listOf(InGameAction.HUD_PRESET, InGameAction.HUD_POSITION, InGameAction.HUD_LAYOUT, InGameAction.HUD_METRICS,
             InGameAction.PERFORMANCE_HUD, InGameAction.HUD_STYLE, InGameAction.HUD_GRAPH_MODE)),
-        MenuGroup(R.string.menu_group_hud_look, listOf(InGameAction.HUD_POSITION, InGameAction.HUD_LOOK, InGameAction.HUD_SIZE,
+        MenuGroup(R.string.menu_group_hud_look, listOf(InGameAction.HUD_LOOK, InGameAction.HUD_SIZE,
             InGameAction.HUD_OPACITY, InGameAction.HUD_COLORS)),
     ),
     InGamePage.CONTROLS to listOf(
@@ -171,6 +175,7 @@ val inGamePageGroups: Map<InGamePage, List<MenuGroup>> = mapOf(
     ),
     InGamePage.SESSION to listOf(
         MenuGroup(R.string.menu_group_save_states, listOf(InGameAction.SAVE_STATES)),
+        MenuGroup(R.string.quick_deck_group, listOf(InGameAction.PATCHES_CHEATS, InGameAction.APPLY_RECOMMENDED_PROFILE)),
         MenuGroup(R.string.mp_hub_title, listOf(InGameAction.MULTIPLAYER_P2P)),
         MenuGroup(R.string.menu_group_sound, listOf(InGameAction.VOLUME, InGameAction.MUTE)),
         MenuGroup(R.string.menu_group_game_changes, listOf(InGameAction.AUTO_SAVE, InGameAction.UNDO_SESSION, InGameAction.MAKE_GLOBAL)),
@@ -189,8 +194,8 @@ val advancedActions: Set<InGameAction> = setOf(
     InGameAction.DITHER, InGameAction.COLOR_FILTER, InGameAction.STRETCH,
     InGameAction.LSFG_MULTIPLIER, InGameAction.LSFG_TARGET, InGameAction.IMPORT_LSFG_DLL, InGameAction.CLEAR_LSFG_CACHE,
     InGameAction.SUSTAINED_PERFORMANCE, InGameAction.PERFORMANCE_HINTS, InGameAction.BACKGROUND_POLICY,
-    InGameAction.PERFORMANCE_HUD, InGameAction.HUD_STYLE, InGameAction.HUD_GRAPH_MODE,
-    InGameAction.HUD_POSITION, InGameAction.HUD_LOOK, InGameAction.HUD_SIZE, InGameAction.HUD_OPACITY, InGameAction.HUD_COLORS,
+    InGameAction.HUD_LAYOUT, InGameAction.HUD_METRICS,
+    InGameAction.PERFORMANCE_HUD, InGameAction.HUD_STYLE, InGameAction.HUD_GRAPH_MODE, InGameAction.HUD_LOOK, InGameAction.HUD_SIZE, InGameAction.HUD_OPACITY, InGameAction.HUD_COLORS,
     InGameAction.GYRO_CALIBRATE, InGameAction.UNBUFFERED_INPUT, InGameAction.MARK_SCENE,
 )
 
@@ -199,6 +204,21 @@ val advancedActions: Set<InGameAction> = setOf(
 val developerActions: Set<InGameAction> = setOf(
     InGameAction.PERFORMANCE_HINTS, InGameAction.BACKGROUND_POLICY, InGameAction.SUSTAINED_PERFORMANCE,
     InGameAction.UNBUFFERED_INPUT,
+)
+
+/** Quick access: the most used actions, in the order of their tiles. Only the ones the host has a value for show. */
+val quickDeck: List<InGameAction> = listOf(
+    InGameAction.SAVE_STATES, InGameAction.PATCHES_CHEATS, InGameAction.HUD_PRESET, InGameAction.SMART_30FPS_LOCK,
+    InGameAction.ZEROFG, InGameAction.MULTIPLAYER_P2P, InGameAction.TOUCH_PRESET, InGameAction.APPLY_RECOMMENDED_PROFILE,
+)
+
+/** Rows that exist only when the host has a value for them (no dead buttons). */
+val optionalActions: Set<InGameAction> = setOf(InGameAction.PATCHES_CHEATS, InGameAction.APPLY_RECOMMENDED_PROFILE)
+
+/** The Guide has no tile strip: its Session blade starts with these instead. */
+val guideSessionTop: List<InGameAction> = listOf(
+    InGameAction.RESUME, InGameAction.SAVE_STATES, InGameAction.PATCHES_CHEATS, InGameAction.MULTIPLAYER_P2P,
+    InGameAction.HUD_PRESET, InGameAction.APPLY_RECOMMENDED_PROFILE,
 )
 
 /** The group [action] sits in on [page]; null when it is not on that page (More options). */
@@ -226,6 +246,10 @@ data class InGameMenuState(
     val chip: Int = 0,
     /** The Xbox 360 Experience's menu drawn as the console's Guide (the toggle under the categories, or Y) and not as the side bar. */
     val guide: Boolean = false,
+    /** The quick-access tile the controller is on; null while it is on the rows. */
+    val deck: Int? = null,
+    /** What the host has a value for, among [quickDeck] and [optionalActions] (see [offer]). */
+    val offered: Set<InGameAction> = emptySet(),
     /** Which way the category last changed along [order]: -1 towards its start, 1 towards its end (the Guide's blade sound). */
     val swing: Int = 0,
 ) {
@@ -238,8 +262,59 @@ data class InGameMenuState(
     fun actions(page: InGamePage = this.page): List<InGameAction> {
         val shown = inGamePageActions.getValue(page).filter(::isShown)
         val (more, common) = shown.partition { it in advancedActions }
-        if (more.isEmpty()) return common
-        return common + InGameAction.MORE_OPTIONS + if (page in advanced) more else emptyList()
+        val all = if (more.isEmpty()) common
+            else common + InGameAction.MORE_OPTIONS + if (page in advanced) more else emptyList()
+        if (!isGuideSession(page)) return all
+        val top = guideSessionTop.filter(::isShown)
+        return top + (all - top.toSet())
+    }
+
+    private fun isGuideSession(page: InGamePage): Boolean = guide && page == InGamePage.SESSION
+
+    /** A line of the Guide's short list at the top of Session: it takes no group heading. */
+    fun isGuideTop(action: InGameAction, page: InGamePage = this.page): Boolean =
+        isGuideSession(page) && action in guideSessionTop
+
+    /** The quick-access tiles as shown; none in the Guide, which lists them as lines. */
+    val deckActions: List<InGameAction>
+        get() = if (guide) emptyList() else quickDeck.filter { it in offered && isShown(it) }
+
+    /** The tile with the controller's focus; null on the rows, in a dialog or with nothing to show. */
+    val deckFocus: Int?
+        get() {
+            val tiles = deckActions
+            return deck?.takeIf { !confirmingQuit && !logPicker && tiles.isNotEmpty() }?.coerceIn(0, tiles.lastIndex)
+        }
+
+    /** ←→ on the tiles, round past either end. */
+    fun moveDeck(delta: Int): InGameMenuState =
+        deckFocus?.let { copy(deck = Math.floorMod(it + delta, deckActions.size)) } ?: this
+
+    /** The HUD tile first, so the HUD and Smart 30 FPS are within three presses of an open menu. */
+    private fun deckEntry(): Int = deckActions.indexOf(InGameAction.HUD_PRESET).coerceAtLeast(0)
+
+    /** The host's values decide which tiles and optional rows exist. */
+    fun offer(values: Set<InGameAction>): InGameMenuState {
+        val next = values.filterTo(mutableSetOf()) { it in quickDeck || it in optionalActions }
+        return if (next == offered) this else keepingPlaces(copy(offered = next))
+    }
+
+    /** Switches between the side bar and the Guide, which order Session differently. */
+    fun withGuide(on: Boolean): InGameMenuState = if (on == guide) this else keepingPlaces(copy(guide = on))
+
+    /** Rows and tiles that appear or go keep every selection on the same action. */
+    private fun keepingPlaces(next: InGameMenuState): InGameMenuState {
+        val rows = InGamePage.entries.map { p ->
+            val stored = selections[p.ordinal]
+            val at = actions(p).getOrNull(stored)?.let { next.actions(p).indexOf(it) } ?: -1
+            if (at >= 0) at else stored
+        }
+        val tiles = next.deckActions
+        val tile = deck?.takeIf { tiles.isNotEmpty() }?.let { old ->
+            val at = deckActions.getOrNull(old)?.let { tiles.indexOf(it) } ?: -1
+            if (at >= 0) at else old.coerceIn(0, tiles.lastIndex)
+        }
+        return next.copy(selections = rows, deck = tile)
     }
 
     /** How many advanced options the category holds (for the "More options" label). */
@@ -247,7 +322,8 @@ data class InGameMenuState(
         inGamePageActions.getValue(page).count { it in advancedActions && isShown(it) }
 
     private fun isShown(action: InGameAction): Boolean =
-        (developer || action !in developerActions) && (frameTrace || action != InGameAction.CAPTURE_FRAME)
+        (developer || action !in developerActions) && (frameTrace || action != InGameAction.CAPTURE_FRAME) &&
+            (action !in optionalActions || action in offered)
 
     /** Opens or closes the category's advanced options; the toggle keeps its place and selection. */
     fun toggleAdvanced(): InGameMenuState {
@@ -259,6 +335,8 @@ data class InGameMenuState(
         get() = when {
             confirmingQuit -> confirmationSelection.coerceIn(0, 1)
             logPicker -> logSelection.coerceIn(0, logCount.coerceAtLeast(0) + 1)
+            // No row is selected while the controller is on the tiles.
+            deckFocus != null -> -1
             else -> {
                 val maxIdx = (actions().size - 1).coerceAtLeast(0)
                 selections[page.ordinal].coerceIn(0, maxIdx)
@@ -269,15 +347,16 @@ data class InGameMenuState(
         get() = if (confirmingQuit) 2 else if (logPicker) (logCount.coerceAtLeast(0) + 2) else actions().size
 
     val action: InGameAction?
-        get() = if (confirmingQuit || logPicker) null else actions().getOrNull(selected)
+        get() = if (confirmingQuit || logPicker) null
+            else deckFocus?.let { deckActions[it] } ?: actions().getOrNull(selected)
 
     /** Opens the menu; the Guide always opens on Session, whichever category it was left at. */
     fun show(pause: Boolean): InGameMenuState {
-        val opened = copy(open = true, confirmingQuit = false, logPicker = false, pausedByMenu = pause, swing = 0)
+        val opened = copy(open = true, deck = null, confirmingQuit = false, logPicker = false, pausedByMenu = pause, swing = 0)
         return if (guide && page != InGamePage.SESSION) opened.copy(page = InGamePage.SESSION, chip = 0) else opened
     }
 
-    fun hide(): InGameMenuState = copy(open = false, confirmingQuit = false, logPicker = false, pausedByMenu = false)
+    fun hide(): InGameMenuState = copy(open = false, deck = null, confirmingQuit = false, logPicker = false, pausedByMenu = false)
 
     fun changePage(delta: Int): InGameMenuState {
         if (confirmingQuit || logPicker) return this
@@ -301,14 +380,21 @@ data class InGameMenuState(
     fun select(index: Int): InGameMenuState {
         if (confirmingQuit) return copy(confirmationSelection = index.coerceIn(0, 1))
         if (logPicker) return copy(logSelection = index.coerceIn(0, (logCount.coerceAtLeast(0) + 1)))
+        // A on a tile activates "the selected row", which is none: the tile keeps the focus.
+        if (index < 0) return this
         val next = selections.toMutableList()
         next[page.ordinal] = index.coerceIn(0, (count - 1).coerceAtLeast(0))
-        return copy(selections = next, chip = if (next[page.ordinal] == selected) chip else 0)
+        return copy(selections = next, deck = null, chip = if (next[page.ordinal] == selected) chip else 0)
     }
 
     fun move(delta: Int): InGameMenuState {
         val n = count
         if (n <= 0) return this
+        // Up from the first row enters the tiles; down leaves them for the row it was on.
+        if (deckFocus != null) return if (delta > 0) copy(deck = null) else this
+        if (delta < 0 && !confirmingQuit && !logPicker && selected == 0 && deckActions.isNotEmpty()) {
+            return copy(deck = deckEntry(), chip = 0)
+        }
         return select(Math.floorMod(selected + delta, n))
     }
 

@@ -97,6 +97,7 @@ class GameScreenLinks(
     val onPatches: () -> Unit = {},
     val onContent: () -> Unit = {},
     val onSaves: () -> Unit = {},
+    val onTouchLayout: () -> Unit = {},
     val onDiagnostics: () -> Unit = {},
     val onCompare: () -> Unit = {},
     val onDrivers: (() -> Unit)? = null,

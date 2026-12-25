@@ -1,5 +1,7 @@
 package xendroid.compose.ui.profile
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.net.Uri
 import android.text.format.DateUtils
 import android.text.format.Formatter
@@ -9,6 +11,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Box
@@ -57,11 +61,15 @@ import androidx.compose.ui.unit.coerceIn
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.edit
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import kotlinx.coroutines.launch
 import xendroid.compose.R
 import xendroid.compose.core.Gamertag
+import xendroid.compose.core.LiveIdentity
+import xendroid.compose.core.LiveProfileBadge
+import xendroid.compose.core.LiveProfileIdentity
 import xendroid.compose.core.ProfilePaths
 import xendroid.compose.data.ProfilePick
 import xendroid.compose.data.ProfileSlots
@@ -69,6 +77,9 @@ import xendroid.compose.saves.ProfileContentSummary
 import xendroid.compose.saves.TrashedProfile
 import xendroid.compose.settings.Setting
 import xendroid.compose.settings.SettingsSchema
+import xendroid.compose.settings.SettingsViewModel
+import xendroid.compose.ui.design.MetroHairline
+import xendroid.compose.ui.design.MetroNoPicture
 import xendroid.compose.ui.design.BadgeTone
 import xendroid.compose.ui.design.CHints
 import xendroid.compose.ui.design.LocalPageBody
@@ -96,23 +107,28 @@ import xendroid.compose.ui.design.XdSectionedScreen
 import xendroid.compose.ui.design.XdSelect
 import xendroid.compose.ui.design.XdSheet
 import xendroid.compose.ui.design.XdSheetOption
+import xendroid.compose.ui.design.XdSize
 import xendroid.compose.ui.design.XdSkin
 import xendroid.compose.ui.design.XdSwitch
 import xendroid.compose.ui.design.XdText
 import xendroid.compose.ui.design.XdTextInput
 import xendroid.compose.ui.design.focusRing
+import xendroid.compose.ui.multiplayer.enableXboxLive
 import xendroid.compose.ui.profile.ProfileManagerViewModel.ListState
 import xendroid.compose.ui.profile.ProfileManagerViewModel.OpState
 import xendroid.compose.ui.profile.ProfileManagerViewModel.ProfileEntry
 import xendroid.compose.ui.settings.optionText
 import xendroid.compose.ui.x360.x360Style
+import xendroid.compose.ui.x360.liveNetworkMode
 import xendroid.compose.ui.x360.LocalX360Sound
 import xendroid.compose.ui.x360.X360Custom
 import xendroid.compose.ui.x360.X360NewProfileAvatarOption
 import xendroid.compose.ui.x360.X360Sound
 import xendroid.compose.ui.x360.X360ProfileAvatarOption
 import xendroid.compose.ui.x360.message
+import xendroid.compose.ui.design.statePlate
 import xendroid.compose.ui.design.xdRound
+import xendroid.compose.ui.design.xdToggleRow
 
 // Top-level vals, so a hard cast on a key whose toml section moved would throw
 // during class init, before anything can catch it.
@@ -153,9 +169,18 @@ fun ProfilesScreen(
     onBack: () -> Unit,
     links: ProfilesLinks = ProfilesLinks(),
     initialSection: String? = null,
+    /** Where the network settings are read and written; without it the profiles say nothing about Xbox Live. */
+    settingsVm: SettingsViewModel? = null,
 ) {
     val context = LocalContext.current
     val toast = LocalXdToast.current
+    val network = liveNetwork(settingsVm)
+    val settingsError = settingsVm?.let { it.error.collectAsStateWithLifecycle().value }
+    val enableLive: () -> Unit = { settingsVm?.let { enableXboxLive(it) } }
+    val copyXuid: (String) -> Unit = { xuid ->
+        context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("XUID", xuid))
+        toast.show(context.getString(R.string.live_profile_copied))
+    }
     val scope = rememberCoroutineScope()
     // The console's select sound for a line chosen on a page (silent unless the Xbox 360 Experience's screens play it).
     val select = LocalSelectSound.current
@@ -176,14 +201,16 @@ fun ProfilesScreen(
     val active = profiles.firstOrNull { it.isActive }
 
     val listBody: @Composable () -> Unit = {
+        settingsError?.let { XdNote(it, tone = NoteTone.ERROR) }
         when (val s = listState) {
             ListState.Loading -> XdEmpty(stringResource(R.string.xd_game_loading))
             is ListState.Error -> {
                 XdNote(s.message, tone = NoteTone.ERROR)
                 XdButton(stringResource(R.string.common_retry), { vm.refresh() }, kind = XdButtonKind.PRIMARY)
             }
-            is ListState.Loaded -> if (Xd.colors.controller) ControllerProfiles(s.profiles, s.slots, onPick = { menuOf = it }, onCreate = { editing = Editing.Create })
-                else TouchProfiles(s.profiles, s.slots, summaries, onActive = { vm.setActive(it.xuid) }, onEdit = { editing = Editing.Rename(it) },
+            is ListState.Loaded -> if (Xd.colors.controller) ControllerProfiles(s.profiles, s.slots, network, onPick = { menuOf = it }, onCreate = { editing = Editing.Create })
+                else TouchProfiles(s.profiles, s.slots, summaries, network, enableLive, copyXuid,
+                    onActive = { vm.setActive(it.xuid) }, onEdit = { editing = Editing.Rename(it) },
                     onSaves = { savesOf = it }, onTrash = { vm.requestDelete(it) }, onCreate = { editing = Editing.Create })
         }
     }
@@ -236,7 +263,11 @@ fun ProfilesScreen(
         XdSheet(onDismiss = { menuOf = null }, title = p.gamertag.ifBlank { p.xuid }, subtitle = statusText(p, slots) ?: p.xuid, lead = head,
             actions = padLegendFoot()) {
             // The lines share the page's height between them (not less than they need), so the page is full.
-            val lineHeight = pageLineHeight(3 + (if (!p.isActive) 1 else 0))
+            val badge = network?.badge(p)
+            val masked = LiveProfileIdentity.masked(badge?.onlineXuid.orEmpty())
+            val canCopy = badge?.identity == LiveIdentity.LIVE_READY && masked.isNotEmpty()
+            val canEnable = badge?.identity == LiveIdentity.OFFLINE
+            val lineHeight = pageLineHeight(3 + (if (!p.isActive) 1 else 0) + (if (canCopy || canEnable) 1 else 0))
             Column(Modifier.fillMaxWidth()) {
                 if (!p.isActive) XdMenuItem(stringResource(R.string.xd_pf_make_active), { select?.invoke(); menuOf = null; vm.setActive(p.xuid) }, icon = XdIcons.user,
                     subtitle = stringResource(R.string.xd_pf_make_active_sub), detailInline = true, minHeight = lineHeight)
@@ -244,6 +275,11 @@ fun ProfilesScreen(
                     subtitle = stringResource(R.string.xd_pf_edit_sub), detailInline = true, minHeight = lineHeight)
                 XdMenuItem(stringResource(R.string.xd_pf_saves), { select?.invoke(); savesOf = p }, icon = XdIcons.save, enabled = games.isNotEmpty(),
                     subtitle = savesText(summaries[p.xuid]), detailInline = true, minHeight = lineHeight)
+                // The controller's way to what the card's pill does by touch. Turning Live on takes the line away, so the menu closes.
+                if (canEnable) XdMenuItem(stringResource(R.string.live_profile_enable), { select?.invoke(); menuOf = null; enableLive() }, icon = XdIcons.globe,
+                    subtitle = stringResource(R.string.live_profile_offline), detailInline = true, minHeight = lineHeight)
+                if (canCopy) XdMenuItem(stringResource(R.string.live_profile_copy), { select?.invoke(); copyXuid(badge!!.onlineXuid) }, icon = XdIcons.copy,
+                    subtitle = masked, detailInline = true, minHeight = lineHeight)
                 XdMenuItem(stringResource(R.string.pf_trash), { select?.invoke(); vm.requestDelete(p) }, icon = XdIcons.trash, minHeight = lineHeight)
             }
         }
@@ -316,6 +352,62 @@ fun ProfilesScreen(
             Text(s.message, style = XdText.body, color = Xd.colors.fg2)
         }
         OpState.Idle -> {}
+    }
+}
+
+/** The network settings a profile's Xbox Live state comes from. */
+private data class LiveNetwork(val enabled: Boolean, val mode: Int) {
+    fun badge(p: ProfileEntry): LiveProfileBadge = LiveProfileIdentity.badge(p.xuid, p.onlineXuid, enabled, mode)
+}
+
+/** Null until the settings are read (or with none to read), so no state is claimed before it is known. */
+@Composable
+private fun liveNetwork(settingsVm: SettingsViewModel?): LiveNetwork? {
+    if (settingsVm == null) return null
+    // The hub writes the same file through its own view model: drop the snapshot on leaving and read it again on the way back.
+    LifecycleResumeEffect(settingsVm) {
+        settingsVm.onResume()
+        onPauseOrDispose { settingsVm.flush() }
+    }
+    val values by settingsVm.values.collectAsStateWithLifecycle()
+    val ready by settingsVm.ready.collectAsStateWithLifecycle()
+    val enabled = SettingsSchema.byKey["Kernel|network_enabled"] as? Setting.Bool
+    if (!ready || enabled == null) return null
+    // Reading `values` above is what recomposes this when a setting changes.
+    return LiveNetwork(
+        enabled = values[enabled.key]?.let { settingsVm.currentBool(enabled) } ?: enabled.default,
+        mode = liveNetworkMode(values["Live|network_mode"]?.raw),
+    )
+}
+
+/** The state under a gamertag: Xbox Live with its (masked) online XUID, System Link, or offline with the way out of it. */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun LivePill(badge: LiveProfileBadge, onEnable: () -> Unit, onCopy: (String) -> Unit) {
+    val c = Xd.colors
+    when (badge.identity) {
+        LiveIdentity.LIVE_READY -> {
+            val masked = LiveProfileIdentity.masked(badge.onlineXuid)
+            val shape = xdRound(12.dp)
+            val copyLabel = stringResource(R.string.live_profile_copy)
+            val copy = { onCopy(badge.onlineXuid) }
+            Column(
+                Modifier.heightIn(min = XdSize.touchMin).focusRing(shape).clip(shape).background(c.okTone.ground)
+                    // A tap copies too, so a controller or a keyboard has the same way in as a long press.
+                    .then(if (masked.isEmpty()) Modifier else Modifier.combinedClickable(role = Role.Button, onClickLabel = copyLabel,
+                        onLongClickLabel = copyLabel, onLongClick = copy, onClick = copy))
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.Center,
+            ) {
+                Text(stringResource(R.string.live_profile_ready), style = XdText.labelSm, color = c.okTone.ink)
+                if (masked.isNotEmpty()) Text(masked, style = XdText.mono.copy(fontSize = 11.sp), color = c.fg2)
+            }
+        }
+        LiveIdentity.LAN -> XdBadge(stringResource(R.string.live_profile_lan), tone = BadgeTone.WARN)
+        LiveIdentity.OFFLINE -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            XdBadge(stringResource(R.string.live_profile_offline))
+            XdButton(stringResource(R.string.live_profile_enable), onEnable, Modifier.heightIn(min = XdSize.touchMin), size = XdButtonSize.SM, icon = XdIcons.globe)
+        }
     }
 }
 
@@ -394,6 +486,9 @@ private fun TouchProfiles(
     profiles: List<ProfileEntry>,
     slots: List<String?>,
     summaries: Map<String, ProfileContentSummary>,
+    network: LiveNetwork?,
+    onEnableLive: () -> Unit,
+    onCopyXuid: (String) -> Unit,
     onActive: (ProfileEntry) -> Unit,
     onEdit: (ProfileEntry) -> Unit,
     onSaves: (ProfileEntry) -> Unit,
@@ -415,7 +510,7 @@ private fun TouchProfiles(
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         row.forEach { p ->
                             if (p == null) NewProfileCard(onCreate, Modifier.weight(1f))
-                            else ProfileCard(p, slots, summaries[p.xuid], { onActive(p) }, { onEdit(p) }, { onSaves(p) }, { onTrash(p) }, Modifier.weight(1f))
+                            else ProfileCard(p, slots, summaries[p.xuid], network?.badge(p), onEnableLive, onCopyXuid, { onActive(p) }, { onEdit(p) }, { onSaves(p) }, { onTrash(p) }, Modifier.weight(1f))
                         }
                         repeat(columns - row.size) { Box(Modifier.weight(1f)) }
                     }
@@ -432,6 +527,9 @@ private fun ProfileCard(
     p: ProfileEntry,
     slots: List<String?>,
     summary: ProfileContentSummary?,
+    live: LiveProfileBadge?,
+    onEnableLive: () -> Unit,
+    onCopyXuid: (String) -> Unit,
     onActive: () -> Unit,
     onEdit: () -> Unit,
     onSaves: () -> Unit,
@@ -450,6 +548,7 @@ private fun ProfileCard(
             ProfileAvatar(p.xuid, p.gamertag, p.hasAvatar, 52.dp)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(p.gamertag.ifBlank { p.xuid }, style = XdText.label.copy(fontSize = 16.sp), color = c.fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                live?.let { LivePill(it, onEnableLive, onCopyXuid) }
                 statusText(p, slots)?.let { XdBadge(it, tone = if (p.isActive) BadgeTone.ACCENT else BadgeTone.NEUTRAL) }
                 Text(p.xuid, style = XdText.mono.copy(fontSize = 11.sp), color = c.fg3)
             }
@@ -484,7 +583,7 @@ private fun NewProfileCard(onCreate: () -> Unit, modifier: Modifier) {
 
 /** Controller mode: big avatars side by side; A opens the profile's options. */
 @Composable
-private fun ControllerProfiles(profiles: List<ProfileEntry>, slots: List<String?>, onPick: (ProfileEntry) -> Unit, onCreate: () -> Unit) {
+private fun ControllerProfiles(profiles: List<ProfileEntry>, slots: List<String?>, network: LiveNetwork?, onPick: (ProfileEntry) -> Unit, onCreate: () -> Unit) {
     val c = Xd.colors
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -493,7 +592,16 @@ private fun ControllerProfiles(profiles: List<ProfileEntry>, slots: List<String?
                 BigTile(onClick = { onPick(p) }, on = p.isActive) {
                     ProfileAvatar(p.xuid, p.gamertag, p.hasAvatar, 88.dp)
                     Text(p.gamertag.ifBlank { p.xuid }, style = XdText.label.copy(fontSize = 16.sp), color = c.fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(statusText(p, slots) ?: languageText(p), style = XdText.small, color = if (p.isActive) c.acc else c.fg3, maxLines = 1)
+                    Text(statusText(p, slots) ?: languageText(p), style = XdText.small, color = if (p.isActive) c.accText else c.fg3, maxLines = 1)
+                    // A label only: the tile is one button, and its menu holds what can be done about it.
+                    network?.badge(p)?.identity?.let { identity ->
+                        Text(stringResource(when (identity) {
+                            LiveIdentity.LIVE_READY -> R.string.live_profile_ready
+                            LiveIdentity.LAN -> R.string.live_profile_lan
+                            LiveIdentity.OFFLINE -> R.string.live_profile_offline
+                        }), style = XdText.small, color = if (identity == LiveIdentity.LIVE_READY) c.okTone.word else c.fg3, maxLines = 1,
+                            modifier = if (identity == LiveIdentity.LIVE_READY) Modifier.statePlate(c, c.okTone) else Modifier)
+                    }
                 }
             }
             item {
@@ -542,7 +650,7 @@ private fun Players(profiles: List<ProfileEntry>, slots: List<String?>, onPick: 
                                     .padding(12.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Text("P${n + 1}", style = XdText.monoNum, color = if (p != null) c.acc else c.fg3)
+                                Text("P${n + 1}", style = XdText.monoNum, color = if (p != null) c.accText else c.fg3)
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     if (p != null) ProfileAvatar(p.xuid, p.gamertag, p.hasAvatar, 30.dp)
                                     Text(p?.gamertag?.ifBlank { p.xuid } ?: stringResource(R.string.pf_nobody_signs_in), style = XdText.label,
@@ -566,8 +674,9 @@ private fun Players(profiles: List<ProfileEntry>, slots: List<String?>, onPick: 
         Text(stringResource(R.string.pf_players_note), style = XdText.note, color = c.fg3)
         val prefs = remember { context.getSharedPreferences(ProfilePick.PREFS, android.content.Context.MODE_PRIVATE) }
         var ask by remember { mutableStateOf(prefs.getBoolean(ProfilePick.ASK, true)) }
-        XdSheetOption(stringResource(R.string.pf_ask), subtitle = stringResource(if (ask) R.string.pf_ask_on else R.string.pf_ask_off)) {
-            XdSwitch(ask, { ask = it; prefs.edit { putBoolean(ProfilePick.ASK, it) } })
+        XdSheetOption(stringResource(R.string.pf_ask), subtitle = stringResource(if (ask) R.string.pf_ask_on else R.string.pf_ask_off),
+            modifier = Modifier.xdToggleRow(ask, { ask = it; prefs.edit { putBoolean(ProfilePick.ASK, it) } })) {
+            XdSwitch(ask, null)
         }
     }
 }
@@ -638,7 +747,7 @@ private fun ProfileForm(
                 when {
                     picked != null -> AsyncImage(picked, stringResource(R.string.pf_avatar), Modifier.size(56.dp), contentScale = ContentScale.Crop)
                     initial != null -> ProfileAvatar(initial.xuid, gamertag.ifBlank { initial.gamertag }, initial.hasAvatar, 56.dp)
-                    else -> Box(Modifier.size(56.dp).background(Color(0xFF9AA09E)), contentAlignment = Alignment.Center) {
+                    else -> Box(Modifier.size(56.dp).background(MetroNoPicture), contentAlignment = Alignment.Center) {
                         Icon(XdIcons.user, null, Modifier.size(30.dp), tint = Color.White)
                     }
                 }
@@ -733,7 +842,7 @@ private fun ProfileForm(
 @Composable
 private fun FormLine(label: String, content: @Composable () -> Unit) {
     BoxWithConstraints(Modifier.fillMaxWidth().drawBehind {
-        drawLine(Color(0x24000000), Offset(0f, size.height - 1f), Offset(size.width, size.height - 1f), 1f)
+        drawLine(MetroHairline, Offset(0f, size.height - 1f), Offset(size.width, size.height - 1f), 1f)
     }) {
         val sideBySide = maxWidth >= 480.dp
         val name: @Composable () -> Unit = { Text(label, style = x360Style(18.dp), color = Xd.colors.fg, maxLines = 2) }

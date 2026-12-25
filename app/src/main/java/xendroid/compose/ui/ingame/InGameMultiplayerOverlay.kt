@@ -32,7 +32,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import xendroid.compose.R
-import xendroid.compose.core.NativeNetworkStatus
 import xendroid.compose.core.NetplayStatusSnapshot
 import xendroid.compose.core.P2pStatusSnapshot
 import xendroid.compose.core.SystemLink
@@ -48,6 +47,8 @@ import xendroid.compose.ui.design.XdKv
 import xendroid.compose.ui.design.XdNote
 import xendroid.compose.ui.design.XdText
 import xendroid.compose.ui.design.XdTextInput
+import xendroid.compose.ui.multiplayer.networkStateText
+import xendroid.compose.ui.multiplayer.networkSummary
 
 /**
  * In-window P2P & Netplay control overlay opened from the live in-game Quick Menu.
@@ -79,6 +80,8 @@ fun InGameMultiplayerOverlay(
     val activeToken = generatedInvite?.takeIf { it.isNotBlank() }
         ?: p2pStatus?.lastInvite?.takeIf { it.isNotBlank() }
     val shareTitle = stringResource(R.string.mp_p2p_share_code)
+    val virtualIpLabel = stringResource(R.string.mp_overlay_virtual_ip)
+    val onlineLabel = stringResource(R.string.mp_overlay_online)
 
     Box(
         modifier = Modifier
@@ -105,7 +108,7 @@ fun InGameMultiplayerOverlay(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = stringResource(R.string.mp_p2p_status_title),
+                        text = stringResource(R.string.xd_area_multiplayer),
                         style = XdText.h1,
                         color = c.fg,
                         maxLines = 1,
@@ -129,11 +132,12 @@ fun InGameMultiplayerOverlay(
 
                 XdKv(
                     rows = listOfNotNull(
-                        "P2P / Live" to (NativeNetworkStatus.formatCompactSummary(p2pStatus, netplayStatus)
+                        "P2P / Live" to (networkSummary(context, p2pStatus, netplayStatus)
                             ?: stringResource(R.string.mp_p2p_no_peers)),
-                        p2pStatus?.virtualIp?.takeIf { it.isNotBlank() }?.let { "Virtual IP" to it },
+                        p2pStatus?.virtualIp?.takeIf { it.isNotBlank() }?.let { virtualIpLabel to it },
                         netplayStatus?.takeIf { it.networkMode == 2 }?.let {
-                            "Xbox Live" to "${if (it.connected) "Online" else it.initState} · NAT ${it.natType}"
+                            val state = if (it.connected) onlineLabel else networkStateText(context, it.initState)
+                            "Xbox Live" to "$state · NAT ${it.natType}"
                         },
                     ),
                 )
@@ -289,14 +293,15 @@ fun InGameMultiplayerOverlay(
                                 verticalArrangement = Arrangement.spacedBy(2.dp),
                             ) {
                                 Text(
-                                    text = "${peer.virtualIp} · ${peer.state}",
+                                    text = "${peer.virtualIp} · ${networkStateText(context, peer.state)}",
                                     style = XdText.cardHead,
                                     color = c.fg,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
                                 Text(
-                                    text = "${peer.remote.ifBlank { peer.local }} · TX ${peer.bytesSent}B / RX ${peer.bytesRecv}B",
+                                    text = peer.remote.ifBlank { peer.local } + " · " +
+                                        stringResource(R.string.mp_overlay_traffic, peer.bytesSent, peer.bytesRecv),
                                     style = XdText.mono,
                                     color = c.fg3,
                                     maxLines = 1,

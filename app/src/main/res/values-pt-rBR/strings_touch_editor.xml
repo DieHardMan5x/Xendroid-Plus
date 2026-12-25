@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="te_opacity">Opacidade</string>
+    <string name="te_opacity_global">Global</string>
+    <string name="te_opacity_reset">Usar a global</string>
+    <string name="te_snap_value">%1$s: %2$s</string>
+    <string name="te_grid_fine">Fina</string>
+    <string name="te_grid_standard">Padrão</string>
+    <string name="te_grid_wide">Ampla</string>
+    <string name="te_grid_free">Livre</string>
+    <string name="te_scope_all">Todos os jogos</string>
+    <string name="te_customize">Personalizar este jogo</string>
+    <string name="te_copy_all">Copiar de todos os jogos</string>
+    <string name="te_use_all">Voltar para todos os jogos</string>
+    <string name="te_macro_preview">Prévia: %1$s</string>
+    <plurals name="lp_diff_rebound">
+        <item quantity="one">%1$d com outra função</item>
+        <item quantity="other">%1$d com outra função</item>
+        <item quantity="many">%1$d com outra função</item>
+    </plurals>
+    <plurals name="lp_diff_faded">
+        <item quantity="one">%1$d com outra opacidade</item>
+        <item quantity="other">%1$d com outra opacidade</item>
+        <item quantity="many">%1$d com outra opacidade</item>
+    </plurals>
+    <string name="te_open_editor">Editar</string>
+</resources>

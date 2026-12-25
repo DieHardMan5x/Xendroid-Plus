@@ -20,6 +20,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -34,6 +36,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -83,6 +86,8 @@ import xendroid.compose.ui.library.CoverArt
 import xendroid.compose.ui.library.formatLabel
 import xendroid.compose.ui.library.playTime
 import xendroid.compose.ui.library.playedAgo
+import xendroid.compose.ui.saves.GameBackupDialog
+import xendroid.compose.ui.saves.rememberGameBackup
 
 private const val TAB_OVERVIEW = 0
 private const val TAB_DETAILS = 1
@@ -168,6 +173,9 @@ internal fun X360GameDetail(
     var shot by remember { mutableIntStateOf(0) }
     var leaving by remember { mutableStateOf(false) }
     val hasId = remember(game.titleId) { CoverStore.normalize(game.titleId) != null }
+    // The whole-game backup: the action of the details tab, its sheets over the page.
+    val backup = CoverStore.normalize(game.titleId)?.let { rememberGameBackup(it) }
+    var backupOpen by rememberSaveable { mutableStateOf(false) }
     val hero = remember(X360Custom.revision, game.titleId) { X360Custom.hero(context, game.titleId) }
 
     val tabLabels = listOf(
@@ -253,16 +261,22 @@ internal fun X360GameDetail(
         if (onTabs) return
         when (tab) {
             TAB_OVERVIEW -> choose(tile)
+            TAB_DETAILS -> if (hasId) { sound(X360Sound.SELECT); backupOpen = true }
             TAB_GALLERY -> if (hasId) { sound(X360Sound.SELECT); over(onArt) } else sound(X360Sound.EDGE)
         }
     }
 
     fun move(dir: X360Dir) {
-        if (onTabs || tab == TAB_DETAILS) {
+        // The details have one thing to choose, the backup under the facts.
+        if (tab == TAB_DETAILS && !onTabs) {
+            if (dir == X360Dir.UP) { sound(X360Sound.HEADER); onTabs = true } else sound(X360Sound.EDGE)
+            return
+        }
+        if (onTabs) {
             when (dir) {
                 X360Dir.LEFT -> toTab(tab - 1)
                 X360Dir.RIGHT -> toTab(tab + 1)
-                X360Dir.DOWN -> if (tab != TAB_DETAILS) { sound(X360Sound.MOVE); onTabs = false } else sound(X360Sound.EDGE)
+                X360Dir.DOWN -> if (tab != TAB_DETAILS || hasId) { sound(X360Sound.MOVE); onTabs = false } else sound(X360Sound.EDGE)
                 X360Dir.UP -> sound(X360Sound.EDGE)
             }
             return
@@ -462,16 +476,40 @@ internal fun X360GameDetail(
                         add(stringResource(R.string.x360_gd_file) to gameFileName(game))
                     }
                     Column(
-                        at(left, top).width(m.px(if (port) 624f else 980f)).background(Color.Black.copy(alpha = 0.42f))
-                            .padding(horizontal = m.px(24f), vertical = m.px(16f)),
-                        verticalArrangement = Arrangement.spacedBy(m.px(if (port) 14f else 10f)),
+                        at(left, top).width(m.px(if (port) 624f else 980f)),
+                        verticalArrangement = Arrangement.spacedBy(m.px(12f)),
                     ) {
-                        for ((label, value) in rows) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(label, style = gameStyle(m.px(if (port) 22f else 17f)), color = X360Colors.textSoft,
-                                    maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.width(m.px(if (port) 200f else 230f)))
-                                Text(value, style = gameStyle(m.px(if (port) 26f else 21f)), color = Color.White,
-                                    maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                        Column(
+                            Modifier.fillMaxWidth().background(Color.Black.copy(alpha = 0.42f))
+                                .padding(horizontal = m.px(24f), vertical = m.px(16f)),
+                            verticalArrangement = Arrangement.spacedBy(m.px(if (port) 14f else 10f)),
+                        ) {
+                            for ((label, value) in rows) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(label, style = gameStyle(m.px(if (port) 22f else 17f)), color = X360Colors.textSoft,
+                                        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.width(m.px(if (port) 200f else 230f)))
+                                    Text(value, style = gameStyle(m.px(if (port) 26f else 21f)), color = Color.White,
+                                        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                }
+                            }
+                        }
+                        if (backup != null) {
+                            val label = stringResource(R.string.game_backup_title)
+                            X360FocusBox(
+                                focused = !onTabs, m = m, spoken = label,
+                                onTap = { onTabs = false; activate() },
+                                onLongPress = null,
+                                modifier = Modifier.width(m.px(if (port) 624f else 420f)).height(maxOf(48.dp, m.px(64f))),
+                            ) {
+                                Row(
+                                    Modifier.fillMaxSize().background(X360Colors.green).padding(horizontal = m.px(16f)),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(m.px(12f)),
+                                ) {
+                                    Icon(XdIcons.zip, null, Modifier.size(m.px(26f)), tint = Color.White)
+                                    Text(label, style = x360Style(m.px(if (port) 24f else 19f)), color = Color.White,
+                                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
                             }
                         }
                     }
@@ -535,6 +573,7 @@ internal fun X360GameDetail(
             )
         }
     }
+    if (backup != null) GameBackupDialog(backup, game.name, backupOpen) { backupOpen = false }
 }
 
 /** The page's floor: the game's hero over all of the screen, or its box art blurred when it has none, under a dim. */

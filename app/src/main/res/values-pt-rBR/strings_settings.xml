@@ -230,10 +230,10 @@
     <string name="st_d_kernel_cl">Argumentos repassados ao jogo na abertura.</string>
     <string name="st_t_general_guest_crash_is_fatal">Encerrar quando uma thread do jogo falhar</string>
     <string name="st_d_general_guest_crash_is_fatal">Grava um relatório completo e encerra, em vez de deixar a thread parada (o que parece um travamento). Desligue só para inspecionar.</string>
-    <string name="st_t_kernel_apply_title_update">Aplicar title updates</string>
-    <string name="st_d_kernel_apply_title_update">Aplica as title updates instaladas quando o jogo abre.</string>
-    <string name="st_t_kernel_allow_incompatible_title_update">Permitir title updates incompatíveis</string>
-    <string name="st_d_kernel_allow_incompatible_title_update">Aplica title updates mesmo quando a assinatura não bate com o jogo.</string>
+    <string name="st_t_kernel_apply_title_update">Aplicar atualizações de título</string>
+    <string name="st_d_kernel_apply_title_update">Aplica as atualizações de título instaladas quando o jogo abre.</string>
+    <string name="st_t_kernel_allow_incompatible_title_update">Permitir atualizações de título incompatíveis</string>
+    <string name="st_d_kernel_allow_incompatible_title_update">Aplica atualizações de título mesmo quando a assinatura não bate com o jogo.</string>
     <string name="st_t_kernel_network_enabled">Rede</string>
     <string name="st_d_kernel_network_enabled">Deixa os jogos verem uma conexão de rede.</string>
     <string name="st_t_network_systemlink">System link (LAN)</string>

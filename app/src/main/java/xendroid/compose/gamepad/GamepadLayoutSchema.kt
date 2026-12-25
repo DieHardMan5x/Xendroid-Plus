@@ -1,11 +1,14 @@
 package xendroid.compose.gamepad
 
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonTransformingSerializer
 
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class ControlLayoutDto(
     val id: String,            // ControlId.name
@@ -17,6 +20,9 @@ data class ControlLayoutDto(
     val comboCodes: List<Int>? = null,
     /** #173: optional custom button label (max 12 chars); null = auto-generated/default label. */
     val customLabel: String? = null,
+    /** This control's own opacity; left out of the file while it follows the global one. */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val opacity: Float? = null,
     /** U06: fields of another build this one does not read, kept so saving never drops them. */
     val extra: JsonObject = JsonObject(emptyMap()),
 )
@@ -128,7 +134,8 @@ data class GamepadConfigDto(
     val presets: List<@Serializable(with = LayoutPresetKeepUnknown::class) LayoutPresetDto> = emptyList(),
 )
 
-private fun titleKey(titleId: String?): String? =
+/** The key a game's own layout is kept under; null when [titleId] is not a game's. */
+internal fun titleKey(titleId: String?): String? =
     titleId?.uppercase()?.takeIf { it.matches(Regex("[0-9A-F]{8}")) && it != "00000000" }
 
 /** The layout [titleId] plays with in one orientation: its own if it has one, else the shared one. */
@@ -161,6 +168,7 @@ fun OrientationLayoutDto.applyTo(base: List<OnScreenControl>): List<OnScreenCont
     return base.map { c ->
         val dto = byId[c.id.name] ?: return@map c
         val placed = c.withLayout(dto.x, dto.y, dto.scale.coerceIn(0.5f, 3f), dto.visible, dto.deadZone?.takeIf(Float::isFinite))
+            .withOpacity(ControlOpacity.clean(dto.opacity))
         if (placed is OnScreenControl.Button && (dto.comboCodes != null || dto.customLabel != null)) {
             placed.withMacro(
                 comboCodes = dto.comboCodes ?: placed.comboCodes,
@@ -183,6 +191,7 @@ fun List<OnScreenControl>.toDto() = OrientationLayoutDto(map { c ->
         deadZone = c.ownDeadZone(),
         comboCodes = button?.comboCodes?.takeIf { it.isNotEmpty() },
         customLabel = button?.customLabel?.takeIf { it.isNotBlank() },
+        opacity = c.opacity,
     )
 })
 

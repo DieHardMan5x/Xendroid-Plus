@@ -307,4 +307,15 @@
     <string name="x360_art_source">source</string>
     <string name="x360_art_key_empty">not set</string>
     <string name="x360_art_none_yet">none yet</string>
+    <string name="x360_live_hub">multiplayer</string>
+    <string name="x360_no_rooms">no open rooms</string>
+    <plurals name="x360_open_rooms">
+        <item quantity="one">%d open room</item>
+        <item quantity="other">%d open rooms</item>
+    </plurals>
+    <string name="x360_online_now">online now</string>
+    <string name="x360_sort_titles_desc">titles, Z to A</string>
+    <string name="x360_sort_format">format</string>
+    <string name="x360_sort_online">online rooms</string>
+    <string name="x360_sort_compat">compatibility</string>
 </resources>

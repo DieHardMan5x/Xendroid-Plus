@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- DLC and title updates used straight from the folders of the player. -->
+    <string name="loose_switch">Use directly from here</string>
+    <string name="loose_switch_note">Takes effect the next time the game starts</string>
+    <string name="loose_unreadable">No access: the game starts without the content of this folder</string>
+    <string name="loose_bad_path">This path has a \";\" and can\'t be used directly. Rename the folder.</string>
+    <string name="loose_in_use">Used from here</string>
+    <string name="loose_available">Available from here</string>
+    <string name="loose_one_update">The game uses one title update: the newest made for it, if any</string>
+    <string name="loose_same_name">Repeated name</string>
+    <string name="loose_same_name_note">Another file has this name: the game uses only one of them</string>
+    <string name="loose_too_deep">Too deep: use a subfolder</string>
+    <string name="loose_too_deep_note">The game looks %1$d folders down: add a folder closer to this file</string>
+    <string name="loose_bad_name">Name not accepted</string>
+    <string name="loose_bad_name_note">Rename it: up to %1$d characters, no accents, commas, ; or =</string>
+    <string name="loose_updates_off">Title updates are off</string>
+    <string name="loose_updates_off_note">Title updates are off in the settings: the game starts without it</string>
+    <string name="loose_installed_wins">The installed copy is used. Deleted for good, it frees %1$s</string>
+    <string name="loose_install_copy">Install a copy</string>
+    <string name="loose_own_list">This game has its own folder list: the switches don\'t apply to it</string>
+    <string name="loose_save_failed">Couldn\'t save the folder list. Nothing was changed.</string>
+</resources>

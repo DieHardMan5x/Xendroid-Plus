@@ -148,7 +148,7 @@ fun GameCover(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                Box(Modifier.size(6.dp).clip(CircleShape).background(c.acc))
+                Box(Modifier.size(6.dp).clip(liveShape).background(c.acc))
                 Text(
                     liveCount.toString(),
                     style = XdText.tiny.copy(fontSize = fontSize, fontWeight = FontWeight.Bold),

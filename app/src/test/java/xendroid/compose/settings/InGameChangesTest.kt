@@ -87,6 +87,25 @@ class InGameChangesTest {
         assertEquals(0, changes.count)
     }
 
+    /** A recommended profile is for one game: "Use in every game" leaves it there, and Undo still takes it back. */
+    @Test fun whatBelongsToThisGameAloneNeverBecomesEveryGames() {
+        val store = FakeStore(game = mutableMapOf("GPU|readback" to "none"))
+        val changes = InGameChanges(store)
+        changes.change("GPU|readback", "full", keep = true, forThisGameOnly = true)
+        changes.change("GPU|framerate_limit", "60", keep = true)
+        assertEquals(2 to 1, changes.count to changes.globalCount)
+        changes.makeGlobal()
+        assertEquals(mapOf("GPU|framerate_limit" to "60"), store.global)
+        assertEquals("full", store.game["GPU|readback"])
+        assertEquals(1 to 0, changes.count to changes.globalCount)
+        changes.undo()
+        assertEquals("none", store.game["GPU|readback"])
+        // Set by hand afterwards, the same key is an ordinary change again.
+        changes.change("GPU|readback", "full", keep = true, forThisGameOnly = true)
+        changes.change("GPU|readback", "fast", keep = true)
+        assertEquals(1, changes.globalCount)
+    }
+
     @Test fun backToInheritingIsAChangeToo() {
         val store = FakeStore(game = mutableMapOf("Display|postprocess_scaling_and_sharpening" to "fsr"))
         val changes = InGameChanges(store)

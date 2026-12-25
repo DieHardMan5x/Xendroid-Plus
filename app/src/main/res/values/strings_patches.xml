@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Patches and cheats: the shared list and the overlay over a running game. -->
+    <string name="patches_title_ingame">Patches and cheats</string>
+    <string name="patches_add">Add file</string>
+    <string name="patches_badge_live">Live</string>
+    <string name="patches_badge_next_boot">Next start</string>
+    <string name="patches_filter_60">60 FPS</string>
+    <string name="patches_applying">Applying</string>
+    <string name="patches_loading">Loading patches</string>
+    <string name="patches_empty_ingame">No patches are loaded for this game.</string>
+    <string name="patches_blocked_live">Blocked while Xbox Live is on.</string>
+    <string name="patches_blocked_p2p">Blocked during a System Link or P2P session.</string>
+    <string name="patches_conflict_with">Conflicts with %1$s. Turn that one off first.</string>
+    <string name="patches_conflict">Conflicts with another patch that is on.</string>
+    <string name="patches_desync">May put the multiplayer session out of sync.</string>
+    <string name="patches_mp_live">Xbox Live is on: cheats that write to memory are blocked.</string>
+    <string name="patches_mp_p2p">A multiplayer session is on: cheats that write to memory are blocked.</string>
+    <string name="patches_disable_all">Turn off all cheats</string>
+    <plurals name="patches_cheats_off">
+        <item quantity="one">%1$d cheat turned off for this session.</item>
+        <item quantity="other">%1$d cheats turned off for this session.</item>
+    </plurals>
+    <string name="patches_tainted">Cheats were used: achievements are marked in this session.</string>
+    <string name="patches_restart">Restart the game to apply</string>
+    <string name="patches_restart_warning">Unsaved progress is lost. Restart the game now?</string>
+    <string name="patches_restart_now">Restart</string>
+    <string name="patches_err_not_ready">The game is not ready yet. Try again.</string>
+    <string name="patches_err_not_found">That patch is no longer loaded. Check the list again.</string>
+    <string name="patches_err_io">Could not write to the game\'s memory. Nothing changed.</string>
+    <string name="patches_err_input">The game refused the request. Nothing changed.</string>
+    <string name="patches_import_refused">Not added: the running game refused it. Check the game version.</string>
+    <string name="patches_importing">Adding the patch file</string>
+    <string name="patches_hint_toggle">Toggle</string>
+    <string name="patches_hint_search">Search</string>
+    <string name="patches_started_without">This start is without patches. Restart to use the ones that are on.</string>
+    <string name="patches_off_in_settings">Patches are turned off in Settings. Restart to use them this time only.</string>
+</resources>

@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="invite_title">Convite multiplayer</string>
+    <string name="invite_connect_current">Conectar na partida atual</string>
+    <string name="invite_join_play">Entrar e jogar</string>
+    <string name="invite_open_hub">Abrir no hub Multiplayer</string>
+    <string name="invite_configure">Configurar no hub</string>
+    <string name="invite_row_invite">Convite</string>
+    <string name="invite_row_server">Servidor</string>
+    <string name="invite_kind_offer">Convite P2P</string>
+    <string name="invite_kind_answer">Resposta P2P</string>
+    <string name="invite_kind_room">Sala %1$s</string>
+    <string name="invite_kind_relay">Sala de relay %1$s</string>
+    <string name="invite_checking">Verificando a biblioteca e o jogo aberto…</string>
+    <string name="invite_same_game">Este jogo já está aberto. Ele continua aberto.</string>
+    <string name="invite_replaces">A partida aberta agora será fechada.</string>
+    <string name="invite_relay_restart">Uma sala de relay só vale quando o jogo abre.</string>
+    <string name="invite_patches_off">Desativar patches nesta sessão</string>
+    <string name="invite_patches_why">Estes podem causar desync: %1$s</string>
+    <string name="invite_running_patches">Patches ativos nesta partida podem causar desync: %1$s</string>
+    <string name="invite_not_installed">O jogo com Title ID %1$s não está na sua biblioteca.</string>
+    <string name="invite_no_title">Este convite não diz qual é o jogo. Escolha no hub.</string>
+    <string name="invite_working">Entrando…</string>
+    <string name="invite_changed">O jogo aberto mudou. Confira e toque de novo.</string>
+    <string name="invite_no_server">Sem servidor de convites. Defina um no hub.</string>
+    <string name="invite_join_failed">Não foi possível entrar na sala. Confira o código e o servidor.</string>
+    <string name="invite_launch_failed">Não foi possível abrir o jogo.</string>
+</resources>

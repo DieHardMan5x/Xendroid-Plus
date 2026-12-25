@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Quick access and the two actions it brought to the in-game menu. -->
+    <string name="quick_deck_group">Patches and profile</string>
+    <string name="quick_deck_patches">Patches and cheats</string>
+    <string name="quick_deck_profile">Recommended profile</string>
+    <string name="quick_deck_short_patches">Patches</string>
+    <string name="quick_deck_short_hud">HUD</string>
+    <string name="quick_deck_short_smart30">Smart 30 FPS</string>
+    <string name="quick_deck_short_zerofg">ZeroFG</string>
+    <string name="quick_deck_short_touch">Touch layout</string>
+    <string name="quick_deck_short_profile">Profile</string>
+    <string name="quick_deck_patches_note">Turn patches and cheats on or off</string>
+    <string name="quick_deck_profile_apply">Apply</string>
+    <string name="quick_deck_profile_applied">Applied</string>
+    <string name="quick_deck_profile_note">Takes effect the next time the game starts</string>
+    <string name="quick_deck_profile_done">Profile saved. Restart the game to use it. Undo it in Session.</string>
+    <string name="quick_deck_profile_failed">The profile could not be applied.</string>
+    <plurals name="quick_deck_patches_on">
+        <item quantity="one">%1$d on</item>
+        <item quantity="other">%1$d on</item>
+    </plurals>
+</resources>

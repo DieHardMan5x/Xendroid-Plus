@@ -190,9 +190,9 @@ private fun whenText(context: android.content.Context, millis: Long): String {
 private fun outcomeColor(outcome: DiagSession.Outcome): Color {
     val c = Xd.colors
     return when (outcome) {
-        DiagSession.Outcome.ENDED -> c.ok
-        DiagSession.Outcome.INTERRUPTED -> c.warn
-        DiagSession.Outcome.FAILED -> c.errText
+        DiagSession.Outcome.ENDED -> c.playable
+        DiagSession.Outcome.INTERRUPTED -> c.ingame
+        DiagSession.Outcome.FAILED -> c.nothing
         DiagSession.Outcome.RUNNING -> c.acc
         DiagSession.Outcome.NO_GAME -> c.fg3
     }

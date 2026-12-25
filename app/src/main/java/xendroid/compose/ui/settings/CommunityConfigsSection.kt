@@ -42,6 +42,7 @@ import xendroid.compose.compatibility.CompatStatus
 import xendroid.compose.compatibility.LoadedProfile
 import xendroid.compose.settings.GameSettingsViewModel.CommunityState
 import xendroid.compose.settings.SettingsSchema
+import xendroid.compose.ui.design.Xd
 import xendroid.compose.ui.design.controllerLeaves
 import xendroid.compose.ui.library.compatStatusText
 
@@ -140,7 +141,7 @@ private fun CommunityBlock(
         Text(config.name, style = MaterialTheme.typography.bodyLarge)
         Text(listOfNotNull(matchText(entry.match), compatStatusText(entry.status),
             if (mine) stringResource(R.string.comm_yours) else null).joinToString(" · "),
-            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+            style = MaterialTheme.typography.bodySmall, color = Xd.colors.accText)
         Text(stringResource(R.string.comm_device, deviceText(config.device), config.appBuild.ifBlank { "${config.appVersionCode}" },
             config.createdAt), style = MaterialTheme.typography.bodySmall, color = muted)
         Text(config.note, style = MaterialTheme.typography.bodySmall)

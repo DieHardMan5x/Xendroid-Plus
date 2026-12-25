@@ -122,7 +122,7 @@ class InGameMenuStateTest {
 
     /** Round 2: a row of chips (the HUD's metrics) has a cursor of its own for ←→. */
     @Test fun aChipCursorMovesWithinItsRowAndStartsOverElsewhere() {
-        val row = InGameMenuState().show(pause = true).copy(page = InGamePage.HUD).on(InGameAction.HUD_METRICS)
+        val row = InGameMenuState().show(pause = true).copy(page = InGamePage.HUD, advanced = setOf(InGamePage.HUD)).on(InGameAction.HUD_METRICS)
         assertEquals(InGameAction.HUD_METRICS, row.action)
         assertEquals(RowKind.MULTI, row.action!!.kind)
         val moved = row.moveChip(1, 8).moveChip(1, 8)
@@ -166,7 +166,8 @@ class InGameMenuStateTest {
     }
 
     @Test fun goToPageBlocksDuringModalSubViewsAndResetsChipOtherwise() {
-        val onHud = InGameMenuState().show(pause = true).goToPage(InGamePage.HUD).on(InGameAction.HUD_METRICS).moveChip(3, 8)
+        val onHud = InGameMenuState(advanced = setOf(InGamePage.HUD)).show(pause = true).goToPage(InGamePage.HUD)
+            .on(InGameAction.HUD_METRICS).moveChip(3, 8)
         assertEquals(3, onHud.chip)
         val switched = onHud.goToPage(InGamePage.CONTROLS)
         assertEquals(InGamePage.CONTROLS, switched.page)

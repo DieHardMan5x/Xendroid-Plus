@@ -21,6 +21,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.padding
 import androidx.compose.ui.draw.shadow
 import androidx.compose.foundation.background
 import androidx.compose.ui.Modifier
@@ -133,6 +134,15 @@ val MetroFloorTop = Color(0xFF2A2D2C)
 val MetroFloorMid = Color(0xFF5E6361)
 val MetroFloorBottom = Color(0xFFEDEFEE)
 val MetroFloorFoot = Color(0xFF2E3231)
+
+/** The fixed colours of the Metro screens that stay the same in every theme. */
+val MetroPaper = Color(0xFFF8F9F8)
+val MetroSheetHead = Color(0xFF2E3231)
+val MetroSheetFoot = Color(0xFFD5D9D8)
+val MetroIconInk = Color(0xFF4A4F4D)
+val MetroHairline = Color(0x24000000)
+val MetroNoPicture = Color(0xFF9AA09E)
+val MetroSlotGround = Color(0xFF1E2120)
 val MetroBackdrop: Brush = Brush.verticalGradient(
     0f to MetroFloorTop, 0.42f to MetroFloorMid, 0.7f to MetroFloorBottom, 1f to MetroFloorFoot,
 )
@@ -172,9 +182,9 @@ data class XdColors(
     val boots: Color = Color(0xFFE8765C),
     val nothing: Color = Color(0xFFE4555C),
     val none: Color = Color(0xFF93A198),
-    /** Text of an error line; red on dark is too dim for words. */
-    val errText: Color = Color(0xFFFF9EA2),
-    val dangerText: Color = Color(0xFFFFB3B5),
+    /** The words of an error and of a destructive button; red on dark is too dim for words. */
+    val errInk: Color = Color(0xFFFF9EA2),
+    val dangerInk: Color = Color(0xFFFFB3B5),
     /** Favourite star yellow. */
     val favorite: Color = Color(0xFFF3CF55),
     /** Scrim behind drawers and modal sheets; strong enough for legibility over bright scenes. */
@@ -191,9 +201,64 @@ data class XdColors(
     val exposed: Color = Color(0xFF80B8FF),
     /** Changed from the default (global screens). */
     val changed: Color = Color(0xFFC7A0FF),
+    /** A mid-grey ground, where no coloured word reads: states stand on a dark plate of their own ([XdTone], [statePlate]). */
+    val plates: Boolean = false,
 ) {
-    val warn get() = ingame
-    val ok get() = playable
+    /**
+     * [acc] as a fill under [onAcc] words: the Metro greens are too pale for small white type, so there the fill is the
+     * same hue darkened until it reads; elsewhere it is [acc] itself.
+     */
+    val accFill: Color by lazy {
+        var fill = acc
+        var dim = 0f
+        while (onAcc == Color.White && dim < 1f && contrastRatio(onAcc, fill) < 4.5f) {
+            dim += 0.01f
+            fill = lerp(acc, Color.Black, dim)
+        }
+        fill
+    }
+    /** What loose words may stand on. */
+    private val grounds: List<Color> by lazy { listOf(bg, s1, s2, s3, sheet).map { solid(it) } }
+
+    /** [ink] taken towards black or white, no further than it needs to read (4.5:1) on every one of [on]. */
+    private fun readable(ink: Color, on: List<Color> = grounds): Color {
+        val end = if (fg.luminance() < 0.5f) Color.Black else Color.White
+        var out = ink
+        var step = 0
+        while (step < 100 && on.any { contrastRatio(out, it) < 4.5f }) out = lerp(ink, end, ++step / 100f)
+        return out
+    }
+
+    /** [acc], and the state colours, as loose words. On the grey pane they end up near white: there a state goes on its plate. */
+    val accText by lazy { readable(acc) }
+    val warn by lazy { readable(ingame) }
+    val ok by lazy { readable(playable) }
+    val errText by lazy { readable(errInk) }
+    val dangerText by lazy { readable(dangerInk) }
+
+    private fun tone(hue: Color, alpha: Float, ink: Color = hue): XdTone {
+        if (plates) {
+            val ground = lerp(MetroPlate, hue, 0.1f)
+            val word = readable(ink, listOf(ground))
+            return XdTone(ground, word, word)
+        }
+        val ground = hue.copy(alpha = alpha)
+        return XdTone(ground, readable(ink, grounds.map { ground.compositeOver(it) }), readable(ink))
+    }
+
+    val okTone by lazy { tone(playable, 0.16f) }
+    val warnTone by lazy { tone(ingame, 0.16f) }
+    val errorTone by lazy { tone(nothing, 0.18f, errInk) }
+    val dangerTone by lazy { tone(nothing, 0.22f, dangerInk) }
+    val accTone by lazy { tone(acc, 0.18f) }
+    val newTone by lazy { tone(exposed, 0.17f) }
+    val changedTone by lazy { tone(changed, 0.2f) }
+    private val statusTones by lazy { CompatTone.entries.map { tone(status(it), 0.15f) } }
+    fun statusTone(s: CompatTone): XdTone = statusTones[s.ordinal]
+
+    /** A line under the controller's cursor (menus, tiles, slots), its words unchanged on it. */
+    val lit: Color by lazy { (if (plates) accFill.copy(alpha = 0.55f) else acc.copy(alpha = 0.16f)).compositeOver(solid(s1)) }
+
     /** Corner of a cover: square-ish in touch mode, rounder on the big controller carousel. */
     val coverRadius: Dp get() = if (controller) 12.dp else 7.dp
 
@@ -268,6 +333,17 @@ data class XdColors(
         CompatTone.NONE -> none
     }
 }
+
+/**
+ * A state in words: [ink] on [ground] for a badge, a pill or a banner; [word] for a loose line, which [statePlate] gives
+ * the [ground] too where it needs one.
+ */
+@Immutable
+class XdTone(val ground: Color, val ink: Color, val word: Color)
+
+/** The dark ground a state's loose words need on the grey pane ([XdColors.plates]); nothing elsewhere. */
+fun Modifier.statePlate(c: XdColors, tone: XdTone): Modifier =
+    if (c.plates) background(tone.ground).padding(horizontal = 8.dp, vertical = 4.dp) else this
 
 /** The five ratings of the compatibility scale, plus "not rated". */
 enum class CompatTone { PLAYABLE, INGAME, INTRO, BOOTS, NOTHING, NONE }
@@ -433,7 +509,8 @@ private fun scheme(c: XdColors): ColorScheme {
     val s2 = c.solid(c.s2)
     val s3 = c.solid(c.s3)
     return darkColorScheme(
-        primary = c.acc, onPrimary = c.onAcc,
+        // On the light panel the accent is words as often as a fill: the darker green does for both.
+        primary = if (c.fg.luminance() < 0.5f) c.accFill else c.acc, onPrimary = c.onAcc,
         primaryContainer = c.acc.copy(alpha = 0.2f).compositeOver(s2), onPrimaryContainer = c.fg,
         inversePrimary = Color(0xFF107C10),
         secondary = c.fg2, onSecondary = c.bg,
@@ -510,11 +587,13 @@ fun XdTheme(
 fun XdColors.metroPanel(): XdColors = copy(
     bg = Color(0xFFECEEED), s1 = Color.White, s2 = Color(0xFFF3F4F3), s3 = Color(0xFFE2E5E3), s4 = Color(0xFFD3D7D5),
     sheet = Color(0xFFF3F4F3), line = Color(0x1F000000), line2 = Color(0x38000000),
-    fg = Color(0xFF1E2120), fg2 = Color(0xFF474C4A), fg3 = Color(0xFF666C69),
+    fg = Color(0xFF1E2120), fg2 = Color(0xFF474C4A), fg3 = Color(0xFF5E6461),
     acc = Color(0xFF4A9E28), onAcc = Color.White, dyn = Color(0xFFE2E5E3),
-    playable = Color(0xFF2E7D32), ingame = Color(0xFF8A5A00), intro = Color(0xFFB45309), boots = Color(0xFFB4412E),
-    nothing = Color(0xFFC62828), none = Color(0xFF5F6663), errText = Color(0xFFB3261E), dangerText = Color(0xFFB3261E),
+    playable = Color(0xFF246328), ingame = Color(0xFF8A5A00), intro = Color(0xFFB45309), boots = Color(0xFFB4412E),
+    nothing = Color(0xFFC62828), none = Color(0xFF5F6663), errInk = Color(0xFFB3261E), dangerInk = Color(0xFFB3261E),
     exposed = Color(0xFF1F5FBF), changed = Color(0xFF6B3FB0),
+    // A sheet opened from the grey pane is light again.
+    plates = false,
 )
 
 /**
@@ -523,14 +602,18 @@ fun XdColors.metroPanel(): XdColors = copy(
  */
 val MetroGreyPane = Color(0xFF5C6160)
 
+/** What a state stands on over the grey pane, before its own tint. */
+private val MetroPlate = Color(0xFF1E2221)
+
 fun XdColors.metroGreyPane(): XdColors = copy(
-    bg = MetroGreyPane, s1 = Color(0xFF686D6B), s2 = Color(0xFF6D7270), s3 = Color(0xFF727775), s4 = Color(0xFF797E7C),
+    // No lighter than white words read on.
+    bg = MetroGreyPane, s1 = Color(0xFF686D6B), s2 = Color(0xFF6B706E), s3 = Color(0xFF6F7472), s4 = Color(0xFF727775),
     sheet = Color(0xFF2A2E2D), line = Color(0x29FFFFFF), line2 = Color(0x47FFFFFF),
-    fg = Color.White, fg2 = Color(0xFFF6F8F7), fg3 = Color(0xFFECEFED),
+    fg = Color.White, fg2 = Color(0xFFFCFDFC), fg3 = Color(0xFFFAFBFA),
     acc = Color(0xFF5DB12F), onAcc = Color.White, dyn = MetroGreyPane,
-    playable = Color(0xFF9BE37F), ingame = Color(0xFFF2D36B), intro = Color(0xFFF5AE6C), boots = Color(0xFFF08F78),
-    nothing = Color(0xFFF07178), none = Color(0xFFC3CBC6), errText = Color(0xFFFFB3B5), dangerText = Color(0xFFFFC7C9),
-    exposed = Color(0xFFA8D0FF), changed = Color(0xFFD9BFFF),
+    playable = Color(0xFF9BE37F), ingame = Color(0xFFF0CB5E), intro = Color(0xFFF5AE6C), boots = Color(0xFFF08F78),
+    nothing = Color(0xFFF07178), none = Color(0xFFC3CBC6), errInk = Color(0xFFFF9EA2), dangerInk = Color(0xFFFFB3B5),
+    exposed = Color(0xFFA8D0FF), changed = Color(0xFFD9BFFF), plates = true,
 )
 
 /** [content] in a Metro panel's tokens (only in the Xbox 360 Experience). */

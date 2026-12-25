@@ -354,17 +354,17 @@ private fun SaveStatesGuardBanner(status: SaveStateOpStatus) {
         Modifier
             .fillMaxWidth()
             .clip(shape)
-            .background(c.warn.copy(alpha = 0.14f))
+            .background(c.warnTone.ground)
             .border(1.dp, c.warn.copy(alpha = 0.6f), shape)
             .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Icon(XdIcons.warn, null, Modifier.size(16.dp), tint = c.warn)
+        Icon(XdIcons.warn, null, Modifier.size(16.dp), tint = c.warnTone.ink)
         Text(
             text = stringResource(SaveStateStatusMapper.errorMessageRes(status)),
             style = XdText.note,
-            color = c.warn,
+            color = c.warnTone.ink,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
@@ -375,9 +375,9 @@ private fun SaveStatesGuardBanner(status: SaveStateOpStatus) {
 private fun SaveStatesFeedbackBanner(banner: SaveStateBanner) {
     val c = Xd.colors
     val shape = RoundedCornerShape(12.dp)
-    val bg = if (banner.isError) c.nothing.copy(alpha = 0.16f) else c.ok.copy(alpha = 0.14f)
+    val tone = if (banner.isError) c.errorTone else c.okTone
     val border = if (banner.isError) c.nothing.copy(alpha = 0.55f) else c.ok.copy(alpha = 0.55f)
-    val fg = if (banner.isError) c.errText else c.ok
+    val fg = tone.ink
     val icon = if (banner.isError) XdIcons.alert else XdIcons.checkCircle
     val message = if (banner.arg != null) {
         stringResource(banner.messageRes, banner.arg)
@@ -388,7 +388,7 @@ private fun SaveStatesFeedbackBanner(banner: SaveStateBanner) {
         Modifier
             .fillMaxWidth()
             .clip(shape)
-            .background(bg)
+            .background(tone.ground)
             .border(1.dp, border, shape)
             .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,

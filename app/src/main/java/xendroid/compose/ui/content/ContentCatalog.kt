@@ -19,6 +19,8 @@ data class FoundPackage(
     val installed: Boolean = false,
     /** Round 2: a title update's version, from its header ("1.0.3.0"). */
     val version: String? = null,
+    /** What the installed copy of that name takes; 0 when there is none. */
+    val installedBytes: Long = 0,
 ) {
     val isGame: Boolean get() = ContentPaths.isLaunchableGameType(contentType)
 }

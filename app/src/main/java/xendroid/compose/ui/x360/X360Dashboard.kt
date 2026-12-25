@@ -137,6 +137,8 @@ class X360Links(
     val onInstallFromDisc: (String) -> Unit,
     /** Turns the experience off: the standard library takes its place. */
     val onExitExperience: () -> Unit,
+    /** The Multiplayer hub, on [tab] (null: its first one). */
+    val onOpenMultiplayer: (tab: String?) -> Unit = {},
 )
 
 /**
@@ -162,6 +164,7 @@ fun X360Dashboard(viewModel: GameLibraryViewModel, compressVm: GameCompressViewM
     val collections by viewModel.collections.collectAsStateWithLifecycle()
     val sort by viewModel.sort.collectAsStateWithLifecycle()
     val coverRevision by viewModel.coverRevision.collectAsStateWithLifecycle()
+    val liveStats by viewModel.liveStats.collectAsStateWithLifecycle()
     val gamertag by viewModel.activeProfile.collectAsStateWithLifecycle()
     val player by viewModel.activePlayer.collectAsStateWithLifecycle()
     // The player's picture as the profile screen saved it; its stamp changes with the file, so a new one replaces the old at once.
@@ -186,7 +189,11 @@ fun X360Dashboard(viewModel: GameLibraryViewModel, compressVm: GameCompressViewM
             }
             // Who plays is read again each time the dashboard is back in front: the profile may
             // have been renamed or given a picture in its own screen meanwhile.
-            if (event == Lifecycle.Event.ON_RESUME) viewModel.refreshPlayer()
+            if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.refreshPlayer()
+                // Throttled in the view model: a return does not ask the server more often.
+                viewModel.refreshLiveStats()
+            }
             // A button let go while the app was away is never seen let go: forget what was held, or
             // the next lone press would look like the second half of the chord.
             if (event == Lifecycle.Event.ON_PAUSE) held.clear()
@@ -202,8 +209,9 @@ fun X360Dashboard(viewModel: GameLibraryViewModel, compressVm: GameCompressViewM
         val mine = player?.xuid?.uppercase()?.let { profilePlay[it] }.orEmpty()
         activity.mapValues { (title, a) -> a.copy(playedMs = mine[title] ?: 0L) }
     }
-    val data = remember(games, favorites, ownActivity, compat, collections, sort) {
-        LibraryData(games, favorites, ownActivity, compat, collections, sort)
+    LaunchedEffect(games.size) { viewModel.refreshLiveStats() }
+    val data = remember(games, favorites, ownActivity, compat, collections, sort, liveStats) {
+        LibraryData(games, favorites, ownActivity, compat, collections, sort, liveStats)
     }
     val cachedArt = remember(coverRevision, games) { HashMap<String, CoverArt>() }
     val art: (Game) -> CoverArt = { g ->
@@ -540,6 +548,7 @@ fun X360Dashboard(viewModel: GameLibraryViewModel, compressVm: GameCompressViewM
                             onDetails = pageActions.details,
                             onPin = pageActions.pin,
                             onBack = { sound(X360Sound.CLOSE); view = null; viewQuery = "" },
+                            onSort = viewModel::setSort,
                             paused = guideOpen || startMenu,
                             onOpenGuide = { openGuide() },
                         )

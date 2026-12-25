@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Whole-game backup: saves, settings, user patches and touch layout in one zip. -->
+    <string name="game_backup_title">Backup completo do jogo</string>
+    <string name="game_backup_intro">Saves, ajustes, seus patches e o layout de toque deste jogo num só arquivo.</string>
+    <string name="game_backup_make">Fazer backup</string>
+    <string name="game_backup_restore">Restaurar…</string>
+    <string name="game_backup_has">Entra no backup: %1$s</string>
+    <string name="game_backup_part_settings">ajustes do jogo</string>
+    <string name="game_backup_part_touch">layout de toque</string>
+    <string name="game_backup_nothing">Ainda não há nada deste jogo para guardar.</string>
+    <string name="game_backup_busy_export">Fazendo o backup…</string>
+    <string name="game_backup_busy_check">Conferindo o backup…</string>
+    <string name="game_backup_busy_restore">Restaurando…</string>
+    <string name="game_backup_busy_undo">Desfazendo a restauração…</string>
+    <string name="game_backup_saved">Backup salvo</string>
+    <string name="game_backup_skipped">Ficaram de fora porque a restauração os recusaria: %1$s</string>
+    <string name="game_backup_review_title">Restaurar backup</string>
+    <string name="game_backup_total">Total: %1$s</string>
+    <string name="game_backup_item_saves">Saves</string>
+    <string name="game_backup_item_settings">Ajustes do jogo</string>
+    <string name="game_backup_item_patches">Seus patches</string>
+    <string name="game_backup_item_touch">Layout de toque</string>
+    <string name="game_backup_replaces">substitui o que está aqui</string>
+    <string name="game_backup_new">novo neste aparelho</string>
+    <string name="game_backup_replace_profiles">Substituir também os perfis existentes</string>
+    <string name="game_backup_apply">Restaurar</string>
+    <string name="game_backup_restored">Backup restaurado</string>
+    <string name="game_backup_restored_note">Dá para desfazer enquanto você não jogar nem alterar esses arquivos.</string>
+    <string name="game_backup_undo">Desfazer restauração</string>
+    <string name="game_backup_undone">Restauração desfeita</string>
+    <string name="game_backup_failed">O backup não foi concluído</string>
+    <string name="game_backup_in_use">Feche o jogo aberto ou espere a outra operação de saves terminar.</string>
+    <string name="game_backup_undo_changed">Os arquivos mudaram depois da restauração, então nada foi desfeito.</string>
+    <string name="game_backup_write_failed">Não foi possível gravar o arquivo de backup</string>
+    <string name="game_backup_read_failed">Não foi possível ler o arquivo de backup</string>
+    <string name="game_backup_too_large">O arquivo de backup é grande demais</string>
+    <string name="game_backup_not_a_backup">Este arquivo não é um backup de jogo.</string>
+    <string name="game_backup_whole_game">Este é um backup completo. Use “Backup completo do jogo” na ficha do jogo.</string>
+    <string name="game_backup_wrong_game">Este backup é de outro jogo.</string>
+    <string name="game_backup_newer">Este backup é de uma versão mais nova. Atualize o app primeiro.</string>
+    <string name="game_backup_damaged">Este backup está danificado ou foi alterado. Nada foi restaurado.</string>
+    <string name="game_backup_no_space">Falta espaço livre. Libere um pouco e tente de novo.</string>
+    <string name="game_backup_recovery_pending">Uma restauração anterior ainda não foi desfeita. Libere espaço e tente de novo.</string>
+    <string name="game_backup_unexpected">Algo deu errado. Os detalhes estão no log.</string>
+    <string name="game_backup_left_out">Fica de fora, pois o app já tem um patch com este nome: %1$s</string>
+    <plurals name="game_backup_part_saves">
+        <item quantity="one">saves de %1$d perfil</item>
+        <item quantity="other">saves de %1$d perfis</item>
+    </plurals>
+    <plurals name="game_backup_part_patches">
+        <item quantity="one">%1$d arquivo de patch</item>
+        <item quantity="other">%1$d arquivos de patch</item>
+    </plurals>
+    <plurals name="game_backup_files">
+        <item quantity="one">%1$d arquivo</item>
+        <item quantity="other">%1$d arquivos</item>
+    </plurals>
+</resources>

@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Patches e cheats: a lista comum e a tela sobre o jogo em andamento. -->
+    <string name="patches_title_ingame">Patches e cheats</string>
+    <string name="patches_add">Adicionar</string>
+    <string name="patches_badge_live">Ao vivo</string>
+    <string name="patches_badge_next_boot">Próximo início</string>
+    <string name="patches_filter_60">60 FPS</string>
+    <string name="patches_applying">Aplicando</string>
+    <string name="patches_loading">Carregando patches</string>
+    <string name="patches_empty_ingame">Nenhum patch carregado para este jogo.</string>
+    <string name="patches_blocked_live">Bloqueado com o Xbox Live ligado.</string>
+    <string name="patches_blocked_p2p">Bloqueado durante uma sessão System Link ou P2P.</string>
+    <string name="patches_conflict_with">Conflita com %1$s. Desligue esse antes.</string>
+    <string name="patches_conflict">Conflita com outro patch ligado.</string>
+    <string name="patches_desync">Pode dessincronizar a partida multiplayer.</string>
+    <string name="patches_mp_live">Xbox Live ligado: cheats que gravam na memória ficam bloqueados.</string>
+    <string name="patches_mp_p2p">Sessão multiplayer ligada: cheats que gravam na memória ficam bloqueados.</string>
+    <string name="patches_disable_all">Desativar todos os cheats</string>
+    <plurals name="patches_cheats_off">
+        <item quantity="one">%1$d cheat desativado nesta sessão.</item>
+        <item quantity="other">%1$d cheats desativados nesta sessão.</item>
+    </plurals>
+    <string name="patches_tainted">Cheats usados: as conquistas ficam marcadas nesta sessão.</string>
+    <string name="patches_restart">Reiniciar o jogo para aplicar</string>
+    <string name="patches_restart_warning">O progresso não salvo se perde. Reiniciar o jogo agora?</string>
+    <string name="patches_restart_now">Reiniciar</string>
+    <string name="patches_err_not_ready">O jogo ainda não está pronto. Tente de novo.</string>
+    <string name="patches_err_not_found">Esse patch não está mais carregado. Confira a lista de novo.</string>
+    <string name="patches_err_io">Não deu para gravar na memória do jogo. Nada mudou.</string>
+    <string name="patches_err_input">O jogo recusou o pedido. Nada mudou.</string>
+    <string name="patches_import_refused">Não adicionado: o jogo recusou. Confira a versão do jogo.</string>
+    <string name="patches_importing">Adicionando o arquivo de patch</string>
+    <string name="patches_hint_toggle">Alternar</string>
+    <string name="patches_hint_search">Buscar</string>
+    <string name="patches_started_without">Este início está sem patches. Reinicie para usar os que estão ligados.</string>
+    <string name="patches_off_in_settings">Os patches estão desligados nos Ajustes. Reinicie para usá-los só desta vez.</string>
+</resources>

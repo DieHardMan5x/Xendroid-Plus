@@ -70,6 +70,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.focus.FocusDirection
@@ -93,6 +95,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
@@ -102,6 +105,7 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -126,36 +130,9 @@ import xendroid.compose.ui.x360.X360Ease
 import xendroid.compose.ui.x360.X360Gamerpic
 import xendroid.compose.ui.x360.X360Sound
 import xendroid.compose.ui.x360.capitalized
+import xendroid.compose.ui.x360.X360_LIST_FONT_SCALE
 import xendroid.compose.ui.x360.x360Style
 import java.util.Locale
-
-/**
- * Pure responsive sizing math for rails, sidebars, drawers, and detail panes across compact
- * phones, wide landscape handhelds (e.g. 2772x1280), and tablets.
- */
-object XdLayout {
-    fun sectionSidebarWidthDp(windowWidthDp: Float): Float =
-        (windowWidthDp * 0.24f).coerceIn(176f, 232f)
-
-    fun controllerSidebarWidthDp(windowWidthDp: Float): Float =
-        (windowWidthDp * 0.30f).coerceIn(244f, 316f)
-
-    fun guideDrawerWidthDp(windowWidthDp: Float): Float {
-        val safeMax = (windowWidthDp * 0.86f).coerceAtLeast(220f.coerceAtMost(windowWidthDp))
-        return safeMax.coerceAtMost(340f)
-    }
-
-    fun inGameDrawerWidthDp(windowWidthDp: Float, controller: Boolean = false): Float {
-        val cap = if (controller) 648f else 608f
-        val maxSafe = (windowWidthDp - 56f).coerceAtLeast(300f.coerceAtMost(windowWidthDp))
-        return (windowWidthDp * 0.72f).coerceIn(360f, cap).coerceAtMost(maxSafe)
-    }
-
-    fun detailPanelWidthDp(windowWidthDp: Float): Float =
-        (windowWidthDp * 0.36f).coerceIn(284f, 384f)
-
-    fun shouldStackOptionRow(containerWidthDp: Float): Boolean = containerWidthDp < 440f
-}
 
 /** The app's top-level areas: the rail in touch mode, the Start menu in controller mode. */
 enum class XdArea(val label: Int, val optional: Boolean = false) {
@@ -279,11 +256,11 @@ private fun RailItem(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
     ) {
-        Icon(area.icon, null, Modifier.size(21.dp), tint = if (selected) c.acc else c.fg3)
+        Icon(area.icon, null, Modifier.size(21.dp), tint = if (selected) c.accTone.ink else c.fg3)
         Text(
             stringResource(area.label),
             style = if (compact) XdText.railLabel.copy(fontSize = 10.sp, letterSpacing = (-0.25).sp) else XdText.railLabel,
-            color = if (selected) c.acc else c.fg3,
+            color = if (selected) c.accTone.ink else c.fg3,
             maxLines = 1,
             softWrap = false,
             overflow = TextOverflow.Ellipsis,
@@ -291,7 +268,7 @@ private fun RailItem(
     }
 }
 
-/** The rail laid along the bottom in portrait, without the optional areas. */
+/** The rail laid along the bottom of an upright phone, without the optional areas. */
 @Composable
 fun BBottomBar(current: XdArea?, modifier: Modifier = Modifier) {
     if (XdSkin.x360) return
@@ -393,9 +370,10 @@ private fun MetroTopBar(
                 Column(Modifier.weight(1f)) {
                     Text(name, style = XdText.page.copy(fontSize = if (portrait) 27.sp else 32.sp), color = c.fg,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    // White: it stands on the floor itself, whose grey is too light for a softer one.
                     if (subtitle != null) Text(
                         subtitle, style = if (subtitleMono) XdText.mono.copy(fontSize = 11.sp) else XdText.small,
-                        color = c.fg3, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                        color = c.fg, maxLines = 2, overflow = TextOverflow.Ellipsis,
                     )
                 }
                 if (actions != null && !portrait) Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically, content = actions)
@@ -496,7 +474,7 @@ class XdHint(val buttons: String, val label: String, val onClick: (() -> Unit)? 
 
 /**
  * A screen of sections, in both frames:
- * - touch (B): rail, top bar, the sections on the left (a row on top in portrait), content right;
+ * - touch (B): rail, top bar, the sections on the left (a row on top on an upright phone), content right;
  * - controller (C): the cover's colour behind, a big menu of the sections on the left, content
  *   right, button hints at the bottom; LB/RB move between sections, Start opens the menu.
  */
@@ -519,17 +497,22 @@ fun XdSectionedScreen(
     overlay: (@Composable BoxScope.() -> Unit)? = null,
     /** Controller mode: pad buttons the screen handles itself (Y favourites…); true = handled. */
     onPad: ((PadButton) -> Boolean)? = null,
+    /**
+     * Portrait or landscape page, for a screen that shrinks while the keyboard is up: left to its own size, a portrait page
+     * would turn into the landscape one, which is built anew and drops the field being typed in. Null: from the size.
+     */
+    portraitPage: Boolean? = null,
 ) {
     val real = sections.filter { it.goTo == null && it.content != null }
     val current = real.firstOrNull { it.id == selected } ?: real.firstOrNull()
     val history = rememberSectionHistory(selected, onSelect)
     if (Xd.controller) {
-        CSectioned(title, sections, current, history, modifier, area, subtitle, onBack, lead, headIcon, art, actions, hints, overlay, onPad)
+        CSectioned(title, sections, current, history, modifier, area, subtitle, onBack, lead, headIcon, art, actions, hints, overlay, onPad, portraitPage)
         return
     }
     val c = Xd.colors
     BoxWithConstraints(modifier.fillMaxSize().xdBackdrop(c)) {
-        val portrait = maxHeight > maxWidth
+        val portrait = portraitPage ?: XdLayout.phonePortrait(maxWidth.value, maxHeight.value)
         if (portrait) {
             val stripScroll = rememberScrollState()
             Column(Modifier.fillMaxSize()) {
@@ -565,7 +548,7 @@ fun XdSectionedScreen(
                     // what the chosen one holds on a dark-grey right side.
                     val metro = XdSkin.x360
                     Row(Modifier.fillMaxSize()) {
-                        Column((if (metro) Modifier.weight(0.4f).background(Color(0xFFF8F9F8)) else Modifier.width(sideWidth).background(c.s1.copy(alpha = 0.45f)))
+                        Column((if (metro) Modifier.weight(0.4f).background(MetroPaper) else Modifier.width(sideWidth).background(c.s1.copy(alpha = 0.45f)))
                             .fillMaxHeight().verticalScrollFade(sideScroll).verticalScroll(sideScroll)
                             .padding(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 14.dp), verticalArrangement = Arrangement.spacedBy(if (metro) 1.dp else 2.dp)) {
                             var lastGroup: String? = null
@@ -614,7 +597,7 @@ private fun SecNavItem(s: XdSection, selected: Boolean, onSelect: (String) -> Un
     // Metro lists: the chosen line filled with the green, its words white.
     val metro = XdSkin.x360
     val bg = when {
-        selected && metro -> c.acc
+        selected && metro -> c.accFill
         selected -> c.acc.copy(alpha = 0.14f).compositeOver(c.solid(c.s2))
         pressed -> c.s2
         else -> Color.Transparent
@@ -640,7 +623,7 @@ private fun SecNavItem(s: XdSection, selected: Boolean, onSelect: (String) -> Un
             maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = if (compact) Modifier else Modifier.weight(1f))
         when {
             s.goTo != null -> Icon(XdIcons.chevR, null, Modifier.size(14.dp), tint = if (on) c.onAcc else c.fg3)
-            s.badge != null -> Text(s.badge, style = XdText.monoNum.copy(fontSize = 10.5.sp), color = if (on) c.onAcc else c.acc)
+            s.badge != null -> Text(s.badge, style = XdText.monoNum.copy(fontSize = 10.5.sp), color = if (on) c.onAcc else c.accText)
         }
     }
 }
@@ -713,7 +696,7 @@ fun XdSingleScreen(
         return
     }
     BoxWithConstraints(modifier.fillMaxSize().xdBackdrop(c)) {
-        val portrait = maxHeight > maxWidth
+        val portrait = XdLayout.phonePortrait(maxWidth.value, maxHeight.value)
         val body: @Composable (Modifier) -> Unit = { m ->
             Column(
                 m.windowInsetsPadding(
@@ -746,7 +729,7 @@ fun XdSingleScreen(
 val LocalSideFits = staticCompositionLocalOf { false }
 
 /**
- * The body of a [XdSingleScreen]. In the Xbox 360 Experience, in landscape, a screen that gives a
+ * The body of a [XdSingleScreen]. In the Xbox 360 Experience, in landscape or on a tablet, a screen that gives a
  * [side] is laid out as the console laid its pages: a white left side with a green tile of the
  * screen's icon and the side's items, a grey right side with the content (its boxes in the lighter
  * grey). Otherwise one column, the side's items first.
@@ -769,15 +752,17 @@ private fun SingleBody(
         }
         content()
     }
+    // An upright tablet has the width for the two sides too.
+    val tablet = LocalConfiguration.current.screenWidthDp >= XdLayout.COMPACT_WIDTH_DP
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        if (XdSkin.x360 && side != null && maxWidth > maxHeight) {
+        if (XdSkin.x360 && side != null && (tablet || maxWidth > maxHeight)) {
             val c = Xd.colors
             Row(Modifier.fillMaxSize()) {
                 val left = Modifier.weight(sideWeight).fillMaxHeight()
                 val right = Modifier.weight(1f - sideWeight).fillMaxHeight()
                 val sideScroll = rememberScrollState()
                 Column(
-                    left.background(Color(0xFFF8F9F8)).then(if (sideFits) Modifier else Modifier.verticalScroll(sideScroll))
+                    left.background(MetroPaper).then(if (sideFits) Modifier else Modifier.verticalScroll(sideScroll))
                         .padding(start = pad.calculateStartPadding(androidx.compose.ui.unit.LayoutDirection.Ltr), end = 14.dp, top = 16.dp, bottom = 18.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
@@ -831,43 +816,92 @@ fun defaultHints(sections: Boolean, onMenu: (() -> Unit)? = null, showMenu: Bool
     return list
 }
 
+/** What the hints of a Metro page stand on: dark enough for white words over the lightest band of the floor. */
+val MetroFootShade = MetroFloorFoot.copy(alpha = 0.8f)
+
+/** [MetroFootShade] under the hints, fading in just above them and running past the bar's edges, below the system bars. */
+private fun Modifier.metroFootShade(): Modifier = drawBehind {
+    val fade = 14.dp.toPx()
+    drawRect(
+        Brush.verticalGradient(listOf(MetroFootShade.copy(alpha = 0f), MetroFootShade), startY = -fade, endY = 0f),
+        topLeft = Offset(-size.width, -fade), size = Size(size.width * 3f, size.height * 3f + fade),
+    )
+}
+
 /** Rows LT/RT move the focus by: about a screen of list rows. */
 private const val PAGE_STEPS = 6
 
-/** The hints bar along the bottom of controller screens. */
+/** The hints bar along the bottom of controller screens. Where they do not all fit, the least useful ones are left out whole ([hintsThatFit]). */
 @Composable
 fun CHints(hints: List<XdHint>, modifier: Modifier = Modifier, trailing: String? = null, scrim: Boolean = true, height: Dp = 42.dp) {
     val c = Xd.colors
     // A slim bar (a panel's foot) takes smaller glyphs and type.
     val slim = height < 36.dp
+    val onFloor = scrim && XdSkin.x360
     // The Xbox 360 Experience calls the menu button by the pad's name for it.
     val menuLabel = stringResource(R.string.xd_hint_menu)
     val startLabel = stringResource(R.string.xd_hint_start)
-    val scroll = rememberScrollState()
-    Row(
+    // Set by the layout below, read when the focus moves: a hint left out takes no focus either.
+    val kept = remember(hints.size) { BooleanArray(hints.size) { true } }
+    FitRow(
+        hints.map { hintRank(it.buttons) } + listOfNotNull(trailing?.let { TRAILING_RANK }),
+        gap = if (slim) 16.dp else 14.dp,
         modifier.fillMaxWidth().heightIn(min = height)
             // [scrim] false: inside a panel, which has its own background and padding.
-            .then(if (scrim && !XdSkin.x360) Modifier.background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.65f)))) else Modifier)
-            .horizontalScrollFade(scroll)
-            .horizontalScroll(scroll).padding(horizontal = if (scrim) 20.dp else 0.dp, vertical = if (slim) 0.dp else 3.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(if (slim) 16.dp else 14.dp),
+            .then(when {
+                onFloor -> Modifier.metroFootShade()
+                scrim -> Modifier.background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.65f))))
+                else -> Modifier
+            })
+            .padding(horizontal = if (scrim) 20.dp else 0.dp, vertical = if (slim) 0.dp else 3.dp),
+        kept, trailing = trailing != null,
     ) {
-        for (h in hints) {
+        hints.forEachIndexed { i, h ->
             Row(
                 // Not clipped in the Xbox 360 Experience: its corners are square anyway, and the clip cut the glyphs' shadows off at a box.
                 (if (XdSkin.x360) Modifier else Modifier.clip(xdRound(8.dp)))
+                    .focusProperties { if (!kept[i]) canFocus = false }
                     .heightIn(min = if (slim) 0.dp else 36.dp)
                     .then(if (h.onClick != null) Modifier.clickable(role = Role.Button, onClick = h.onClick).padding(horizontal = 6.dp) else Modifier),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp),
             ) {
                 for (b in h.buttons.split('/')) ButtonGlyph(b, if (slim) 19.dp else 22.dp)
                 val label = if (XdSkin.x360 && h.buttons == "\u2261" && h.label == menuLabel) startLabel else h.label
-                Text(xdHeading(label), style = XdText.labelSm.copy(fontSize = if (slim) 11.5.sp else 12.5.sp), color = c.fg2, maxLines = 1)
+                Text(xdHeading(label), style = XdText.labelSm.copy(fontSize = if (slim) 11.5.sp else 12.5.sp), color = if (onFloor) c.fg else c.fg2, maxLines = 1,
+                    overflow = TextOverflow.Ellipsis)
             }
         }
-        if (trailing != null) {
-            Spacer(Modifier.weight(1f))
-            Text(trailing, style = XdText.small, color = c.fg3, maxLines = 1)
+        if (trailing != null) Text(trailing, style = XdText.small, color = if (onFloor) c.fg else c.fg3, maxLines = 1)
+    }
+}
+
+/** What stands at the end of the bar goes before any hint. */
+private const val TRAILING_RANK = 9
+
+/**
+ * A row that leaves out whole what does not fit, by [ranks] ([hintsThatFit]), in the children's order. [kept] is told which stay;
+ * [trailing] puts the last child at the far end.
+ */
+@Composable
+internal fun FitRow(
+    ranks: List<Int>, gap: Dp, modifier: Modifier = Modifier, kept: BooleanArray? = null, trailing: Boolean = false, content: @Composable () -> Unit,
+) = Layout(content, modifier) { items, constraints ->
+    val room = constraints.maxWidth
+    val space = gap.roundToPx()
+    val widths = items.map { it.maxIntrinsicWidth(constraints.maxHeight) }
+    val fit = hintsThatFit(widths, ranks, space, room)
+    kept?.let { for (i in it.indices) it[i] = fit[i] }
+    val on = items.indices.filter { fit[it] }
+    val gaps = space * (on.size - 1).coerceAtLeast(0)
+    // What always stays can be too wide too (a big font): it shares the row, and its words end in an ellipsis.
+    val share = if (on.sumOf { widths[it] } + gaps > room) ((room - gaps) / on.size).coerceAtLeast(0) else room
+    val placed = on.map { it to items[it].measure(Constraints(maxWidth = share, maxHeight = constraints.maxHeight)) }
+    val tall = maxOf(constraints.minHeight, placed.maxOfOrNull { it.second.height } ?: 0)
+    layout(room, tall) {
+        var x = 0
+        for ((i, p) in placed) {
+            p.placeRelative(if (trailing && i == items.lastIndex) room - p.width else x, (tall - p.height) / 2)
+            x += p.width + space
         }
     }
 }
@@ -1204,7 +1238,7 @@ fun CHead(
             if (metro) Text(if (lead == null) title.lowercase(Locale.getDefault()) else title, style = XdText.page.copy(fontSize = 28.sp), color = c.fg,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
             else Text(title, style = XdText.h1.copy(fontSize = 19.sp), color = c.fg, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            if (subtitle != null) Text(subtitle, style = XdText.small, color = c.fg3, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (subtitle != null) Text(subtitle, style = XdText.small, color = if (metro) c.fg else c.fg3, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
         if (actions != null) Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically, content = actions)
     }
@@ -1281,6 +1315,7 @@ private fun CSectioned(
     hints: List<XdHint>?,
     overlay: (@Composable BoxScope.() -> Unit)?,
     onPad: ((PadButton) -> Boolean)?,
+    portraitPage: Boolean?,
 ) {
     val c = Xd.colors
     val onSelect: (String) -> Unit = history::pick
@@ -1296,7 +1331,7 @@ private fun CSectioned(
         shoulder(d)
     }, onPad = onPad, overlay = overlay, area = area) { _ ->
         BoxWithConstraints(Modifier.fillMaxSize()) {
-            val portrait = maxHeight > maxWidth
+            val portrait = portraitPage ?: XdLayout.phonePortrait(maxWidth.value, maxHeight.value)
             val menuItem: @Composable (XdSection) -> Unit = { s -> CMenuItem(s, s.id == current?.id, onSelect, requesters.getValue(s.id), portrait) }
             if (portrait) {
                 val stripScroll = rememberScrollState()
@@ -1323,7 +1358,7 @@ private fun CSectioned(
                     XdPanel(Modifier.weight(1f).fillMaxWidth().padding(top = 2.dp)) {
                         val c = Xd.colors
                         Row(Modifier.fillMaxSize()) {
-                            Column(Modifier.weight(0.44f).fillMaxHeight().background(Color(0xFFF8F9F8))) {
+                            Column(Modifier.weight(0.44f).fillMaxHeight().background(MetroPaper)) {
                         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(start = 14.dp, end = 10.dp, top = 2.dp, bottom = 12.dp),
                                 verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                 var lastGroup: String? = null
@@ -1409,7 +1444,7 @@ private fun CMenuItem(s: XdSection, selected: Boolean, onSelect: (String) -> Uni
             .focusMoveSound()
             .heightIn(min = if (portrait) 40.dp else 46.dp)
             .clip(shape)
-            .background(when { focused -> c.acc; selected -> if (XdSkin.x360) c.s3 else Color.White.copy(alpha = 0.13f); else -> Color.Transparent })
+            .background(when { focused -> c.accFill; selected -> if (XdSkin.x360) c.s3 else Color.White.copy(alpha = 0.13f); else -> Color.Transparent })
             .then(if (selected && !focused && !XdSkin.x360) Modifier.border(1.dp, c.line2, shape) else Modifier)
             .clickable(role = Role.Tab) { select?.invoke(); s.goTo?.invoke() ?: onSelect(s.id) }
             .semantics { this.selected = selected }
@@ -1423,7 +1458,7 @@ private fun CMenuItem(s: XdSection, selected: Boolean, onSelect: (String) -> Uni
             overflow = TextOverflow.Ellipsis, modifier = if (portrait) Modifier else Modifier.weight(1f))
         when {
             s.goTo != null -> Icon(XdIcons.chevR, null, Modifier.size(14.dp), tint = if (focused) c.onAcc else c.fg3)
-            s.badge != null -> Text(s.badge, style = XdText.monoNum, color = if (focused) c.onAcc else c.acc)
+            s.badge != null -> Text(s.badge, style = XdText.monoNum, color = if (focused) c.onAcc else c.accText)
         }
     }
 }
@@ -1780,16 +1815,16 @@ private fun X360StartLine(entry: GuideEntry, modifier: Modifier, onClick: () -> 
             .onFocusChanged { focused = it.isFocused }.focusMoveSound()
             .background(if (focused) X360Colors.green else Color.Transparent)
             .then(if (focused) Modifier else Modifier.drawBehind {
-                drawLine(Color(0x24000000), Offset(0f, size.height - 1f), Offset(size.width, size.height - 1f), 1f)
+                drawLine(MetroHairline, Offset(0f, size.height - 1f), Offset(size.width, size.height - 1f), 1f)
             })
             .clickable(role = Role.Button) { select?.invoke(); onClick() }
-            .padding(horizontal = 14.dp),
+            .padding(horizontal = 14.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        Icon(entry.icon, null, Modifier.size(22.dp), tint = if (focused) Color.White else Color(0xFF4A4F4D))
+        Icon(entry.icon, null, Modifier.size(22.dp), tint = if (focused) Color.White else MetroIconInk)
         Text(
-            stringResource(entry.label).capitalized(), style = x360Style(18.dp, if (focused) FontWeight.SemiBold else FontWeight.Normal),
-            color = ink, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+            stringResource(entry.label).capitalized(), style = x360Style(18.dp, if (focused) FontWeight.SemiBold else FontWeight.Normal, X360_LIST_FONT_SCALE),
+            color = ink, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
         )
     }
 }
@@ -1811,7 +1846,7 @@ private fun GuideItem(
     LaunchedEffect(focused) { if (focused) { withFrameNanos { }; inView.bringIntoView() } }
     val shape = xdRound(XdRadius.md)
     val bg = when {
-        focused -> c.acc
+        focused -> c.accFill
         active -> c.acc.copy(alpha = 0.14f)
         pressed -> c.s2
         else -> Color.Transparent

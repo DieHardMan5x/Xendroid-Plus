@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Why a game did not open: one sentence and one fix per known cause (LaunchFailureScreen). -->
+    <string name="launch_fail_stock_adreno">The phone\'s own GPU driver may be the problem.</string>
+    <string name="launch_fail_custom_driver">The installed GPU driver may be the problem.</string>
+    <string name="launch_fail_high_resolution">The higher resolution may need more memory than this phone has.</string>
+    <string name="launch_fail_shader_cache">The saved shader cache may be damaged or from another driver.</string>
+    <string name="launch_fail_patches">An active patch may stop this game from starting.</string>
+    <string name="launch_fail_overrides">This game\'s settings differ from the recommended profile.</string>
+    <string name="launch_fail_use_turnip">Use the installed Turnip</string>
+    <string name="launch_fail_open_drivers">Open Drivers</string>
+    <string name="launch_fail_one_x">Try at 1x</string>
+    <string name="launch_fail_restore">Restore recommended settings</string>
+    <string name="launch_fail_no_patches">Try without patches</string>
+    <string name="launch_fail_once_note">These fixes hold for the next start only. Your settings stay as they are.</string>
+    <string name="launch_fail_restore_note">Restoring keeps a copy, so you can undo it in the game\'s settings.</string>
+    <string name="launch_fail_show_log">View the last lines</string>
+    <string name="launch_fail_hide_log">Hide the last lines</string>
+</resources>

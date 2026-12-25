@@ -84,6 +84,9 @@ import xendroid.compose.ui.design.Xd
 import xendroid.compose.ui.design.XdArea
 import xendroid.compose.ui.design.XdButton
 import xendroid.compose.ui.design.XdButtonKind
+import xendroid.compose.ui.design.XdChip
+import xendroid.compose.ui.design.XdChipRow
+import xendroid.compose.ui.design.XdSelect
 import xendroid.compose.ui.design.XdEmpty
 import xendroid.compose.ui.design.XdHint
 import xendroid.compose.ui.design.XdIconButton
@@ -92,6 +95,7 @@ import xendroid.compose.ui.design.XdMotion
 import xendroid.compose.ui.design.XdSearchField
 import xendroid.compose.ui.design.XdSheet
 import xendroid.compose.ui.design.XdStatusPill
+import xendroid.compose.ui.design.XdLayout
 import xendroid.compose.ui.design.XdText
 import xendroid.compose.ui.design.GameCover
 import xendroid.compose.ui.design.focusRing
@@ -101,9 +105,18 @@ import xendroid.compose.ui.design.rememberReducedMotion
 import kotlin.math.abs
 import xendroid.compose.ui.design.xdRound
 
-/** The controller tabs: recents, favourites, everything, then each collection. */
-fun controllerTabs(data: LibraryData): List<LibraryFilter> =
-    listOf(LibraryFilter.Recent, LibraryFilter.Favorites, LibraryFilter.All) + data.collections.map { LibraryFilter.Collection(it.name) }
+/**
+ * The controller tabs: recents, favourites, everything, "online" while there are rooms, then each
+ * collection. A format or rating picked in the search sheet ([current]) gets a tab of its own.
+ */
+fun controllerTabs(data: LibraryData, current: LibraryFilter = LibraryFilter.All): List<LibraryFilter> = buildList {
+    add(LibraryFilter.Recent)
+    add(LibraryFilter.Favorites)
+    add(LibraryFilter.All)
+    if (data.showsOnline(current)) add(LibraryFilter.OnlineNow)
+    addAll(data.collections.map { LibraryFilter.Collection(it.name) })
+    if (current is LibraryFilter.Format || current is LibraryFilter.Compat) add(current)
+}
 
 @Composable
 private fun tabTitle(f: LibraryFilter): String = when (f) {
@@ -112,6 +125,8 @@ private fun tabTitle(f: LibraryFilter): String = when (f) {
     LibraryFilter.All -> stringResource(R.string.xd_lib_all)
     is LibraryFilter.Collection -> f.name
     is LibraryFilter.Format -> formatLabel(f.format)
+    LibraryFilter.OnlineNow -> stringResource(R.string.xd_lib_online)
+    is LibraryFilter.Compat -> compatShortText(f.tier)
 }
 
 /**
@@ -136,12 +151,11 @@ fun LibraryController(
     gamertag: String?,
     preparing: Boolean,
     onMenu: (() -> Unit)? = null,
+    onSort: (LibrarySort) -> Unit = {},
 ) {
-    val tabs = controllerTabs(data)
+    val tabs = controllerTabs(data, tab)
     val current = tabs.firstOrNull { it == tab } ?: LibraryFilter.All
-    val games = remember(data, current) {
-        data.shown(current, "").let { if (current == LibraryFilter.All) data.sorted(it, LibrarySort.NAME_ASC) else it }
-    }
+    val games = rememberShown(data, current, "").orEmpty()
     val index = games.indexOfFirst { it.stableId == focusedId }.coerceAtLeast(0)
     val game = games.getOrNull(index)
     val art = game?.let(artOf)
@@ -183,6 +197,7 @@ fun LibraryController(
         ) { openGuide ->
             BoxWithConstraints(Modifier.fillMaxSize()) {
                 val portrait = maxHeight > maxWidth
+                val phone = XdLayout.phonePortrait(maxWidth.value, maxHeight.value)
                 Column(Modifier.fillMaxSize()) {
                     val tabScroll = rememberScrollState()
                     val guideDesc = stringResource(R.string.xd_hint_menu)
@@ -212,7 +227,7 @@ fun LibraryController(
                             Box(Modifier.size(28.dp).clip(CircleShape).background(c.s3), contentAlignment = Alignment.Center) {
                                 Icon(XdIcons.user, null, Modifier.size(16.dp), tint = c.fg2)
                             }
-                            if (!portrait) Text(gamertag ?: nav.gamertag.orEmpty(), style = XdText.labelSm, color = c.fg2, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            if (!phone) Text(gamertag ?: nav.gamertag.orEmpty(), style = XdText.labelSm, color = c.fg2, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                     BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
@@ -257,9 +272,9 @@ fun LibraryController(
         }
     }
     LaunchedEffect(current, games.isNotEmpty()) { if (games.isNotEmpty()) runCatching { carousel.requestFocus() } }
-    if (searching) SearchSheet(data, artOf, onDismiss = { searching = false }) { g ->
+    if (searching) SearchSheet(data, artOf, onDismiss = { searching = false }, onTab = onTab, onSort = onSort) { g, filter ->
         searching = false
-        onTab(LibraryFilter.All)
+        onTab(filter)
         onFocusedId(g.stableId)
     }
 }
@@ -421,18 +436,40 @@ private fun GameInfo(
     }
 }
 
+/** Search, filter and order in one sheet; a filter or order picked here is applied to the library at once. */
 @Composable
-private fun SearchSheet(data: LibraryData, artOf: (Game) -> CoverArt, onDismiss: () -> Unit, onPick: (Game) -> Unit) {
+private fun SearchSheet(
+    data: LibraryData,
+    artOf: (Game) -> CoverArt,
+    onDismiss: () -> Unit,
+    onTab: (LibraryFilter) -> Unit,
+    onSort: (LibrarySort) -> Unit,
+    onPick: (Game, LibraryFilter) -> Unit,
+) {
     var query by remember { mutableStateOf("") }
-    val shown = remember(data, query) { data.shown(LibraryFilter.All, query) }
+    var filter by remember { mutableStateOf<LibraryFilter>(LibraryFilter.All) }
+    val shown = rememberShown(data, filter, query)
+    val apply: (LibraryFilter) -> Unit = { filter = it; onTab(it) }
     XdSheet(onDismiss = onDismiss, title = stringResource(R.string.xd_lib_search_title), wide = true) {
         XdSearchField(query, { query = it }, stringResource(R.string.lib_search), Modifier.fillMaxWidth())
-        if (shown.isEmpty()) XdEmpty(stringResource(R.string.lib_no_match))
+        XdChipRow {
+            XdChip(stringResource(R.string.xd_lib_all), filter == LibraryFilter.All, { apply(LibraryFilter.All) })
+            XdChip(stringResource(R.string.lib_favorites), filter == LibraryFilter.Favorites, { apply(LibraryFilter.Favorites) })
+            if (data.showsOnline(filter)) XdChip(stringResource(R.string.xd_lib_online), filter == LibraryFilter.OnlineNow,
+                { apply(LibraryFilter.OnlineNow) })
+            if (data.formats.size > 1) for (fmt in data.formats) {
+                XdChip(formatLabel(fmt), filter == LibraryFilter.Format(fmt), { apply(LibraryFilter.Format(fmt)) })
+            }
+            if (data.compat.isNotEmpty()) CompatSelect(filter, apply)
+            XdSelect(LibrarySort.entries.map { it to sortText(it) }, data.sort, onSort)
+        }
+        if (shown == null) Unit
+        else if (shown.isEmpty()) XdEmpty(stringResource(R.string.lib_no_match))
         else LazyVerticalGrid(GridCells.Adaptive(86.dp), Modifier.fillMaxWidth().heightIn(max = 420.dp),
             contentPadding = PaddingValues(0.dp), verticalArrangement = Arrangement.spacedBy(12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             items(shown, key = { it.stableId }) { g ->
                 val art = artOf(g)
-                Column(Modifier.clip(xdRound(8.dp)).clickable { onPick(g) }, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Column(Modifier.clip(xdRound(8.dp)).clickable { onPick(g, filter) }, verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     GameCover(art.model, g.name, art.smart, favorite = data.favorite(g), liveCount = data.liveCount(g))
                     Text(g.name, style = XdText.tiny.copy(fontSize = 11.5.sp), color = Xd.colors.fg, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }

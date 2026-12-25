@@ -12,6 +12,8 @@ import java.io.File
 object Phone {
     const val LAND = "pt-rBR-w914dp-h411dp-land-night-hdpi"
     const val PORT = "pt-rBR-w411dp-h914dp-port-night-hdpi"
+    /** Not a phone: a 10-inch tablet held upright. */
+    const val TABLET = "pt-rBR-w800dp-h1280dp-port-night-hdpi"
 }
 
 /**

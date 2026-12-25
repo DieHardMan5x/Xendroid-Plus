@@ -73,6 +73,13 @@ class SettingsProfileStore(
         return record
     }
 
+    /** Undo of a [recordApplied]: the record that was there before it, or none. */
+    fun putBack(titleId: String, before: AppliedProfile?) {
+        if (before == null) return clearApplied(titleId)
+        val file = record(titleId)
+        withDirectoryLock(recordsDir) { ArchiveFiles.atomicText(file, json.encodeToString(AppliedProfile.serializer(), before)) }
+    }
+
     fun clearApplied(titleId: String) {
         val file = record(titleId)
         withDirectoryLock(recordsDir) { file.delete() }

@@ -91,6 +91,8 @@ fun GamepadOverlay(
     style: ControlStyle = ControlStyle.MODERN,
     /** Button glyph labels: Auto (VID/PID), Xbox, PlayStation, or Nintendo. */
     glyphStyle: ButtonGlyphStyle = LocalButtonGlyphStyle.current,
+    /** [opacity] at rest, without the auto-hide fade: scales the controls with their own opacity. */
+    fullOpacity: Float = opacity,
 ) {
     val resolvedGlyphStyle = remember(glyphStyle) { ButtonGlyphs.resolve(glyphStyle) }
     // Create the emitter ONCE. The host's onKeyEvent lambda is unstable (captures the
@@ -332,7 +334,7 @@ fun GamepadOverlay(
             if (adaptiveSticks && !editMode && c is OnScreenControl.AnalogStick && stickOrigins[c.id] == null) continue
             if (!c.visible) drawHiddenMark(c, sizePx, density)
             drawControl(
-                c, if (c.visible) opacity else opacity * 0.3f, contrastNow, sizePx, density, drawCache,
+                c, if (c.visible) ControlOpacity.drawn(c.opacity, opacity, fullOpacity) else opacity * 0.3f, contrastNow, sizePx, density, drawCache,
                 pressed = claims.containsValue(c.id),
                 dpadDirs = if (c is OnScreenControl.Dpad) dpadState[c.id] ?: emptySet() else emptySet(),
                 activePos = activePos(c.id),

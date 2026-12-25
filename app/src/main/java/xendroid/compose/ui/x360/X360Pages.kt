@@ -169,7 +169,10 @@ internal fun x360Pages(
             a.links.onOpenProfiles()
         },
         action("social:phone", X360Cell(0, 1), s(R.string.x360_phone), XdIcons.phone) { a.links.onOpenPhoneController() },
-        action("social:controls", X360Cell(0, 2), controls, XdIcons.controller) { a.links.onOpenControls() },
+        action("social:multiplayer", X360Cell(0, 2), s(R.string.x360_live_hub), XdIcons.wifi,
+            detail = data.openRooms.let { n ->
+                if (n > 0) res.getQuantityString(R.plurals.x360_open_rooms, n, n) else s(R.string.x360_no_rooms)
+            }) { a.links.onOpenMultiplayer(null) },
         // The player is the last stop of the page and has no tile of its own: it stands on the floor, and
         // the selection lifts it. A opens the profiles, X the settings where its avatar is chosen, and a
         // touch only selects it first, so a stray one never leaves the page.

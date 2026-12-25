@@ -302,7 +302,7 @@ private fun NameBox(m: X360Metrics, value: String, placeholder: String, focused:
                 if (focused) m.px(3f).coerceAtLeast(2.dp) else 1.dp,
                 if (focused) Color.White else Color(0x40000000),
             )
-            .x360Tap(onOpen)
+            .x360Tap(tap = onOpen)
             .padding(horizontal = m.px(14f)),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(m.px(12f)),

@@ -546,10 +546,8 @@
     <string name="sv_publishing">Copying verified backup to the selected provider…</string>
     <string name="sv_published">Backup verified in the selected folder: %1$s</string>
     <string name="sv_backing_up">Backing up saves…</string>
-    <string name="sv_write_failed">Cannot write backup document</string>
     <string name="sv_backed_up">Backup created with original XUIDs and save headers.</string>
     <string name="sv_validating">Validating backup…</string>
-    <string name="sv_read_failed">Cannot read backup document</string>
     <string name="sv_restoring">Restoring saves…</string>
     <string name="sv_restored">Saves restored. Original directories were retained in %1$s for recovery.</string>
     <string name="ci_corrupt">The package is corrupt or unsupported.</string>

@@ -75,6 +75,7 @@ import xendroid.compose.ui.design.XdText
 import xendroid.compose.ui.design.focusRing
 import xendroid.compose.ui.profile.ProfileAvatar
 import xendroid.compose.ui.design.xdRound
+import xendroid.compose.ui.design.xdToggleRow
 
 object SavesSections {
     const val HERE = "here"
@@ -98,6 +99,14 @@ fun SaveManagerScreen(vm: SaveManagerViewModel, gameName: String, onBack: () -> 
     val operation by vm.operation.collectAsStateWithLifecycle()
     var includeProfiles by rememberSaveable { mutableStateOf(true) }
     var selectedIds by rememberSaveable { mutableStateOf(listOf<String>()) }
+    // Every profile with saves starts marked, once: a later refresh keeps the user's choice.
+    var preselected by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(profiles) {
+        if (!preselected && profiles.isNotEmpty()) {
+            selectedIds = profiles.map { it.xuid }
+            preselected = true
+        }
+    }
     var opened by rememberSaveable { mutableStateOf(listOf<String>()) }
     var overwriteProfiles by rememberSaveable { mutableStateOf(false) }
     var section by rememberSaveable { mutableStateOf(initialSection ?: SavesSections.HERE) }
@@ -162,8 +171,9 @@ fun SaveManagerScreen(vm: SaveManagerViewModel, gameName: String, onBack: () -> 
                     }
                 }
                 if (folder != null) {
-                    XdSheetOption(stringResource(R.string.xd_sv_auto), subtitle = stringResource(R.string.xd_sv_auto_desc)) {
-                        XdSwitch(syncAutomatic, { syncAutomatic = it; BackupSync.setAutomatic(context, vm.titleId, it) }, enabled = !busy)
+                    XdSheetOption(stringResource(R.string.xd_sv_auto), subtitle = stringResource(R.string.xd_sv_auto_desc),
+                        modifier = Modifier.xdToggleRow(syncAutomatic, { syncAutomatic = it; BackupSync.setAutomatic(context, vm.titleId, it) }, !busy)) {
+                        XdSwitch(syncAutomatic, null, enabled = !busy)
                     }
                     XdCard(Modifier.fillMaxWidth(), title = stringResource(R.string.xd_sv_backups), icon = XdIcons.layers,
                         trailing = remoteBackups?.size?.toString()) {
@@ -221,7 +231,8 @@ fun SaveManagerScreen(vm: SaveManagerViewModel, gameName: String, onBack: () -> 
                     if (manifest.scopes.any { it.startsWith("mu/") })
                         Text(stringResource(R.string.xd_sv_restore_memory_unit), style = XdText.body, color = Xd.colors.fg2)
                 }
-                XdSheetOption(stringResource(R.string.sv_replace_profiles)) { XdSwitch(overwriteProfiles, { overwriteProfiles = it }) }
+                XdSheetOption(stringResource(R.string.sv_replace_profiles),
+                    modifier = Modifier.xdToggleRow(overwriteProfiles, { overwriteProfiles = it })) { XdSwitch(overwriteProfiles, null) }
             }
         }
         else -> Unit
