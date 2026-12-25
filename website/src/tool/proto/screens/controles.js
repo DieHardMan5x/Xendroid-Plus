@@ -142,7 +142,7 @@ function ctlPhonesHTML() {
   return `<div class="grid2">
     <section class="card" data-note="pchelp"><h3>${ic('phone', 15)} Este telefone como controle</h3><p style="font-size:13.5px">Para jogar num jogo aberto em outro telefone, na mesma rede Wi-Fi ou no mesmo ponto de acesso. Este telefone vira um controle de toque e entra como P2–P4.</p><div class="row"><button class="btn sm primary" data-act="go" data-v="phonepad" data-k="ph-open">Usar este telefone como controle</button></div></section>
     <section class="card"><h3>${ic('wifi', 15)} Telefones jogando aqui</h3><p style="font-size:13.5px">Com um jogo aberto: menu do jogo → Controles → Telefones como controle. Aparecem o endereço e o código de 6 dígitos para digitar no outro telefone.</p><dl class="kv"><dt>Rede agora</dt><dd>Wi-Fi · 192.168.0.12 (exemplo)</dd></dl></section>
-    <section class="card span2"><p class="note">O jogo só escuta na rede local dele, nunca na internet, e cada vez que é ligado usa um endereço e um código novos. Dez códigos errados travam o pareamento até os telefones como controle serem desligados e ligados de novo.</p></section>
+    <section class="card span2"><p class="note">Só na rede local, com um código novo a cada vez. Dez códigos errados travam o pareamento.</p></section>
   </div>`;
 }
 action('pad-rumble', el => { const p = PADS.find(x => x.id === el.dataset.p); p.rumble = el.dataset.v || null; toast(`${p.name}: vibração ${p.rumble ? RUMBLE_T[p.rumble].toLowerCase() : 'padrão'}`); });
@@ -475,7 +475,7 @@ screen('padtest', {
   render() {
     const devs = ptDevices();
     const body = () => `<div class="stack">
-      <div class="pt-intro" data-note="ptleave"><span data-note="ptsim"></span>${ic('info', 18)}<p class="note">Aperte todos os botões e mova todos os analógicos. O que você aperta aqui não chega a nenhum jogo. Segure B por um segundo, ou use Voltar, para sair. Num jogo, os controles pegam os jogadores na ordem do primeiro botão apertado.</p></div>
+      <div class="pt-intro" data-note="ptleave"><span data-note="ptsim"></span>${ic('info', 18)}<p class="note">Teste botões e analógicos; nada chega ao jogo. Segure B ou use Voltar para sair.</p></div>
       ${devs.length ? devs.map(ptCardHTML).join('') : `<section class="card"><p style="font-size:14px">${PT.src === 'real' ? 'Nenhum controle visto pelo navegador. Conecte um e aperte um botão.' : 'Nenhum controle conectado. Pareie um por Bluetooth ou ligue pelo cabo.'}</p></section>`}
       ${PT.src === 'demo' ? `<section class="card"><h3>${ic('timeline', 15)} Conexões</h3><ul class="pt-ev">${PAD_EVENTS.map(([n, k]) => `<li>${esc(n)}: ${k}</li>`).join('')}</ul></section>` : ''}
     </div>`;
@@ -495,7 +495,7 @@ const PC_ERR = { code: 'Código errado', full: 'Todas as vagas de jogador estão
 function pcFormHTML(v) {
   const busy = PC.state === 'connecting', D = busy ? ' disabled' : '';
   return `<div class="pc">
-    <p class="note span2">No telefone que roda o jogo: abra o menu dele (Voltar), Controles → Telefones como controle. Digite o endereço e o código que ele mostra. Os dois telefones precisam estar no mesmo Wi-Fi ou ponto de acesso. Este telefone joga como P2, P3 ou P4 com o controle de toque. Experimental.</p>
+    <p class="note span2">No telefone do jogo: menu → Controles → Telefones como controle. Use o mesmo Wi-Fi.</p>
     <section class="card" data-note="pcform">
       <label class="fld">Endereço do jogo (IP:porta)<input class="txt" id="pc-addr" type="text" inputmode="decimal" placeholder="192.168.1.20:41234" value="${esc(PC.addr)}" data-k="pc-addr" autocomplete="off" spellcheck="false"${D}></label>
       <label class="fld">Código (6 dígitos)<input class="txt pc-code" id="pc-code" type="text" inputmode="numeric" maxlength="6" placeholder="000000" value="${esc(PC.code)}" data-k="pc-code" autocomplete="one-time-code"${D}></label>
@@ -504,7 +504,7 @@ function pcFormHTML(v) {
       ${PC.err ? `<p class="errline" data-note="pcerr">${ic('warn', 15)} ${esc(PC.err)}</p>` : ''}
       ${busy ? `<div class="row"><span class="spin" style="display:inline-grid">${ic('refresh', 18)}</span><b>Conectando…</b><span class="sp"></span><button class="btn sm ghost" data-act="pc-cancel" data-k="pc-cancel">Cancelar</button></div>` : `<button class="btn primary wide" data-act="pc-connect" data-k="pc-go"${PC.addr && PC.code ? '' : ''}>Conectar</button>`}
     </section>
-    <p class="note span2">O jogo só escuta na rede local dele, nunca na internet. Dez códigos errados travam o pareamento até os telefones como controle serem desligados e ligados de novo lá (um código novo).</p>
+    <p class="note span2">Só rede local. Dez códigos errados travam o pareamento até desligar e ligar de novo.</p>
   </div>`;
 }
 function pcPlayHTML() {

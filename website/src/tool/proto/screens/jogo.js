@@ -125,12 +125,12 @@ function igRows(g) {
       ]],
       ['Geração de quadros', [
         { id: 'winfg', kind: 'toggle', t: 'Win-FG 2×', badge: 'experimental', note: 'fg' },
-        { id: 'fgPreset', kind: 'cycle', t: 'Predefinição do Win-FG', vals: FG_PRESETS },
+        { id: 'fgPreset', kind: 'cycle', t: 'Predefinição do Win-FG', vals: FG_PRESETS, hidden: !IG.winfg },
         { id: 'lsfg', kind: 'toggle', t: 'LSFG nativo', disabled: !IG.lsfgReady, sub: IG.lsfgReady ? 'Com o seu Lossless.dll, convertido neste aparelho' : 'Importe o seu Lossless.dll em Mais opções' },
-        { id: 'lsfgMul', kind: 'cycle', t: 'Multiplicador LSFG', vals: ['2×', '3×', '4×'], from: 2, adv: 1, badge: 'experimental' },
-        { id: 'lsfgTarget', kind: 'cycle', t: 'Alvo do LSFG', vals: LSFG_T.map(x => x[1]), adv: 1, badge: 'experimental', note: IG.lsfgTarget ? lsfgPlan(cap) : '' },
+        { id: 'lsfgMul', kind: 'cycle', t: 'Multiplicador LSFG', vals: ['2×', '3×', '4×'], from: 2, adv: 1, badge: 'experimental', hidden: !IG.lsfgReady },
+        { id: 'lsfgTarget', kind: 'cycle', t: 'Alvo do LSFG', vals: LSFG_T.map(x => x[1]), adv: 1, badge: 'experimental', note: IG.lsfgTarget ? lsfgPlan(cap) : '', hidden: !IG.lsfgReady },
         { id: 'lsfgdll', kind: 'button', t: 'Importar meu Lossless.dll', adv: 1, act: 'ig-lsfg-import' },
-        { id: 'lsfgclr', kind: 'button', t: 'Remover o cache de shaders LSFG importado', adv: 1, act: 'ig-lsfg-clear', disabled: !IG.lsfgReady },
+        { id: 'lsfgclr', kind: 'button', t: 'Remover o cache de shaders LSFG importado', adv: 1, act: 'ig-lsfg-clear', hidden: !IG.lsfgReady },
       ]],
       ['Driver', [{ id: 'drv', kind: 'info', t: `Driver: ${drv}` }]],
     ],
@@ -214,7 +214,7 @@ function lsfgPlan(cap) {
   return `${t === 'screen' ? 'a tela, 120 Hz' : target + ' FPS'} → ${mul}× com o jogo a ${game} FPS`;
 }
 const IG_NOTES = {
-  img: ['Escala, antisserrilhamento, nitidez e pontilhamento mudam na hora; guarde para o jogo abrir assim da próxima vez. Os outros ajustes de Imagem valem na próxima abertura.', 'Interpolação experimental no host; cadência e latência no aparelho ainda não validadas.', 'Escolha o driver em Configurações → Driver Vulkan personalizado (ou nos ajustes deste jogo); ele vale quando um jogo abre.'],
+  img: ['Escala, AA, nitidez e pontilhamento já valem; guarde para manter. O resto: ao reabrir.', 'Interpolação experimental no host; cadência e latência no aparelho ainda não validadas.', 'Escolha o driver em Configurações → Driver Vulkan personalizado (ou nos ajustes deste jogo); ele vale quando um jogo abre.'],
   perf: [], hud: [], ses: [],
   ctl: [],
 };
@@ -235,7 +235,7 @@ function igRowHTML(r) {
 }
 function igPageHTML(g) {
   const groups = igRows(g)[IG.page];
-  const show = r => !(player() && DEV_ONLY.has(r.id));
+  const show = r => !r.hidden && !(player() && DEV_ONLY.has(r.id));
   const common = [], adv = [];
   for (const [gt, rows] of groups) for (const r of rows.filter(show)) (r.adv ? adv : common).push([gt, r]);
   const render = list => { let last; return list.map(([gt, r]) => { const h = gt && gt !== last ? `<h6 class="igx-g">${esc(gt)}</h6>` : ''; last = gt; return h + igRowHTML(r); }).join(''); };
@@ -563,8 +563,8 @@ action('lf-retry', () => toast('No app, o jogo abre de novo num processo novo. O
 
 /* ---------- HUD ---------- */
 const THERMAL = {
-  near: 'O telefone está perto do limite de calor e vai reduzir o desempenho em breve. Resolução ou limite de FPS menores, ou desligar o clock máximo forçado da GPU ou a geração de quadros, o mantêm mais frio.',
-  throttling: 'O telefone chegou ao limite de calor e está reduzindo o desempenho. Resolução ou limite de FPS menores, ou desligar o clock máximo forçado da GPU ou a geração de quadros, o mantêm mais frio.',
+  near: 'O telefone vai ficar mais lento pelo calor. Reduza a resolução ou o limite de FPS.',
+  throttling: 'O calor está deixando o telefone lento. Reduza a resolução ou o limite de FPS.',
 };
 screen('hud', {
   title: 'HUD de desempenho',

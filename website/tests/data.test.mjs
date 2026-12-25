@@ -104,6 +104,19 @@ test('os textos em inglês dos ajustes são os do app (values/), e os em portugu
   assert.ok(refEn.includes(xml(fr.title.en)) && refPt.includes(xml(fr.title.text)));
 });
 
+test('as opções traduzidas por listOptionStringRes saem traduzidas no simulador', async () => {
+  const { extractSettings } = await import('../scripts/extract/settings.mjs');
+  const { settings, problems } = extractSettings(ROOT);
+  assert.deepEqual(problems.filter(p => p.level === 'error'), []);
+  const label = (key, value) => settings.find(s => s.key === key).options.find(o => o.value === value).label;
+  for (const [key, value, text, en] of [
+    ['CPU|spin_park_mode', '3', 'Ligado', 'On'],
+    ['CPU|spin_park_mode', '0', 'Desligado', 'Off'],
+    ['Vulkan|zerofg_mode', 'reallyzero', 'Ligado', 'On'],
+    ['Live|network_mode', '0', 'Desconectado', 'Offline'],
+  ]) assert.deepEqual({ text: label(key, value).text, en: label(key, value).en }, { text, en }, `${key}=${value}`);
+});
+
 test('duas versões só contam como diferentes quando os dados publicados mudam', async () => {
   const { fingerprint } = await import('../scripts/data.mjs');
   const base = { settings: { settings: [{ key: 'GPU|framerate_limit', default: '60', source: 'SettingsSchema.kt:10' }] }, app: { package: 'x', sources: { appId: 'build.gradle:66' } }, games: { names: new Set(['b', 'a']) }, template: { v: 1n }, problems: [{ msg: 'a' }] };

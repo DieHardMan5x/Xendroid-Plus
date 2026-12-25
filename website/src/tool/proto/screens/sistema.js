@@ -236,7 +236,7 @@ function missRow(m) {
 function missBody() {
   const l = missingList();
   return `<div class="stack">${l.length ? `<section class="card" data-note="miss"><div class="list" data-note="misssim">${l.map(missRow).join('')}</div></section>` : '<div class="empty">Todo jogo que você jogou está na biblioteca.</div>'}
-    <p class="note">Remover só oculta o jogo aqui: tempo de jogo, notas de compatibilidade, saves e capa ficam, e ele volta quando o arquivo for encontrado de novo. Nenhum arquivo é mexido.</p></div>`;
+    <p class="note">Remover só oculta o jogo. Saves e tempo de jogo ficam; nenhum arquivo é mexido.</p></div>`;
 }
 const missBy = id => MISSING.find(m => m.id === id);
 action('miss-rm', el => { const m = missBy(el.dataset.v); m.hidden = true; toast(`${m.name} saiu da lista; volta quando o arquivo aparecer.`); });

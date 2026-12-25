@@ -36,7 +36,7 @@ function resumoHTML(v) {
 function bundleHTML() {
   return `<div class="stack">
     <section class="card" data-note="bundle"><h3>${ic('save', 15)} Fazer backup ou levar os ajustes</h3>
-      <p class="note">Ajustes do emulador (globais e por jogo), controles de toque, favoritos, coleções e suas notas de compatibilidade, num arquivo só. Saves, perfis, jogos e drivers não entram.</p>
+      <p class="note">Ajustes, controles, favoritos, coleções e notas. Sem saves, perfis ou jogos.</p>
       <div class="row"><button class="btn sm" data-act="toast" data-msg="No app, grava xendroid-settings-<data>.zip onde você escolher." data-k="bd-exp">${ic('upload', 15)} Exportar</button><button class="btn sm ghost" data-act="modal" data-v="bundle-import" data-k="bd-imp">${ic('download', 15)} Importar…</button></div></section>
     <section class="card" data-note="userdata"><h3>${ic('folder', 15)} Pasta de dados</h3>
       <div class="list">
@@ -55,7 +55,7 @@ function updatesHTML(v) {
 function communityHTML() {
   return `<section class="card" data-note="presets-off"><h3>${ic('share', 15)} Ajustes da comunidade</h3>
     <p style="font-size:13.5px">Desligado nesta build: nenhum servidor configurado.</p>
-    <p class="note">Com um servidor, cada ficha busca pelo Title ID os ajustes que outros jogadores compartilharam, o aparelho mais parecido com o seu primeiro, com votos de “ajudou” e “não ajudou”. Aplicar passa pela mesma prévia das predefinições e dá para desfazer.</p>
+    <p class="note">Ajustes de outros jogadores para cada jogo, com prévia antes de aplicar e opção de desfazer.</p>
     <p class="note">Ao compartilhar vão só o modelo do telefone, a build e os ajustes do jogo: nenhuma conta, gamertag, nome de arquivo ou caminho.</p></section>`;
 }
 function diagHTML() {
@@ -140,7 +140,7 @@ function drvSourcesHTML() {
 function tuFlags() { return String(globalOf('Vulkan.turnip_debug') || '').split(',').map(x => x.trim()).filter(Boolean); }
 function drvTurnipHTML() {
   const on = tuFlags(), known = TURNIP.map(t => t.f), kept = on.filter(f => !known.includes(f));
-  return `<p class="note" style="margin-bottom:10px">Flags passadas ao driver Turnip (TU_DEBUG) quando o próximo jogo iniciar. Drivers proprietários as ignoram. Valem para todos os jogos; um jogo pode ter as próprias na ficha.</p>
+  return `<p class="note" style="margin-bottom:10px">Flags TU_DEBUG do Turnip, a partir da próxima abertura. Cada jogo pode ter as suas.</p>
     <div class="card" data-note="tuflags">${TURNIP.map(t => drow({ lead: '<span class="mono" style="font-size:10px">TU</span>', t: `<span class="mono">${esc(t.f)}</span>`, s: esc(t.h), acts: `<button class="tg" role="switch" aria-checked="${on.includes(t.f)}" aria-label="${esc(t.f)}" data-act="tu" data-v="${esc(t.f)}" data-k="tu-${esc(t.f)}"></button>` })).join('')}</div>
     ${kept.length ? `<p class="note" style="margin-top:10px">Flags que esta versão não descreve ficam como estão: ${esc(kept.join(','))}</p>` : ''}
     <p class="note" style="margin-top:10px"><code class="keyc" style="font-size:12px">TU_DEBUG=${esc(on.join(',') || '(nenhuma)')}</code></p>`;

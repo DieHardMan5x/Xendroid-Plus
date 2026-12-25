@@ -55,7 +55,7 @@ export const SIM_SCREENS = {
     what: 'Os ajustes que valem para todos os jogos: um resumo do que está fora do padrão e dos jogos com ajustes próprios, os oito grupos de ajustes do emulador e as opções do próprio app (interface, idioma, dados e backup, atualizações, comunidade, diagnóstico).',
     where: 'Trilho → Ajustes (embaixo); com controle, menu Start → Configurações.',
     c: 'Menu vertical com os mesmos grupos; ajustes em linhas ◀ ▶, LB/RB troca de grupo.',
-    code: ['ui/settings/SettingsScreen.kt', 'ui/settings/XdSettings.kt', 'ui/settings/SettingRows.kt', 'ui/settings/AppRows.kt'],
+    code: ['ui/settings/SettingsScreen.kt', 'ui/settings/XdSettings.kt', 'ui/settings/AppRows.kt'],
     prints: ['configuracoes', 'configuracoes-imagem', 'configuracoes-busca'],
   },
   drivers: {
