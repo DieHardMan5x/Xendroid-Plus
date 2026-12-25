@@ -62,6 +62,7 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -232,7 +233,9 @@ fun LibraryController(
                     }
                     BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
                         if (games.isEmpty()) {
-                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            // Keep a focus target in an empty tab so LB/RB (handled by CFrame's
+                            // preview key handler above) still switch tabs.
+                            Box(Modifier.fillMaxSize().focusRequester(carousel).focusable(), contentAlignment = Alignment.Center) {
                                 XdEmpty(stringResource(R.string.xd_lib_empty_tab))
                             }
                         } else {
@@ -271,7 +274,13 @@ fun LibraryController(
             }
         }
     }
-    LaunchedEffect(current, games.isNotEmpty()) { if (games.isNotEmpty()) runCatching { carousel.requestFocus() } }
+    // Focus after the first frame and again when the window regains focus (an Android window
+    // takes focus after the first composition, and the controller keys only reach CFrame while
+    // something inside it is focused; an empty tab keeps a focusable empty state for this).
+    val windowFocused = LocalWindowInfo.current.isWindowFocused
+    LaunchedEffect(current, games.isNotEmpty(), windowFocused) {
+        if (windowFocused) { withFrameNanos { }; runCatching { carousel.requestFocus() } }
+    }
     if (searching) SearchSheet(data, artOf, onDismiss = { searching = false }, onTab = onTab, onSort = onSort) { g, filter ->
         searching = false
         onTab(filter)
@@ -320,6 +329,12 @@ private fun Carousel(
     modifier: Modifier = Modifier,
 ) {
     val c = Xd.colors
+    // Also request focus when this carousel enters composition (landscape/portrait layout
+    // switches move it between branches, which creates a new focus node).
+    LaunchedEffect(Unit) {
+        withFrameNanos { }
+        runCatching { focusRequester.requestFocus() }
+    }
     val reduced = rememberReducedMotion()
     // The cover is 3:4; keep the card inside the carousel when landscape has to make it shorter.
     val itemW = if (portrait) 240.dp else ((height - 16.dp) * 0.75f).coerceIn(96.dp, 178.dp)
