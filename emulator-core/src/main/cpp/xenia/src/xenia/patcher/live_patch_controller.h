@@ -327,6 +327,10 @@ class LivePatchController {
   size_t RevertAllActiveCheatsLocked();
   // Forgets what |rec| replaced, except where another active patch needs it.
   void RetireOriginalBytesLocked(const LivePatchRecord& rec);
+  // Whether the write is still there to undo: the title may have unloaded the
+  // module it was made in, and loaded another one over it.
+  bool HoldsPatchLocked(const LivePatchWrite& write,
+                        const LivePatchRecord& rec) const;
   bool FindOriginalBytesLocked(const LivePatchWrite& write,
                                std::vector<uint8_t>& out) const;
   bool ReadMappedRangeLocked(const LivePatchWrite& write,

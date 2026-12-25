@@ -7,6 +7,7 @@
  ******************************************************************************
  */
 
+#include <algorithm>
 #include <string>
 
 #include "xenia/base/string_util.h"
@@ -88,14 +89,19 @@ X_ONLINE_PRESENCE FriendPresenceObjectJSON::ToOnlineRichPresence() const {
   }
 
   presence.state_change_time = static_cast<X_FILETIME>(StateChangeTime());
-  presence.cchRichPresence = RichStatePresenceSize();
 
-  const std::u16string presence_string = RichPresence();
+  // The text is the other player's, and may be longer than the field.
+  const std::u16string presence_string =
+      RichPresence().substr(0, X_MAX_RICHPRESENCE_SIZE - 1);
+  presence.cchRichPresence = std::min<uint32_t>(
+      RichStatePresenceSize(),
+      static_cast<uint32_t>(
+          xe::string_util::size_in_bytes(presence_string, false)));
 
   char16_t* rich_presence_ptr =
       reinterpret_cast<char16_t*>(presence.wszRichPresence);
   xe::string_util::copy_and_swap_truncating(rich_presence_ptr, presence_string,
-                                            presence.cchRichPresence);
+                                            X_MAX_RICHPRESENCE_SIZE);
 
   return presence;
 }

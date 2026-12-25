@@ -54,6 +54,7 @@ KernelState* kernel_state() {
 }  // namespace xe
 
 #include "xenia/kernel/json/base_object_json.cc"
+#include "xenia/kernel/json/friend_presence_object_json.cc"
 #include "xenia/kernel/json/getusersettings_object_json.cc"
 #include "xenia/kernel/json/leaderboard_object_json.cc"
 #include "xenia/kernel/json/properties_object_json.cc"
@@ -437,7 +438,29 @@ static void TestLeaderboardGamertags() {
                                            unterminated)) == "");
 }
 
+// The presence text of another player, which has 64 characters of room.
+static void TestPresenceText() {
+  for (const size_t length : {0, 10, 63, 64, 100, 300}) {
+    FriendPresenceObjectJSON received;
+    EXPORT_CHECK(received.Deserialize(
+        "{\"richPresence\":\"" + std::string(length, 'a') + "\"}"));
+    struct {
+      X_ONLINE_PRESENCE presence;
+      uint8_t after[64];
+    } title;
+    std::memset(&title, 0xCC, sizeof(title));
+    new (&title.presence) X_ONLINE_PRESENCE(received.ToOnlineRichPresence());
+    const size_t kept = std::min<size_t>(length, 63);
+    EXPORT_CHECK(title.presence.cchRichPresence == kept * 2);
+    for (size_t i = 0; i < 64; ++i) {
+      EXPORT_CHECK(title.presence.wszRichPresence[i] ==
+                   (i < kept ? u'a' : u'\0'));
+    }
+  }
+}
+
 int main() {
+  TestPresenceText();
   TestWellFormedProperties();
   TestDeclaredSizes();
   TestTypes();

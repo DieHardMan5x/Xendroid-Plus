@@ -448,6 +448,76 @@ void TestFailedLoad() {
   CHECK(u.ctrl.FinishMemoryRestore(true).switched_off == 0 && u.On("p"));
 }
 
+void TestModuleUnloadedUnderThePatch() {
+  // The title frees a DLL that has a patch on: nothing is written there.
+  Session s({Patch("p", {kDll, kData}), Patch("c", {kDll + 0x10}, kOn, "cheat")});
+  s.host.pages[kDll].mapped = true;
+  s.Set("p", true);
+  s.Set("c", true);
+  s.host.pages[kDll].mapped = false;
+  s.Set("p", false);
+  CHECK(s.host.unmapped_accesses == 0);
+  CHECK(s.host.Get(kData) == kOff && !s.On("p"));
+  s.ctrl.RevertAllLivePatches();
+  CHECK(s.host.unmapped_accesses == 0 && !s.On("c"));
+
+  // Another DLL took the address: its code stays, and the patch starts over from it.
+  Session t({Patch("p", {kDll})});
+  t.host.pages[kDll].mapped = true;
+  t.Set("p", true);
+  t.host.Put(kDll, kOther);
+  t.Set("p", false);
+  CHECK(t.host.Get(kDll) == kOther && !t.On("p"));
+  t.Set("p", true);
+  t.Set("p", false);
+  CHECK(t.host.Get(kDll) == kOther);
+
+  // Constants of a DLL are told apart the same way.
+  Session r({Patch("p", {kDll})});
+  r.host.pages[kDll].mapped = true;
+  r.host.pages[kDll].code = false;
+  r.Set("p", true);
+  r.host.Put(kDll, kOther);
+  r.Set("p", false);
+  CHECK(r.host.Get(kDll) == kOther);
+
+  // Two patches the boot wrote over the same code, undone in either order.
+  for (const bool wide_first : {true, false}) {
+    auto wide = Patch("wide", {kText}, {8, 8, 8, 8, 8, 8, 8, 8});
+    auto narrow = Patch("narrow", {kText + 4});
+    wide.enabled = narrow.enabled = true;
+    Session o({wide, narrow});
+    const Bytes before = {1, 2, 3, 4, 0, 0, 0, 0};
+    o.ctrl.RecordBootAppliedPatch("wide", {{kText, before}});
+    o.host.Put(kText, wide.writes[0].bytes);
+    o.ctrl.RecordBootAppliedPatch("narrow", {{kText + 4, {8, 8, 8, 8}}});
+    o.host.Put(kText + 4, kOn);
+    o.Set(wide_first ? "wide" : "narrow", false);
+    o.Set(wide_first ? "narrow" : "wide", false);
+    CHECK(o.host.Get(kText) == kOff);
+    CHECK(o.host.Get(kText + 4) == Bytes(4, 0));
+  }
+
+  // A patch that writes twice over the same bytes (Saints Row's fonts).
+  for (const bool code : {true, false}) {
+    auto twice = Patch("p", {kText}, Bytes(8, 0));
+    twice.writes.push_back({kText, kOn});
+    Session o({twice});
+    o.host.pages[kText].code = code;
+    o.host.Put(kText + 4, kOther);
+    o.Set("p", true);
+    o.Set("p", false);
+    CHECK(o.host.Get(kText) == kOff && o.host.Get(kText + 4) == kOther);
+  }
+
+  // Data is the game's to change: turning the patch off still puts it back.
+  Session u({Patch("p", {kData})});
+  u.Set("p", true);
+  u.host.Put(kData, kOther);
+  u.Set("p", false);
+  CHECK(u.host.Get(kData) == kOff);
+}
+
 void TestSwitchWaitsForTheLoad() {
   Session s({Patch("p", {kText, kData})});
   const auto off = s.host.pages;
@@ -488,6 +558,7 @@ int main() {
   TestModules();
   TestRestartPatchKeepsItsChoice();
   TestFailedLoad();
+  TestModuleUnloadedUnderThePatch();
   TestSwitchWaitsForTheLoad();
   std::printf("live_patch_restore_test: ALL PASSED\n");
   return 0;

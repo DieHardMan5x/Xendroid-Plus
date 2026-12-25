@@ -126,8 +126,10 @@ class Patcher::MemoryLivePatchHost final : public LivePatchHost {
 
     uint32_t old_protect = 0;
     heap->QueryProtect(guest_addr, &old_protect);
-    heap->Protect(guest_addr, static_cast<uint32_t>(size),
-                  kMemoryProtectRead | kMemoryProtectWrite);
+    if (!heap->Protect(guest_addr, static_cast<uint32_t>(size),
+                       kMemoryProtectRead | kMemoryProtectWrite)) {
+      return false;
+    }
     std::memcpy(host_ptr, data, size);
     heap->Protect(guest_addr, static_cast<uint32_t>(size), old_protect);
     return true;

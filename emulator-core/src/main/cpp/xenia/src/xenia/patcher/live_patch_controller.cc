@@ -733,6 +733,7 @@ bool LivePatchController::RevertPatchMemoryLocked(LivePatchRecord& rec) {
   }
 
   bool ok = true;
+  std::vector<const LivePatchWrite*> gone;
   for (const auto& w : rec.writes) {
     if (w.bytes.empty()) {
       continue;
@@ -750,6 +751,10 @@ bool LivePatchController::RevertPatchMemoryLocked(LivePatchRecord& rec) {
     }
     if (!all_have_snapshot) {
       ok = false;
+      continue;
+    }
+    if (!HoldsPatchLocked(w, rec)) {
+      gone.push_back(&w);
       continue;
     }
     const bool is_exec = host_->IsExecutableAddress(w.address, w.bytes.size());
@@ -773,9 +778,54 @@ bool LivePatchController::RevertPatchMemoryLocked(LivePatchRecord& rec) {
     rec.applied_live = false;
     rec.boot_applied = false;
     rec.enabled = false;
+    // What was there went away with the module.
+    for (const auto* w : gone) {
+      for (size_t i = 0; i < w->bytes.size(); ++i) {
+        const uint32_t a = w->address + static_cast<uint32_t>(i);
+        if (!AddressCoveredByOtherActiveLocked(a, rec.id)) {
+          original_bytes_.erase(a);
+        }
+      }
+    }
     RetireOriginalBytesLocked(rec);
   }
   return ok;
+}
+
+bool LivePatchController::HoldsPatchLocked(const LivePatchWrite& write,
+                                           const LivePatchRecord& rec) const {
+  std::vector<uint8_t> now;
+  if (!ReadMappedRangeLocked(write, now)) {
+    return false;
+  }
+  // The title changes its data, but not its code nor what it only reads.
+  if (now == write.bytes ||
+      (!host_->IsExecutableAddress(write.address, write.bytes.size()) &&
+       host_->QueryGuestRange(write.address, write.bytes.size()) !=
+           GuestRangeAccess::kReadOnly)) {
+    return true;
+  }
+  // Another write, of this patch or of another, may be over this one, or have
+  // been undone since.
+  const auto written_by_rec = [&rec](uint32_t a, uint8_t value) {
+    for (const auto& w : rec.writes) {
+      if (a >= w.address && a - w.address < w.bytes.size() &&
+          w.bytes[a - w.address] == value) {
+        return true;
+      }
+    }
+    return false;
+  };
+  for (size_t i = 0; i < now.size(); ++i) {
+    const uint32_t a = write.address + static_cast<uint32_t>(i);
+    const auto it = original_bytes_.find(a);
+    if (!written_by_rec(a, now[i]) &&
+        (it == original_bytes_.end() || now[i] != it->second) &&
+        !AddressCoveredByOtherActiveLocked(a, rec.id)) {
+      return false;
+    }
+  }
+  return true;
 }
 
 void LivePatchController::RetireOriginalBytesLocked(
