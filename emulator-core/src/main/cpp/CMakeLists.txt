@@ -60,6 +60,24 @@ add_library(hardware_ProcessorInfo SHARED hardware_ProcessorInfo.cpp)
 target_compile_options(hardware_ProcessorInfo PRIVATE -march=armv8-a -moutline-atomics -UXENDROID_REQUIRES_ARMV82_LSE)
 target_link_libraries(hardware_ProcessorInfo PRIVATE vulkan)
 
+# Loaded only to open a Mesa driver without the system's Vulkan loader
+# (vulkan_mali_direct_icd): see vk_hwstub.c for the soname. It needs
+# libc++_shared.so for the drivers built with the NDK, so both come together, and
+# the APK gets it from here: Gradle packages the .so files that a target links
+# to, except for those inside the NDK, hence the copy.
+set(XENDROID_CXX_SHARED "${CMAKE_CURRENT_BINARY_DIR}/mesa_icd/libc++_shared.so")
+configure_file(
+  "${CMAKE_SYSROOT}/usr/lib/aarch64-linux-android/libc++_shared.so"
+  "${XENDROID_CXX_SHARED}" COPYONLY)
+add_library(xendroid_cxx_shared SHARED IMPORTED)
+set_target_properties(xendroid_cxx_shared PROPERTIES
+  IMPORTED_LOCATION "${XENDROID_CXX_SHARED}")
+add_library(vk_hwstub SHARED vk_hwstub.c)
+set_target_properties(vk_hwstub PROPERTIES NO_SONAME TRUE SKIP_BUILD_RPATH TRUE)
+target_link_options(vk_hwstub PRIVATE
+  "-Wl,-soname,libhardware.so" "-Wl,--no-as-needed")
+target_link_libraries(vk_hwstub PRIVATE xendroid_cxx_shared)
+
 # Optional Release Profile-Guided Optimization (PGO). Default OFF so standard
 # :app:assembleRelease and Debug builds stay 100% unchanged.
 set(XENDROID_PGO_MODE "OFF" CACHE STRING "Optional Release PGO mode: OFF, GENERATE, USE")

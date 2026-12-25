@@ -18,6 +18,7 @@
 #include "xenia/base/platform.h"
 #include "xenia/ui/renderdoc_api.h"
 #include "xenia/ui/vulkan/vulkan_api.h"
+#include "xenia/ui/vulkan/vulkan_driver_route.h"
 
 #if XE_PLATFORM_WIN32
 #include "xenia/base/platform_win.h"
@@ -25,6 +26,7 @@
 
 DECLARE_bool(vulkan_adreno_bcenabler);
 DECLARE_bool(vulkan_force_api_1_1);
+DECLARE_bool(vulkan_mali_direct_icd);
 DECLARE_bool(gpu_headless);
 
 namespace xe {
@@ -44,8 +46,11 @@ bool ReleaseGpuPowerControl(const char* reason);
 class VulkanInstance {
  public:
   // validation_level: 0=off, 1=standard layer, 2=+synchronization validation.
-  static std::unique_ptr<VulkanInstance> Create(bool with_surface,
-                                                int validation_level);
+  // Only the driver check of the app may waive the approval of the direct route
+  // (vulkan_mali_direct_icd).
+  static std::unique_ptr<VulkanInstance> Create(
+      bool with_surface, int validation_level,
+      DirectIcdApproval approval = DirectIcdApproval::kRequired);
 
   VulkanInstance(const VulkanInstance&) = delete;
   VulkanInstance& operator=(const VulkanInstance&) = delete;
@@ -145,18 +150,43 @@ class VulkanInstance {
 
   VkInstance instance() const { return instance_; }
 
-  // The custom driver library actually loaded through adrenotools
-  // (vulkan_lib_path), or empty when the system loader is in use.
+  // The custom driver library actually loaded (vulkan_lib_path), or empty when
+  // the system loader is in use, or is known to have refused the library.
   const std::string& custom_driver_path() const { return custom_driver_path_; }
+
+  // The custom driver was opened without the system loader
+  // (vulkan_mali_direct_icd).
+  bool is_direct_icd() const { return is_direct_icd_; }
+
+  // With vulkan_mali_direct_icd, whether the last Create went on with the driver
+  // of the system instead of the selected one, even if that failed too. For the
+  // failures that leave no instance to ask: another start with the system's
+  // driver would be the same.
+  static bool WasSelectedDriverSetAside();
 
   void EnumeratePhysicalDevices(
       std::vector<VkPhysicalDevice>& physical_devices_out) const;
+
+  // Whether the driver of the device says that it's Mesa's PanVK. False also if
+  // it has no way to tell.
+  bool IsPanVk(VkPhysicalDevice physical_device) const;
 
   // Creates a headless VkSurfaceKHR when VK_EXT_headless_surface is active.
   bool CreateHeadlessSurface(VkSurfaceKHR* out_surface) const;
 
  private:
   explicit VulkanInstance() = default;
+
+  // kAdrenotools goes on with the system driver by itself if there is no custom
+  // driver, or if it can't be loaded. The other routes don't.
+  static std::unique_ptr<VulkanInstance> CreateOnRoute(bool with_surface,
+                                                       int validation_level,
+                                                       DriverRoute route);
+#if XE_PLATFORM_ANDROID || XE_PLATFORM_xendroid
+  // With vulkan_mali_direct_icd.
+  static std::unique_ptr<VulkanInstance> CreateWithDirectIcdAllowed(
+      bool with_surface, int validation_level, DirectIcdApproval approval);
+#endif
 
   std::unique_ptr<RenderDocAPI> renderdoc_api_;
 
@@ -166,6 +196,7 @@ class VulkanInstance {
   HMODULE loader_ = nullptr;
 #endif
   std::string custom_driver_path_;
+  bool is_direct_icd_ = false;
 
   Functions functions_;
 

@@ -50,6 +50,7 @@
 #include "xenia/gpu/trace_writer.h"
 #include "xenia/gpu/null/null_graphics_system.h"
 #include "xenia/gpu/vulkan/vulkan_graphics_system.h"
+#include "xenia/ui/vulkan/vulkan_instance.h"
 #include "xenia/ui/vulkan/vulkan_provider.h"
 #include "xenia/hid/nop/nop_hid.h"
 #include "xenia/kernel/XLiveAPI.h"
@@ -705,12 +706,14 @@ void EmulatorApp::emu_thr_main() {
         // a custom driver that has no device for this GPU. "graphics custom" when
         // the driver it tried is a custom one (from the global or the game's
         // config, or the launch sheet), which the system driver may replace;
-        // VulkanInstance takes the system driver when that file is missing.
+        // VulkanInstance takes the system driver when that file is missing, and
+        // on Mali may have tried it already in place of the selected one.
         xe::gpu::GraphicsSystem* graphics = emu->graphics_system();
         std::error_code exists_error;
         const bool custom_driver =
             !cvars::vulkan_lib_path.empty() &&
-            std::filesystem::exists(cvars::vulkan_lib_path, exists_error);
+            std::filesystem::exists(cvars::vulkan_lib_path, exists_error) &&
+            !xe::ui::vulkan::VulkanInstance::WasSelectedDriverSetAside();
         ae::set_boot_failure(
             graphics && !graphics->provider()
                 ? std::string(custom_driver ? "graphics custom" : "graphics")

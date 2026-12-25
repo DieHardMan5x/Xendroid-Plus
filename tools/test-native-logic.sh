@@ -390,6 +390,13 @@ done
 # What happens to a title's VkPipelineCache over the runs of a game (#274).
 "${cxx[@]}" "${flags[@]}" -Werror "$test/v060_pipeline_cache_budget_test.cc" -o "$build/v060_pipeline_cache_budget_test"
 "$build/v060_pipeline_cache_budget_test"
+# The file of the pipelines' binaries (vulkan_pipeline_binary), and the order of the calls to the driver.
+"${cxx[@]}" "${flags[@]}" -Werror -pthread "$test/v060_pipeline_binary_store_test.cc" -o "$build/v060_pipeline_binary_store_test"
+"$build/v060_pipeline_binary_store_test"
+# The calls of vulkan_pipeline_binary to the driver, over vk* functions made up by the test.
+"${cxx[@]}" "${flags[@]}" -Werror -pthread -I "$cpp/xenia/third_party/Vulkan-Headers/include" \
+    "$test/v060_pipeline_binary_driver_test.cc" -o "$build/v060_pipeline_binary_driver_test"
+"$build/v060_pipeline_binary_driver_test"
 # Per-title settings through the production config loader: over the defaults, under the title's own file.
 "${cxx[@]}" "${flags[@]}" ${arch[@]:+-msse4.1} -O0 -w -DFMT_HEADER_ONLY "$test/v060_game_quirks_test.cc" -o "$build/v060_game_quirks_test"
 "$build/v060_game_quirks_test" "$cpp"
@@ -429,6 +436,12 @@ done
     -I "$cpp/xenia/third_party/Vulkan-Headers/include" -I "$test/stubs/android_host" \
     "$test/v060_driver_probe_test.cc" -o "$build/v060_driver_probe_test"
 "$build/v060_driver_probe_test"
+# Mesa drivers opened without the system's Vulkan loader on Mali: the route, the
+# swapchain over native buffers and the fallback, over a fake driver and window.
+"${cxx[@]}" "${flags[@]}" -w -DFMT_HEADER_ONLY -pthread \
+    -I "$cpp/xenia/third_party/Vulkan-Headers/include" -I "$test/stubs/android_host" \
+    "$test/v060_mesa_icd_routing_test.cc" -o "$build/v060_mesa_icd_routing_test"
+"$build/v060_mesa_icd_routing_test"
 # v0.6.0: the production shader translator and its interpreters, linked by the
 # tests that run translated shaders on this host. The parameters keep GCC below
 # 1 GB of memory, clang ignores them.

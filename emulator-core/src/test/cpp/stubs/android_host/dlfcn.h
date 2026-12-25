@@ -4,6 +4,8 @@
 
 #define RTLD_NOW 2
 #define RTLD_LOCAL 0
+#define RTLD_NOLOAD 4
+#define RTLD_NODELETE 0x1000
 
 void* TestDlopen(const char* name, int flags);
 void* TestDlsym(void* library, const char* name);

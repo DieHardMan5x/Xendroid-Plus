@@ -2503,6 +2503,36 @@ Java_xendroid_compose_driver_DriverProbeActivity_nativeProbeVulkanDriver(
     return env->NewStringUTF(xendroid::ProbeVulkanDriver(driver_path).c_str());
 }
 
+// The same check for a driver opened without the loader, that also has to show
+// frames in the surface.
+extern "C" JNIEXPORT jstring JNICALL
+Java_xendroid_compose_driver_DriverProbeActivity_nativeProbeDirectDriver(
+    JNIEnv* env, jclass /*cls*/, jstring j_driver_path,
+    jstring j_native_lib_dir, jobject j_surface) {
+    const std::string driver_path = jstring_to_std_string(env, j_driver_path);
+    std::error_code error;
+    if (driver_path.empty() || !std::filesystem::exists(driver_path, error)) {
+        return env->NewStringUTF("ERR|the driver library does not exist");
+    }
+    const std::string native_lib_dir =
+        jstring_to_std_string(env, j_native_lib_dir);
+    if (!native_lib_dir.empty()) {
+        g_native_lib_dir = native_lib_dir;
+    }
+    ANativeWindow* window =
+        j_surface ? ANativeWindow_fromSurface(env, j_surface) : nullptr;
+    // Only in this process, that has just the check.
+    cvars::vulkan_mali_direct_icd = true;
+    // This check is what the approval of the direct route comes from.
+    const std::string reply = xendroid::ProbeVulkanDriver(
+        driver_path, window,
+        xe::ui::vulkan::DirectIcdApproval::kWaivedForProbe);
+    if (window) {
+        ANativeWindow_release(window);
+    }
+    return env->NewStringUTF(reply.c_str());
+}
+
 static jstring j_p2p_nat_probe(JNIEnv* env, jobject thiz) {
     const std::string json =
         xe::kernel::net::NatTraversalService::Instance().ProbeNatWithUpnpJson(

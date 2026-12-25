@@ -122,6 +122,11 @@ def main():
                 problems.append(f"{CORE_LIBRARY} is not an AArch64 shared object (machine {machine})")
             if "JNI_OnLoad" not in symbols:
                 problems.append(f"{CORE_LIBRARY} does not export JNI_OnLoad: no native method would be registered")
+        # Only the direct Mesa route of Mali loads these: without them it would fail
+        # there and nowhere else.
+        for library in ("lib/arm64-v8a/libvk_hwstub.so", "lib/arm64-v8a/libc++_shared.so"):
+            if library not in names:
+                problems.append(f"{library} missing")
         # Any native library for another ABI makes Android offer the app to devices
         # that have no emulator core for it: they install it and crash at the first load.
         abis = sorted({n.split("/")[1] for n in names if n.startswith("lib/") and n.count("/") >= 2})

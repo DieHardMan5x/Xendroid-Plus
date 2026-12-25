@@ -15,6 +15,7 @@
 #include "xenia/base/platform.h"
 #include "xenia/game_quirks.h"
 #include "xenia/gpu/vulkan/vulkan_driver_quirks.h"
+#include "xenia/gpu/vulkan/vulkan_pipeline_binary_store.h"
 #include "xenia/ui/vulkan/vulkan_present_timing.h"
 #include "xenia/ui/vulkan/zerofg_config.h"
 
@@ -76,6 +77,16 @@ DEFINE_bool(
     "pipeline (they are compiled again the first time). Takes effect at "
     "startup.",
     "Vulkan");
+
+DEFINE_bool(
+    vulkan_pipeline_binary, false,
+    "Keep the compiled pipelines of each title one by one in a .pbin file "
+    "(VK_KHR_pipeline_binary) instead of in the driver's VkPipelineCache data, "
+    "which is loaded and rewritten as a whole. Pipelines are compiled again "
+    "the first time, and without VK_EXT_graphics_pipeline_library. Ignored if "
+    "the driver does not have it or prefers its own cache. Takes effect at "
+    "startup.",
+    "GPU");
 
 DEFINE_bool(
     vulkan_present_timing_ext, true,
@@ -525,6 +536,7 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
   bool ext_1_2_KHR_shader_float16_int8 = false;
   bool ext_EXT_robustness2 = false;
   bool ext_1_1_KHR_maintenance1 = false;
+  bool ext_1_4_KHR_maintenance5 = false;
   bool ext_1_2_KHR_shader_float_controls = false;
   bool ext_EXT_fragment_shader_interlock = false;
   bool ext_1_3_EXT_shader_demote_to_helper_invocation = false;
@@ -655,6 +667,14 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
         (cvars::vulkan_fragment_shading_rate ||
          ReadBoolCvarOrDefault("vulkan_auto_vrs_thermal", false))) {
       XE_UI_VULKAN_STRUCT_EXTENSION(KHR_fragment_shading_rate)
+    }
+    // #484, with #471 for VkPipelineCreateFlags2CreateInfo (promoted to 1.4).
+    // Only for the option. #471 needs dynamic rendering, core in 1.3.
+    if (get_physical_device_properties2_supported &&
+        properties.apiVersion >= VK_MAKE_API_VERSION(0, 1, 3, 0) &&
+        cvars::vulkan_pipeline_binary) {
+      XE_UI_VULKAN_STRUCT_EXTENSION(KHR_pipeline_binary)
+      XE_UI_VULKAN_LOCAL_PROMOTED_EXTENSION(KHR_maintenance5, 1, 4)
     }
 #if defined(VK_KHR_external_memory_fd) && \
     (XE_PLATFORM_ANDROID || XE_PLATFORM_xendroid || XE_PLATFORM_LINUX)
@@ -896,6 +916,14 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
       VkPhysicalDevicePipelineExecutablePropertiesFeaturesKHR,
       VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_EXECUTABLE_PROPERTIES_FEATURES_KHR>
       features_KHR_pipeline_executable_properties;
+  VulkanFeatures<VkPhysicalDevicePipelineBinaryFeaturesKHR,
+                 VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_BINARY_FEATURES_KHR>
+      features_KHR_pipeline_binary;
+  VkPhysicalDevicePipelineBinaryPropertiesKHR properties_KHR_pipeline_binary = {
+      VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_BINARY_PROPERTIES_KHR};
+  VulkanFeatures<VkPhysicalDeviceMaintenance5Features,
+                 VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_5_FEATURES>
+      features_1_4_KHR_maintenance5;
   VulkanFeatures<
       VkPhysicalDevicePortabilitySubsetFeaturesKHR,
       VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PORTABILITY_SUBSET_FEATURES_KHR>
@@ -1183,6 +1211,16 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
       features_KHR_pipeline_executable_properties.Link(supported_features_2,
                                                        device_create_info);
     }
+    if (device->extensions_.ext_KHR_pipeline_binary &&
+        ext_1_4_KHR_maintenance5) {
+      // Query only: enabled below if all of it is there.
+      features_KHR_pipeline_binary.supported.pNext = supported_features_2.pNext;
+      features_1_4_KHR_maintenance5.supported.pNext =
+          &features_KHR_pipeline_binary.supported;
+      supported_features_2.pNext = &features_1_4_KHR_maintenance5.supported;
+      properties_KHR_pipeline_binary.pNext = properties_2.pNext;
+      properties_2.pNext = &properties_KHR_pipeline_binary;
+    }
     if (device->extensions_.ext_KHR_fragment_shading_rate) {
       features_KHR_fragment_shading_rate.Link(supported_features_2,
                                               device_create_info);
@@ -1352,6 +1390,35 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
         features_KHR_pipeline_executable_properties.supported.pipelineExecutableInfo != VK_FALSE;
     device->properties_.pipelineExecutableInfo =
         features_KHR_pipeline_executable_properties.enabled.pipelineExecutableInfo != VK_FALSE;
+    if (with_gpu_emulation && cvars::vulkan_pipeline_binary) {
+      namespace pbs = xe::gpu::vulkan::pipeline_binary_store;
+      const pbs::Support support = pbs::GetSupport(
+          device->extensions_.ext_KHR_pipeline_binary,
+          ext_1_4_KHR_maintenance5 &&
+              features_1_4_KHR_maintenance5.supported.maintenance5,
+          features_KHR_pipeline_binary.supported.pipelineBinaries != VK_FALSE,
+          properties_KHR_pipeline_binary.pipelineBinaryPrefersInternalCache !=
+              VK_FALSE);
+      XELOGI(
+          "Vulkan pipeline binaries: {} (internal cache {}, compressed {})",
+          pbs::SupportName(support),
+          properties_KHR_pipeline_binary.pipelineBinaryInternalCache,
+          properties_KHR_pipeline_binary.pipelineBinaryCompressedData);
+      if (support == pbs::Support::kUsable) {
+        features_KHR_pipeline_binary.enabled.pipelineBinaries = VK_TRUE;
+        features_1_4_KHR_maintenance5.enabled.maintenance5 = VK_TRUE;
+        features_KHR_pipeline_binary.enabled.pNext =
+            const_cast<void*>(device_create_info.pNext);
+        features_1_4_KHR_maintenance5.enabled.pNext =
+            &features_KHR_pipeline_binary.enabled;
+        device_create_info.pNext = &features_1_4_KHR_maintenance5.enabled;
+      } else {
+        // The same device as without the option.
+        device->extensions_.ext_KHR_pipeline_binary = false;
+        erase_enabled_extension(VK_KHR_PIPELINE_BINARY_EXTENSION_NAME);
+        erase_enabled_extension(VK_KHR_MAINTENANCE_5_EXTENSION_NAME);
+      }
+    }
     // Mirror supported deviceFault into the enabled struct so the driver
     // collects fault info during normal execution. Disable the extension flag
     // if the feature wasn't actually supported - vkGetDeviceFaultInfoEXT is
@@ -2780,6 +2847,24 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
       device->extensions_.ext_EXT_sample_locations = false;
       device->properties_.variableSampleLocations = false;
       device->properties_.sampleLocationSampleCounts = 0;
+    }
+  }
+
+  // Optional VK_KHR_pipeline_binary (#484) entry points (non-fatal).
+  if (device->extensions_.ext_KHR_pipeline_binary) {
+    bool pipeline_binary_loaded = true;
+#define XE_UI_VULKAN_FUNCTION(name)                                           \
+  pipeline_binary_loaded &=                                                   \
+      (dfn.name = PFN_##name(ifn.vkGetDeviceProcAddr(device->device_, #name))) \
+      != nullptr;
+#include "xenia/ui/vulkan/functions/device_khr_pipeline_binary.inc"
+#undef XE_UI_VULKAN_FUNCTION
+    if (!pipeline_binary_loaded) {
+      XELOGW(
+          "VulkanDevice: VK_KHR_pipeline_binary entry point missing on '{}', "
+          "pipeline binaries not used",
+          properties.deviceName);
+      device->extensions_.ext_KHR_pipeline_binary = false;
     }
   }
 

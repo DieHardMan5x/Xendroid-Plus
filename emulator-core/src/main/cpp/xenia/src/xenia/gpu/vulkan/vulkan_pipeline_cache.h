@@ -38,6 +38,7 @@
 #include "xenia/gpu/registers.h"
 #include "xenia/gpu/shader_storage.h"
 #include "xenia/gpu/spirv_shader_translator.h"
+#include "xenia/gpu/vulkan/vulkan_pipeline_binary_store.h"
 #include "xenia/gpu/vulkan/vulkan_pipeline_cache_budget.h"
 #include "xenia/gpu/vulkan/vulkan_pipeline_cache_file.h"
 #include "xenia/gpu/vulkan/vulkan_render_target_cache.h"
@@ -1037,6 +1038,21 @@ class VulkanPipelineCache : public GuestSpirvShaderCache::Host {
   // Of vk_pipeline_cache_ when it was loaded or last serialized.
   std::atomic<uint64_t> vk_pipeline_cache_bytes_{0};
   uint64_t vk_pipeline_cache_last_save_ms_ = 0;
+
+  // vulkan_pipeline_binary: null with it off or not usable. A pipeline goes
+  // either there or, if it is not to be captured, to vk_pipeline_cache_, never
+  // to both. One captured whose binaries do not get to the file (not given by
+  // the driver, the queue or the disk full) is in neither: it was created
+  // without vk_pipeline_cache_, counts as dropped and is compiled again by the
+  // next run. The creation threads take a reference, as the title may change
+  // under them.
+  void OpenPipelineBinaryStore(const std::filesystem::path& path,
+                               uint64_t max_bytes, uint32_t pipeline_version);
+  void ClosePipelineBinaryStore();
+  std::shared_ptr<pipeline_binary_store::Store> GetPipelineBinaryStore();
+  void LogPipelineBinaryStats();
+  std::mutex pipeline_binary_store_mutex_;
+  std::shared_ptr<pipeline_binary_store::Store> pipeline_binary_store_;
 };
 
 }  // namespace vulkan

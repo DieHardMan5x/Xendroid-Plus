@@ -37,6 +37,7 @@
 
 #if XE_PLATFORM_xendroid || XE_PLATFORM_ANDROID
 DECLARE_string(vulkan_lib_path);
+DECLARE_bool(vulkan_mali_direct_icd);
 #endif
 
 DEFINE_bool(protect_zero, true, "Protect the zero page from reads and writes.",
@@ -238,7 +239,21 @@ bool Memory::Initialize() {
   file_name_ = fmt::format("xenia_memory_{}", Clock::QueryHostTickCount());
 
 #if !XE_PLATFORM_WIN32 && !XE_PLATFORM_MAC
-  if (IsGuestRamOpaqueFdEnabled()) {
+  bool use_opaque_fd = IsGuestRamOpaqueFdEnabled();
+#if XE_PLATFORM_xendroid || XE_PLATFORM_ANDROID
+  // The probe below opens the custom driver with the system's loader, before the
+  // graphics system may choose to open it without.
+  if (use_opaque_fd && cvars::vulkan_mali_direct_icd &&
+      !cvars::vulkan_lib_path.empty() &&
+      (access("/dev/mali0", F_OK) == 0 ||
+       access("/sys/class/misc/mali0", F_OK) == 0)) {
+    XELOGW(
+        "Memory: vulkan_guest_ram_opaque_fd is ignored with "
+        "vulkan_mali_direct_icd");
+    use_opaque_fd = false;
+  }
+#endif
+  if (use_opaque_fd) {
     const size_t phys_alloc_size = ComputeOpaqueFdPhysicalAllocationSize(
         0x20000000ull, system_allocation_granularity_);
     std::string custom_icd_path;

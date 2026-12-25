@@ -466,6 +466,10 @@ class VulkanDevice {
     // VK_KHR_fragment_shading_rate (#227), only requested with
     // vulkan_fragment_shading_rate.
     bool ext_KHR_fragment_shading_rate = false;
+    // VK_KHR_pipeline_binary (#484), only requested with vulkan_pipeline_binary.
+    // True only with the feature on, along with that of VK_KHR_maintenance5
+    // (#471), on a driver that does not prefer its internal cache.
+    bool ext_KHR_pipeline_binary = false;
     // VK_KHR_buffer_device_address (#245, promoted to 1.2)
     bool ext_1_2_KHR_buffer_device_address = false;
     bool ext_KHR_buffer_device_address = false;
@@ -616,6 +620,8 @@ class VulkanDevice {
     // VK_EXT_extended_dynamic_state3 (#456) - never promoted, always loaded by
     // EXT name and only when the extension is present (optional, non-fatal).
 #include "xenia/ui/vulkan/functions/device_ext_extended_dynamic_state3.inc"
+    // VK_KHR_pipeline_binary (#484, optional, non-fatal).
+#include "xenia/ui/vulkan/functions/device_khr_pipeline_binary.inc"
     // VK_KHR_push_descriptor (#81, optional, non-fatal).
 #include "xenia/ui/vulkan/functions/device_khr_push_descriptor.inc"
     // VK_EXT_descriptor_buffer (#317, optional, non-fatal).

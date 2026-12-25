@@ -51,6 +51,9 @@ vkDestroyInstance(VkInstance instance, const VkAllocationCallbacks* pAllocator);
 
 #include "third_party/libadrenotools/include/adrenotools/priv.h"
 #include "third_party/libadrenotools/include/adrenotools/driver.h"
+#include "xenia/ui/vulkan/vulkan_frame_check_android.h"
+#include "xenia/ui/vulkan/vulkan_mesa_icd_android.h"
+#include "xenia/ui/vulkan/vulkan_wsi_android.h"
 extern std::string g_native_lib_dir;
 
 // Turnip quirks are keyed off the GPU generation and the vendor OS, both of which have
@@ -110,6 +113,14 @@ bool IsVendorOsNeedingUbwcFlagHint() {
 }  // namespace
 
 DEFINE_string(vulkan_lib_path, "", "Custom Driver Library Path", "Vulkan");
+DEFINE_bool(
+    vulkan_mali_direct_icd, false,
+    "Experimental, Arm Mali only: when adrenotools can't load the selected Mesa "
+    "PanVK driver, open it without the system's Vulkan loader. If it can't show "
+    "a frame, or hasn't passed the check of the Drivers screen, the system "
+    "driver is used in the same start. Nothing changes on other GPUs or with "
+    "other drivers, except that vulkan_guest_ram_opaque_fd is ignored on Mali.",
+    "Vulkan");
 DEFINE_bool(
     vulkan_force_api_1_1, false,
     "Force the Vulkan 1.1 compatibility profile (kTier11Minimal) on Vulkan "
@@ -283,8 +294,173 @@ bool RequestGpuPowerControl(const char* reason) { return false; }
 bool ReleaseGpuPowerControl(const char* reason) { return false; }
 #endif
 
+namespace {
+std::atomic<bool> selected_driver_set_aside{false};
+}  // namespace
+
+bool VulkanInstance::WasSelectedDriverSetAside() {
+  return selected_driver_set_aside.load(std::memory_order_relaxed);
+}
+
 std::unique_ptr<VulkanInstance> VulkanInstance::Create(
-    const bool with_surface, const int validation_level) {
+    const bool with_surface, const int validation_level,
+    [[maybe_unused]] const DirectIcdApproval approval) {
+#if XE_PLATFORM_ANDROID || XE_PLATFORM_xendroid
+  if (cvars::vulkan_mali_direct_icd) {
+    return CreateWithDirectIcdAllowed(with_surface, validation_level, approval);
+  }
+#endif
+  return CreateOnRoute(with_surface, validation_level,
+                       DriverRoute::kAdrenotools);
+}
+
+#if XE_PLATFORM_ANDROID || XE_PLATFORM_xendroid
+namespace {
+
+// adrenotools succeeds even if the system's loader then refuses the driver and
+// takes the vendor's, or its stub without a GPU, so the driver itself has to
+// tell. Only for a PanVK file: what doesn't say that it's PanVK is taken for the
+// vendor's.
+AdrenotoolsResult GetAdrenotoolsResult(const VulkanInstance* instance) {
+  if (!instance) {
+    return AdrenotoolsResult::kFailed;
+  }
+  std::vector<VkPhysicalDevice> physical_devices;
+  instance->EnumeratePhysicalDevices(physical_devices);
+  if (physical_devices.empty()) {
+    return AdrenotoolsResult::kFailed;
+  }
+  return !instance->custom_driver_path().empty() &&
+                 instance->IsPanVk(physical_devices.front())
+             ? AdrenotoolsResult::kLoaded
+             : AdrenotoolsResult::kOtherDriver;
+}
+
+// Why a game wouldn't run on this instance, or an empty string. Known before
+// anything else is made, so the start can go on with another driver.
+FrameCheckResult CheckDirectIcd(const VulkanInstance& instance,
+                                bool with_surface) {
+  std::vector<VkPhysicalDevice> physical_devices;
+  instance.EnumeratePhysicalDevices(physical_devices);
+  if (physical_devices.empty()) {
+    return {"it has no device for this GPU"};
+  }
+  FrameCheckResult result;
+  for (const VkPhysicalDevice physical_device : physical_devices) {
+    if (with_surface) {
+      result = CheckFramesOffScreen(instance, physical_device);
+      if (result.gpu_is_stuck) {
+        break;
+      }
+      if (!result.error.empty()) {
+        continue;
+      }
+    }
+    if (VulkanDevice::CreateIfSupported(&instance, physical_device,
+                                        /*with_gpu_emulation=*/true,
+                                        with_surface)) {
+      return {};
+    }
+    result.error = "its device lacks what the emulator needs";
+  }
+  return result;
+}
+
+}  // namespace
+
+std::unique_ptr<VulkanInstance> VulkanInstance::CreateWithDirectIcdAllowed(
+    const bool with_surface, const int validation_level,
+    const DirectIcdApproval approval) {
+  selected_driver_set_aside.store(false, std::memory_order_relaxed);
+  const std::string driver_path = cvars::vulkan_lib_path;
+  DriverRouteInputs inputs;
+  inputs.option_enabled = true;
+  // The option may come in a configuration from another phone. On Adreno nothing
+  // else is asked for.
+  inputs.gpu_vendor =
+      HasKgslDevice()
+          ? GpuVendor::kAdreno
+          : ClassifyGpuVendor(false, access("/dev/sgpu", F_OK) == 0,
+                              access("/dev/mali0", F_OK) == 0 ||
+                                  access("/sys/class/misc/mali0", F_OK) == 0);
+  DriverFileFacts facts;
+  if (inputs.gpu_vendor == GpuVendor::kMali) {
+    std::error_code file_error;
+    inputs.driver_selected = !driver_path.empty() &&
+                             std::filesystem::exists(driver_path, file_error);
+    if (inputs.driver_selected) {
+      facts = ReadDriverFile(driver_path);
+      inputs.driver_is_panvk = facts.is_panvk;
+    }
+  }
+  if (!inputs.driver_is_panvk) {
+    // As without the option.
+    return CreateOnRoute(with_surface, validation_level,
+                         DriverRoute::kAdrenotools);
+  }
+
+  inputs.direct_icd_approved = approval == DirectIcdApproval::kWaivedForProbe ||
+                               HasDirectIcdApproval(driver_path);
+  inputs.exports_hal_module = facts.exports_hal_module;
+  if (ResolveDriverRoute(inputs) == DriverRoute::kAdrenotools) {
+    // Destroyed before another one is made.
+    std::unique_ptr<VulkanInstance> instance =
+        CreateOnRoute(with_surface, validation_level, DriverRoute::kAdrenotools);
+    inputs.adrenotools = GetAdrenotoolsResult(instance.get());
+    if (ResolveDriverRoute(inputs) == DriverRoute::kAdrenotools) {
+      if (inputs.adrenotools == AdrenotoolsResult::kOtherDriver) {
+        XELOGW(
+            "Mesa ICD: the system's loader refused '{}' and took the phone's "
+            "own driver. The selected one isn't opened directly, as it hasn't "
+            "passed the check on this system: check it in the Drivers screen",
+            driver_path);
+        // What the app tells about the run comes from here.
+        instance->custom_driver_path_.clear();
+        selected_driver_set_aside.store(true, std::memory_order_relaxed);
+      }
+      return instance;
+    }
+  }
+
+  if (ResolveDriverRoute(inputs) == DriverRoute::kMesaIcd) {
+    XELOGI("Mesa ICD: adrenotools can't load '{}' ({}); opening it directly",
+           driver_path,
+           facts.exports_hal_module ? "the system's loader refused it"
+                                    : "it isn't a driver for Android's loader");
+    std::unique_ptr<VulkanInstance> instance =
+        CreateOnRoute(with_surface, validation_level, DriverRoute::kMesaIcd);
+    const FrameCheckResult check =
+        instance ? CheckDirectIcd(*instance, with_surface)
+                 : FrameCheckResult{"it gives no Vulkan instance"};
+    if (check.error.empty()) {
+      XELOGI("Mesa ICD: '{}' is in use", driver_path);
+      return instance;
+    }
+    XELOGE("Mesa ICD: can't use '{}': {}; falling back to system Vulkan driver",
+           driver_path, check.error);
+    if (check.gpu_is_stuck) {
+      // Still used by the device that the check left behind.
+      instance.release();
+    }
+    inputs.direct_icd_failed = true;
+  } else {
+    XELOGW(
+        "Mesa ICD: the system's loader can't use '{}' ({}), and it isn't opened "
+        "directly, as it hasn't passed the check on this system: check it in the "
+        "Drivers screen. Going on with the system Vulkan driver",
+        driver_path,
+        facts.exports_hal_module ? "tried" : "it isn't a driver for it");
+  }
+  // Only the driver of the system is left.
+  selected_driver_set_aside.store(true, std::memory_order_relaxed);
+  return CreateOnRoute(with_surface, validation_level,
+                       ResolveDriverRoute(inputs));
+}
+#endif
+
+std::unique_ptr<VulkanInstance> VulkanInstance::CreateOnRoute(
+    const bool with_surface, const int validation_level,
+    [[maybe_unused]] const DriverRoute route) {
   std::unique_ptr<VulkanInstance> vulkan_instance(new VulkanInstance());
 
   // Load the RenderDoc API if connected.
@@ -317,7 +493,9 @@ std::unique_ptr<VulkanInstance> VulkanInstance::Create(
       setenv("TU_DEBUG", tu_debug.c_str(), 1);
       XELOGI("Set TU_DEBUG={} for the Turnip Vulkan driver", tu_debug);
     }
-    std::string custom_lib_path = cvars::vulkan_lib_path;
+    std::string custom_lib_path = route != DriverRoute::kSystem
+                                      ? std::string(cvars::vulkan_lib_path)
+                                      : std::string();
     const bool has_kgsl = HasKgslDevice();
     bool custom_lib_exists =
         !custom_lib_path.empty() && std::filesystem::exists(custom_lib_path);
@@ -410,7 +588,25 @@ std::unique_ptr<VulkanInstance> VulkanInstance::Create(
              cvars::turnip_perf_sampler,
              cvars::turnip_perf_sampler_period_ms);
     }
-    if (custom_lib_exists) {
+    if (route == DriverRoute::kMesaIcd) {
+      NativeWindowApi window_api;
+      if (!LoadNativeWindowApi(window_api)) {
+        return nullptr;
+      }
+      const MesaIcd icd = OpenMesaIcd(
+          custom_lib_path, ReadDriverFile(custom_lib_path), g_native_lib_dir);
+      if (!icd.library) {
+        XELOGE("Mesa ICD: can't open '{}': {}", custom_lib_path, icd.error);
+        return nullptr;
+      }
+      XELOGI("Mesa ICD: opened '{}', interface version {}", custom_lib_path,
+             icd.interface_version);
+      vulkan_instance->loader_ = icd.library;
+      vulkan_instance->custom_driver_path_ = custom_lib_path;
+      vulkan_instance->is_direct_icd_ = true;
+      ifn.vkGetInstanceProcAddr =
+          PutAndroidWsiOverIcd(icd.get_instance_proc_addr, window_api);
+    } else if (custom_lib_exists) {
       std::string hook_dir = g_native_lib_dir + '/';
       const size_t slash_pos = custom_lib_path.find_last_of('/');
       std::string custom_lib_dir =
@@ -511,8 +707,14 @@ std::unique_ptr<VulkanInstance> VulkanInstance::Create(
 #else
 #error No Vulkan loader library loading provided for the target platform.
 #endif
-  XE_VULKAN_LOAD_LOADER_FUNCTION(vkGetInstanceProcAddr);
-  XE_VULKAN_LOAD_LOADER_FUNCTION(vkDestroyInstance);
+  if (vulkan_instance->is_direct_icd_) {
+    // Drivers don't export the functions of the loader.
+    ifn.vkDestroyInstance = PFN_vkDestroyInstance(
+        ifn.vkGetInstanceProcAddr(nullptr, "vkDestroyInstance"));
+  } else {
+    XE_VULKAN_LOAD_LOADER_FUNCTION(vkGetInstanceProcAddr);
+    XE_VULKAN_LOAD_LOADER_FUNCTION(vkDestroyInstance);
+  }
 #undef XE_VULKAN_LOAD_LOADER_FUNCTION
   if (!functions_loaded) {
     XELOGE("Failed to get Vulkan loader function pointers");
@@ -1109,6 +1311,39 @@ VulkanInstance::~VulkanInstance() {
     FreeLibrary(loader_);
   }
 #endif
+}
+
+bool VulkanInstance::IsPanVk(const VkPhysicalDevice physical_device) const {
+  if (!extensions_.ext_1_1_KHR_get_physical_device_properties2) {
+    return false;
+  }
+  VkPhysicalDeviceProperties device_properties;
+  functions_.vkGetPhysicalDeviceProperties(physical_device, &device_properties);
+  if (device_properties.apiVersion < VK_MAKE_API_VERSION(0, 1, 2, 0)) {
+    uint32_t extension_count = 0;
+    functions_.vkEnumerateDeviceExtensionProperties(physical_device, nullptr,
+                                                    &extension_count, nullptr);
+    std::vector<VkExtensionProperties> extensions(extension_count);
+    functions_.vkEnumerateDeviceExtensionProperties(
+        physical_device, nullptr, &extension_count, extensions.data());
+    extensions.resize(extension_count);
+    bool has_driver_properties = false;
+    for (const VkExtensionProperties& extension : extensions) {
+      has_driver_properties |=
+          !std::strcmp(extension.extensionName,
+                       VK_KHR_DRIVER_PROPERTIES_EXTENSION_NAME);
+    }
+    if (!has_driver_properties) {
+      return false;
+    }
+  }
+  VkPhysicalDeviceDriverProperties driver_properties = {
+      VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
+  VkPhysicalDeviceProperties2 properties = {
+      VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
+  properties.pNext = &driver_properties;
+  functions_.vkGetPhysicalDeviceProperties2(physical_device, &properties);
+  return driver_properties.driverID == VK_DRIVER_ID_MESA_PANVK;
 }
 
 void VulkanInstance::EnumeratePhysicalDevices(

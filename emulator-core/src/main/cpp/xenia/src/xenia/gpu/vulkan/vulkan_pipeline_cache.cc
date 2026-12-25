@@ -46,6 +46,7 @@
 #include "xenia/gpu/vulkan/in_pass_resolve_logic.h"
 #include "xenia/gpu/vulkan/vulkan_blend_state.h"
 #include "xenia/gpu/vulkan/vulkan_command_processor.h"
+#include "xenia/gpu/vulkan/vulkan_pipeline_binary_driver.h"
 #include "xenia/gpu/vulkan/vulkan_shader.h"
 #include "xenia/gpu/vulkan/vulkan_shared_memory.h"
 #include "xenia/gpu/xenos.h"
@@ -4318,7 +4319,27 @@ bool VulkanPipelineCache::EnsurePipelineCreated(
   VkPipeline pipeline = VK_NULL_HANDLE;
   VkResult result = VK_ERROR_INITIALIZATION_FAILED;
   bool gpl_fast_linked = false;
-  if (use_graphics_pipeline_library_ && !creating_placeholder &&
+  // vulkan_pipeline_binary. Whole pipelines rather than libraries: a stored one
+  // is ready as it is, with nothing to link. Placeholders are cheap, and the
+  // statistics are of what the driver compiles.
+  auto binary_created_from = pipeline_binary_store::CreatedFrom::kNothing;
+  if (vulkan_device->extensions().ext_KHR_pipeline_binary &&
+      !creating_placeholder && !capture_statistics &&
+      !creation_arguments.lto_link_only) {
+    if (const std::shared_ptr<pipeline_binary_store::Store> binary_store =
+            GetPipelineBinaryStore()) {
+      PipelineBinaryDriver driver(dfn, device, pipeline_create_info);
+      binary_created_from =
+          pipeline_binary_store::CreatePipeline(*binary_store, driver);
+      if (binary_created_from !=
+          pipeline_binary_store::CreatedFrom::kNothing) {
+        pipeline = driver.pipeline();
+        result = VK_SUCCESS;
+      }
+    }
+  }
+  if (result != VK_SUCCESS && use_graphics_pipeline_library_ &&
+      !creating_placeholder &&
       !capture_statistics && !capture_ir && !is_tessellated &&
       !description.rasterizer_discard &&
       creation_arguments.geometry_shader == VK_NULL_HANDLE) {
@@ -4542,7 +4563,9 @@ bool VulkanPipelineCache::EnsurePipelineCreated(
   }
   if (result == VK_SUCCESS) {
     // Mark the persistent VkPipelineCache dirty so EndSubmission re-saves it.
-    vk_pipeline_cache_dirty_.store(true, std::memory_order_relaxed);
+    if (binary_created_from == pipeline_binary_store::CreatedFrom::kNothing) {
+      vk_pipeline_cache_dirty_.store(true, std::memory_order_relaxed);
+    }
     if (capture_statistics) {
       LogPipelineStatistics(
           *vulkan_device, pipeline,
@@ -4660,7 +4683,14 @@ bool VulkanPipelineCache::EnsurePipelineCreated(
              creation_arguments.pixel_shader
                  ? creation_arguments.pixel_shader->shader().ucode_data_hash()
                  : 0,
-             gpl_fast_linked ? " (GPL fast-link)" : "");
+             gpl_fast_linked ? " (GPL fast-link)"
+             : binary_created_from ==
+                     pipeline_binary_store::CreatedFrom::kStoredBinaries
+                 ? " (stored binaries)"
+             : binary_created_from ==
+                     pipeline_binary_store::CreatedFrom::kCompiler
+                 ? " (binaries captured)"
+                 : "");
     }
   }
 
@@ -4721,6 +4751,7 @@ void VulkanPipelineCache::InitializeShaderStorage(
     if (completion_callback) {
       completion_callback = [this, orig = std::move(completion_callback)]() {
         startup_loading_ = false;
+        LogPipelineBinaryStats();
         if (vk_pipeline_cache_dirty_.exchange(false,
                                               std::memory_order_acq_rel)) {
           SaveVkPipelineCacheAsync();
@@ -4730,6 +4761,7 @@ void VulkanPipelineCache::InitializeShaderStorage(
     } else {
       completion_callback = [this]() {
         startup_loading_ = false;
+        LogPipelineBinaryStats();
         if (vk_pipeline_cache_dirty_.exchange(false,
                                               std::memory_order_acq_rel)) {
           SaveVkPipelineCacheAsync();
@@ -4841,6 +4873,20 @@ void VulkanPipelineCache::InitializeShaderStorage(
 #else
   constexpr uint64_t physical_memory_bytes = UINT64_MAX;
 #endif
+  if (vulkan_device->extensions().ext_KHR_pipeline_binary) {
+    OpenPipelineBinaryStore(
+        shader_storage_local_root / (vk_pipeline_cache_name + ".pbin"),
+        pipeline_cache_budget::HardMaxBytes(
+            pipeline_cache_budget::MaxBytes(physical_memory_bytes)),
+        pipeline_config.version);
+    if (GetPipelineBinaryStore()) {
+      // Only what the store does not take goes to the VkPipelineCache, in a
+      // file of its own: the usual one, as big as all the pipelines of the
+      // title, is neither loaded nor lost for when the option is off again.
+      vk_pipeline_cache_path_ =
+          shader_storage_local_root / (vk_pipeline_cache_name + ".rest.vk.bin");
+    }
+  }
   vk_pipeline_cache_store_ =
       std::make_unique<pipeline_cache_budget::BudgetedStore>(
           vk_pipeline_cache_path_, pipeline_cache_identity,
@@ -5278,7 +5324,86 @@ void VulkanPipelineCache::SaveVkPipelineCacheSync() {
   SaveVkPipelineCacheFromHandle(vk_pipeline_cache_);
 }
 
+void VulkanPipelineCache::OpenPipelineBinaryStore(
+    const std::filesystem::path& path, uint64_t max_bytes,
+    uint32_t pipeline_version) {
+  const ui::vulkan::VulkanDevice* const vulkan_device =
+      command_processor_.GetVulkanDevice();
+  const ui::vulkan::VulkanDevice::Properties& device_properties =
+      vulkan_device->properties();
+  pipeline_binary_store::Header header;
+  header.vendor_id = device_properties.vendorID;
+  header.device_id = device_properties.deviceID;
+  header.driver_version = device_properties.driverVersion;
+  header.pipeline_version = pipeline_version;
+  static_assert(sizeof(header.cache_uuid) == VK_UUID_SIZE);
+  std::memcpy(header.cache_uuid, device_properties.pipelineCacheUUID,
+              VK_UUID_SIZE);
+  if (!PipelineBinaryDriver<ui::vulkan::VulkanDevice::Functions>::GetKey(
+          vulkan_device->functions(), vulkan_device->device(), nullptr,
+          header.global_key)) {
+    XELOGW("Pipeline binaries: not used, the driver has no global key");
+    return;
+  }
+  const std::string name = xe::path_to_utf8(path.filename());
+  pipeline_binary_store::Store::Options options;
+  options.max_bytes = max_bytes;
+  options.writer_init = []() {
+    xe::threading::set_name("Pipeline Binaries");
+#if XE_PLATFORM_LINUX
+    // As the shader storage writer.
+    setpriority(PRIO_PROCESS, 0, 10);
+#endif
+  };
+  options.warn = [name](const std::string& message) {
+    XELOGW("Pipeline binaries {}: {}", name, message);
+  };
+  std::string description;
+  std::shared_ptr<pipeline_binary_store::Store> store =
+      pipeline_binary_store::Store::Open(path, header, std::move(options),
+                                         description);
+  XELOGI("Pipeline binaries {}: {}, limit {} MiB", name, description,
+         max_bytes >> 20);
+  std::lock_guard<std::mutex> lock(pipeline_binary_store_mutex_);
+  pipeline_binary_store_ = std::move(store);
+}
+
+void VulkanPipelineCache::ClosePipelineBinaryStore() {
+  LogPipelineBinaryStats();
+  std::shared_ptr<pipeline_binary_store::Store> store;
+  {
+    std::lock_guard<std::mutex> lock(pipeline_binary_store_mutex_);
+    store = std::move(pipeline_binary_store_);
+    pipeline_binary_store_ = nullptr;
+  }
+  if (store) {
+    store->Close();
+  }
+}
+
+std::shared_ptr<pipeline_binary_store::Store>
+VulkanPipelineCache::GetPipelineBinaryStore() {
+  std::lock_guard<std::mutex> lock(pipeline_binary_store_mutex_);
+  return pipeline_binary_store_;
+}
+
+void VulkanPipelineCache::LogPipelineBinaryStats() {
+  const std::shared_ptr<pipeline_binary_store::Store> store =
+      GetPipelineBinaryStore();
+  if (!store) {
+    return;
+  }
+  const pipeline_binary_store::Store::Stats stats = store->GetStats();
+  XELOGI(
+      "Pipeline binaries: {} pipelines in {} bytes; this run {} created from "
+      "them, {} stored, {} dropped",
+      stats.entries, stats.file_bytes, stats.loaded, stats.stored,
+      stats.dropped);
+}
+
 void VulkanPipelineCache::ShutdownShaderStorage() {
+  ClosePipelineBinaryStore();
+
   // Block new async snapshot saves from command/creation threads before
   // draining storage_writer_ and tearing down vk_pipeline_cache_store_.
   vk_pipeline_cache_active_.store(false, std::memory_order_release);

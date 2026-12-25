@@ -64,3 +64,12 @@ int AHardwareBuffer_allocate(const void* desc, void** out) {
 }
 
 void AHardwareBuffer_release(void* buffer) { (void)buffer; }
+
+// The static libdl of the NDK does not have it. Only the direct Mesa route calls
+// it, and no test opens a driver.
+void* android_dlopen_ext(const char* name, int flags, const void* info) {
+  (void)name;
+  (void)flags;
+  (void)info;
+  return NULL;
+}

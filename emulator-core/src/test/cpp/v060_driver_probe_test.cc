@@ -82,8 +82,11 @@ struct VulkanPresenter {
 }  // namespace xe::ui::vulkan
 
 #include "xenia/ui/vulkan/vulkan_device.cc"
+#include "xenia/ui/vulkan/vulkan_frame_check_android.cc"
 #include "xenia/ui/vulkan/vulkan_instance.cc"
+#include "xenia/ui/vulkan/vulkan_mesa_icd_android.cc"
 #include "xenia/ui/vulkan/vulkan_provider.cc"
+#include "xenia/ui/vulkan/vulkan_wsi_android.cc"
 
 #include "xe_android_driver_probe.h"
 

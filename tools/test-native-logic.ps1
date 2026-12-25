@@ -775,6 +775,30 @@ if (Test-Path $V060CacheBudgetSrc) {
   $Passed++
 }
 
+# The file of the pipelines' binaries (vulkan_pipeline_binary), and the order of the calls to the driver.
+$V060BinaryStoreSrc = Join-Path $TestDir "v060_pipeline_binary_store_test.cc"
+if (Test-Path $V060BinaryStoreSrc) {
+  $V060BinaryStoreExe = Join-Path $BuildDir "v060_pipeline_binary_store_test.exe"
+  & $Compiler @CommonFlags "-Werror" "-pthread" $V060BinaryStoreSrc -o $V060BinaryStoreExe
+  if ($LASTEXITCODE -ne 0) { throw "Compile failed for v060_pipeline_binary_store_test" }
+  & $V060BinaryStoreExe
+  if ($LASTEXITCODE -ne 0) { throw "Test failed: v060_pipeline_binary_store_test" }
+  $Passed++
+}
+
+# The calls of vulkan_pipeline_binary to the driver, over vk* functions made up by the test.
+$V060BinaryDriverSrc = Join-Path $TestDir "v060_pipeline_binary_driver_test.cc"
+if (Test-Path $V060BinaryDriverSrc) {
+  $V060BinaryDriverExe = Join-Path $BuildDir "v060_pipeline_binary_driver_test.exe"
+  & $Compiler @CommonFlags "-Werror" "-pthread" `
+    "-I" (Join-Path $Xenia "third_party\Vulkan-Headers\include") `
+    $V060BinaryDriverSrc -o $V060BinaryDriverExe
+  if ($LASTEXITCODE -ne 0) { throw "Compile failed for v060_pipeline_binary_driver_test" }
+  & $V060BinaryDriverExe
+  if ($LASTEXITCODE -ne 0) { throw "Test failed: v060_pipeline_binary_driver_test" }
+  $Passed++
+}
+
 # Per-title settings through the production config loader: over the defaults, under the title's own file.
 $V060QuirksSrc = Join-Path $TestDir "v060_game_quirks_test.cc"
 if (Test-Path $V060QuirksSrc) {
@@ -883,6 +907,21 @@ if (Test-Path $V060DriverProbeSrc) {
   if ($LASTEXITCODE -ne 0) { throw "Compile failed for v060_driver_probe_test" }
   & $V060DriverProbeExe
   if ($LASTEXITCODE -ne 0) { throw "Test failed: v060_driver_probe_test" }
+  $Passed++
+}
+
+# Mesa drivers opened without the system's Vulkan loader on Mali: the route, the
+# swapchain over native buffers and the fallback, over a fake driver and window.
+$V060MesaIcdSrc = Join-Path $TestDir "v060_mesa_icd_routing_test.cc"
+if (Test-Path $V060MesaIcdSrc) {
+  $V060MesaIcdExe = Join-Path $BuildDir "v060_mesa_icd_routing_test.exe"
+  & $Compiler @CommonFlags "-w" "-DFMT_HEADER_ONLY" "-pthread" `
+    "-I" (Join-Path $Xenia "third_party\Vulkan-Headers\include") `
+    "-I" (Join-Path $TestDir "stubs\android_host") `
+    $V060MesaIcdSrc -o $V060MesaIcdExe
+  if ($LASTEXITCODE -ne 0) { throw "Compile failed for v060_mesa_icd_routing_test" }
+  & $V060MesaIcdExe
+  if ($LASTEXITCODE -ne 0) { throw "Test failed: v060_mesa_icd_routing_test" }
   $Passed++
 }
 
