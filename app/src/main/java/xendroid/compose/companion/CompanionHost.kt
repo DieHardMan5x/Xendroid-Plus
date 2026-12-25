@@ -381,8 +381,9 @@ class CompanionHost private constructor(
         synchronized(joinLock) {
             if (!running.compareAndSet(true, false)) return
             runCatching { streamServer.close() }
-            clients.values.toList().forEach { it.close("companion mode off") }
-            pendingHandshakes = handshakeConns.toList()
+            // Not Kotlin's toList(): it throws when the last phone leaves between its size check and its read.
+            for (phone in clients.values) phone.close("companion mode off")
+            pendingHandshakes = ArrayList(handshakeConns)
             handshakeConns.clear()
         }
         // Close all active in-flight handshakes BEFORE cancelling the watchdog so
