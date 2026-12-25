@@ -16,6 +16,8 @@
 #include "xenia/base/math.h"
 #include "xenia/base/memory.h"
 #include "xenia/gpu/gpu_flags.h"
+#include "xenia/gpu/gpu_accuracy_helpers.h"
+#include "xenia/gpu/gpu_rb_vfetch_helpers.h"
 #include "xenia/gpu/registers.h"
 #include "xenia/gpu/texture_address.h"
 #include "xenia/gpu/texture_cache.h"
@@ -63,14 +65,16 @@ DEFINE_bool(
     "GPU");
 
 DEFINE_bool(
-    resolve_copy_dest_number_packing, false,
+    resolve_copy_dest_number_packing, true,
     "Pack full-resolve fixed destinations according to copy_dest_number "
     "instead of assuming an unsigned fraction.\n"
-    "Off restores the pre-upstream packing and keeps signed/integer "
-    "destinations eligible for the raw fast copy. Only has an effect with "
-    "accurate_resolve_number_formats on; the lean shaders ignore the "
-    "destination number format entirely.",
+    "On by default with lazy accurate resolve shader instantiation "
+    "(accurate_resolve_number_formats_auto) so integer/signed HDR resolves "
+    "work across engines without regressing ordinary unsigned-fraction "
+    "resolves. Set to false as an escape hatch to restore legacy unsigned "
+    "fraction packing.",
     "GPU");
+UPDATE_from_bool(resolve_copy_dest_number_packing, 2026, 12, 16, 1, false);
 
 DEFINE_bool(
     resolve_fixed16_bias_copies_integers, false,
@@ -213,9 +217,9 @@ bool GetHostDepthPolygonOffsetIfNeeded(
 constexpr int8_t kD3D10StandardSamplePositions2x[2][2] = {{4, 4}, {-4, -4}};
 constexpr int8_t kD3D10StandardSamplePositions4x[4][2] = {
     {-2, -6}, {6, -2}, {-6, 2}, {2, 6}};
-constexpr int8_t kXenosSamplePositions2x[2][2] = {{0, -4}, {0, 4}};
+constexpr int8_t kXenosSamplePositions2x[2][2] = {{-4, 4}, {4, -4}};
 constexpr int8_t kXenosSamplePositions4x[4][2] = {
-    {-4, -4}, {4, -4}, {-4, 4}, {4, 4}};
+    {-2, -2}, {2, 2}, {-6, 6}, {6, -6}};
 
 void GetPreferredFacePolygonOffset(const RegisterFile& regs,
                                    bool primitive_polygonal, float& scale_out,
@@ -465,6 +469,40 @@ void GetHostViewportInfo(GetViewportInfoArgs* XE_RESTRICT args,
     offset_add_xy[0] += 0.5f;
     offset_add_xy[1] += 0.5f;
   }
+  // The bounds are around the offset in guest pixels.
+  float bounds_offset_add_xy[] = {offset_add_xy[0], offset_add_xy[1]};
+  // Only scale the whole pixel part of the viewport offset. Keep the Xenos
+  // sample offset in host pixels since the programmed sample positions don't
+  // scale (has207/xenia-edge; what titles add, sample_locations_logic.h).
+  if (args->xenos_sample_positions &&
+      args->msaa_samples != xenos::MsaaSamples::k1X &&
+      (args->draw_resolution_scale_x > 1 ||
+       args->draw_resolution_scale_y > 1)) {
+    float offset_fraction_xy[2];
+    for (uint32_t i = 0; i < 2; ++i) {
+      float offset_axis = offset_base_xy[i] + offset_add_xy[i];
+      offset_fraction_xy[i] = offset_axis - std::floor(offset_axis) - 0.5f;
+    }
+    const bool is_4x = args->msaa_samples >= xenos::MsaaSamples::k4X;
+    const int8_t(*sample_positions)[2] =
+        is_4x ? kXenosSamplePositions4x : kXenosSamplePositions2x;
+    const uint32_t sample_count = is_4x ? 4 : 2;
+    for (uint32_t i = 0; i < sample_count; ++i) {
+      if (offset_fraction_xy[0] ==
+              float(sample_positions[i][0]) * (1.0f / 16.0f) &&
+          offset_fraction_xy[1] ==
+              float(sample_positions[i][1]) * (1.0f / 16.0f)) {
+        for (uint32_t j = 0; j < 2; ++j) {
+          uint32_t axis_resolution_scale =
+              j ? args->draw_resolution_scale_y : args->draw_resolution_scale_x;
+          offset_add_xy[j] -= offset_fraction_xy[j] *
+                              float(axis_resolution_scale - 1) /
+                              float(axis_resolution_scale);
+        }
+        break;
+      }
+    }
+  }
 
   // The maximum value is at least the maximum host render target size anyway -
   // and a guest pixel is always treated as a whole with resolution scaling.
@@ -488,6 +526,7 @@ void GetHostViewportInfo(GetViewportInfoArgs* XE_RESTRICT args,
     // XY.
     for (uint32_t i = 0; i < 2; ++i) {
       viewport_info_out.xy_offset[i] = 0;
+      viewport_info_out.xy_offset_fraction[i] = 0.0f;
       uint32_t extent_axis_unscaled =
           std::min(xenos::kTexture2DCubeMaxWidthHeight, xy_max_unscaled[i]);
       viewport_info_out.xy_extent[i] =
@@ -529,13 +568,14 @@ void GetHostViewportInfo(GetViewportInfoArgs* XE_RESTRICT args,
       uint32_t axis_resolution_scale =
           i ? args->draw_resolution_scale_y : args->draw_resolution_scale_x;
       float offset_axis = offset_base_xy[i] + offset_add_xy[i];
+      float bounds_offset_axis = offset_base_xy[i] + bounds_offset_add_xy[i];
       float scale_axis = scale_xy[i];
       float scale_axis_abs = std::abs(scale_xy[i]);
       float axis_max_unscaled_float = float(xy_max_unscaled[i]);
       int32_t axis_1_int = int32_t(std::floor(xe::clamp_float(
-          offset_axis + scale_axis_abs, 0.0f, axis_max_unscaled_float)));
+          bounds_offset_axis + scale_axis_abs, 0.0f, axis_max_unscaled_float)));
       int32_t axis_0_int = int32_t(std::floor(
-          xe::clamp_float(offset_axis - scale_axis_abs,
+          xe::clamp_float(bounds_offset_axis - scale_axis_abs,
                           float(axis_1_int) - axis_max_unscaled_float,
                           axis_max_unscaled_float)));
       uint32_t axis_extent_int =
@@ -543,6 +583,7 @@ void GetHostViewportInfo(GetViewportInfoArgs* XE_RESTRICT args,
       viewport_info_out.xy_offset[i] =
           axis_0_int * int32_t(axis_resolution_scale);
       viewport_info_out.xy_extent[i] = axis_extent_int * axis_resolution_scale;
+      viewport_info_out.xy_offset_fraction[i] = 0.0f;
       float ndc_scale_axis;
       float ndc_offset_axis;
       if (axis_extent_int) {
@@ -558,10 +599,21 @@ void GetHostViewportInfo(GetViewportInfoArgs* XE_RESTRICT args,
             ArchReciprocalRefined(axis_extent_rounded);
 
         ndc_scale_axis = scale_axis * 2.0f * inv_axis_extent_rounded;
+        float delta_unscaled =
+            float(offset_axis) -
+            (float(axis_0_int) + axis_extent_rounded * 0.5f);
+        // has207/xenia-edge 96ae4318c: when host viewportSubPixelBits >= 4,
+        // apply the [0, 1) fractional pixel offset in the post-clip host
+        // VkViewport instead of pre-clip vertex shader ndc_offset, avoiding
+        // clip-edge dropouts (Mass Effect 2) and quarter-pixel depth-restore
+        // drift.
+        viewport_info_out.xy_offset_fraction[i] =
+            ExtractFractionalViewportOriginOffset(
+                args->fractional_viewport_origin && !args->origin_bottom_left,
+                axis_0_int, axis_max_unscaled_float, axis_resolution_scale,
+                delta_unscaled);
         // Move the origin of the snapped coordinates back to the original one.
-        ndc_offset_axis = (float(offset_axis) -
-                           (float(axis_0_int) + axis_extent_rounded * 0.5f)) *
-                          2.0f * inv_axis_extent_rounded;
+        ndc_offset_axis = delta_unscaled * 2.0f * inv_axis_extent_rounded;
       } else {
         // Empty viewport (everything outside the viewport scissor).
         ndc_scale_axis = 1.0f;
@@ -909,6 +961,163 @@ uint32_t GetNormalizedColorMask(const RegisterFile& regs,
     normalized_color_mask |= rt_write_mask << (4 * i);
   }
   return normalized_color_mask;
+}
+
+uint32_t ComputeColorTargetsWrittenOnEveryPath(const uint32_t* ucode_dwords,
+                                               size_t ucode_dword_count) {
+  if (!ucode_dwords || ucode_dword_count < 3) {
+    return 0;
+  }
+  uint32_t cf_pair_index_bound = uint32_t(ucode_dword_count / 3);
+  for (uint32_t i = 0; i < cf_pair_index_bound; ++i) {
+    ucode::ControlFlowInstruction cf_ab[2];
+    ucode::UnpackControlFlowInstructions(ucode_dwords + i * 3, cf_ab);
+    for (uint32_t j = 0; j < 2; ++j) {
+      if (ucode::IsControlFlowOpcodeExec(cf_ab[j].opcode())) {
+        cf_pair_index_bound =
+            std::min(cf_pair_index_bound, cf_ab[j].exec.address());
+      }
+    }
+  }
+  const uint32_t cf_count = cf_pair_index_bound * 2;
+  if (!cf_count) {
+    return 0;
+  }
+
+  std::vector<ucode::ControlFlowInstruction> cfs(cf_count);
+  std::vector<uint8_t> exec_writes(cf_count, 0);
+  for (uint32_t i = 0; i < cf_pair_index_bound; ++i) {
+    ucode::ControlFlowInstruction cf_ab[2];
+    ucode::UnpackControlFlowInstructions(ucode_dwords + i * 3, cf_ab);
+    for (uint32_t j = 0; j < 2; ++j) {
+      const uint32_t cf_idx = i * 2 + j;
+      cfs[cf_idx] = cf_ab[j];
+      const ucode::ControlFlowOpcode op = cf_ab[j].opcode();
+      if (op != ucode::ControlFlowOpcode::kExec &&
+          op != ucode::ControlFlowOpcode::kExecEnd) {
+        continue;
+      }
+      ParsedExecInstruction exec_instr;
+      ParseControlFlowExec(cf_ab[j].exec, cf_idx, exec_instr);
+      uint32_t sequence = exec_instr.sequence;
+      uint8_t written = 0;
+      for (uint32_t instr_offset = exec_instr.instruction_address;
+           instr_offset <
+           exec_instr.instruction_address + exec_instr.instruction_count;
+           ++instr_offset, sequence >>= 2) {
+        if ((sequence & 0b01u) != 0) {
+          continue;
+        }
+        if (size_t(instr_offset) * 3 + 3 > ucode_dword_count) {
+          break;
+        }
+        const auto& alu_op = *reinterpret_cast<const ucode::AluInstruction*>(
+            ucode_dwords + size_t(instr_offset) * 3);
+        ParsedAluInstruction parsed_alu;
+        ParseAluInstruction(alu_op, xenos::ShaderType::kPixel, parsed_alu);
+        if (parsed_alu.is_predicated) {
+          continue;
+        }
+        auto record_color = [&](const InstructionResult& res) {
+          if (res.storage_target == InstructionStorageTarget::kColor &&
+              res.storage_index < xenos::kMaxColorRenderTargets &&
+              res.GetUsedWriteMask() != 0) {
+            written |= uint8_t(1u << res.storage_index);
+          }
+        };
+        record_color(parsed_alu.vector_and_constant_result);
+        record_color(parsed_alu.scalar_result);
+      }
+      exec_writes[cf_idx] = written;
+    }
+  }
+
+  // Forward must-write fixed-point analysis (meet = bitwise AND).
+  std::vector<uint8_t> must_in(cf_count, 0b1111u);
+  std::vector<uint8_t> reachable(cf_count, 0);
+  must_in[0] = 0;
+  reachable[0] = 1;
+  uint8_t must_at_exit = 0b1111u;
+  bool any_exit_reachable = false;
+
+  bool changed = true;
+  while (changed) {
+    changed = false;
+    auto propagate_to = [&](uint32_t target, uint8_t mask) {
+      if (target >= cf_count) {
+        if (!any_exit_reachable || (must_at_exit & mask) != must_at_exit) {
+          must_at_exit = any_exit_reachable ? uint8_t(must_at_exit & mask)
+                                            : mask;
+          any_exit_reachable = true;
+          changed = true;
+        }
+        return;
+      }
+      if (!reachable[target]) {
+        reachable[target] = 1;
+        must_in[target] = mask;
+        changed = true;
+      } else if ((must_in[target] & mask) != must_in[target]) {
+        must_in[target] = uint8_t(must_in[target] & mask);
+        changed = true;
+      }
+    };
+    for (uint32_t u = 0; u < cf_count; ++u) {
+      if (!reachable[u]) {
+        continue;
+      }
+      const uint8_t in_mask = must_in[u];
+      const uint8_t out_mask = uint8_t(in_mask | exec_writes[u]);
+      const ucode::ControlFlowInstruction& cf = cfs[u];
+      switch (cf.opcode()) {
+        case ucode::ControlFlowOpcode::kExecEnd:
+          propagate_to(cf_count, out_mask);
+          break;
+        case ucode::ControlFlowOpcode::kCondExecEnd:
+        case ucode::ControlFlowOpcode::kCondExecPredEnd:
+        case ucode::ControlFlowOpcode::kCondExecPredCleanEnd:
+          propagate_to(cf_count, in_mask);
+          propagate_to(u + 1, in_mask);
+          break;
+        case ucode::ControlFlowOpcode::kCondJmp:
+          propagate_to(cf.cond_jmp.address(), out_mask);
+          if (!cf.cond_jmp.is_unconditional()) {
+            propagate_to(u + 1, out_mask);
+          }
+          break;
+        case ucode::ControlFlowOpcode::kLoopStart:
+          propagate_to(u + 1, out_mask);
+          propagate_to(cf.loop_start.address(), out_mask);
+          break;
+        case ucode::ControlFlowOpcode::kLoopEnd:
+          propagate_to(u + 1, out_mask);
+          propagate_to(cf.loop_end.address(), out_mask);
+          break;
+        case ucode::ControlFlowOpcode::kReturn:
+          break;
+        default:
+          propagate_to(u + 1, out_mask);
+          break;
+      }
+    }
+  }
+  return any_exit_reachable ? uint32_t(must_at_exit) : 0u;
+}
+
+uint32_t ResolveAliasedColorRenderTargetsMask(
+    const RegisterFile& regs, uint32_t normalized_color_mask,
+    uint32_t writes_color_targets_on_every_path) {
+  uint32_t active_rts = 0;
+  uint32_t edram_bases[xenos::kMaxColorRenderTargets] = {};
+  for (uint32_t i = 0; i < xenos::kMaxColorRenderTargets; ++i) {
+    if (normalized_color_mask & (uint32_t(0b1111) << (4 * i))) {
+      edram_bases[i] =
+          regs.Get<reg::RB_COLOR_INFO>(reg::RB_COLOR_INFO::rt_register_indices[i])
+              .color_base;
+    }
+  }
+  return ResolveAliasedColorRenderTargetsMaskFromBases(
+      normalized_color_mask, edram_bases, writes_color_targets_on_every_path);
 }
 
 void AddMemExportRanges(const RegisterFile& regs, const Shader& shader,
@@ -1514,9 +1723,12 @@ bool GetResolveInfo(const RegisterFile& regs, const Memory& memory,
   // was 0xFFFF and the shadow under the car a black square. Not with the
   // truncated -1...1 host formats, whose values already lack the range.
   bool copies_fixed16_integers = false;
+  const bool accurate_number_packing_active =
+      (cvars::accurate_resolve_number_formats ||
+       cvars::accurate_resolve_number_formats_auto) &&
+      cvars::resolve_copy_dest_number_packing;
   if (cvars::resolve_fixed16_bias_copies_integers &&
-      !(cvars::accurate_resolve_number_formats &&
-        cvars::resolve_copy_dest_number_packing) &&
+      !accurate_number_packing_active &&
       !is_depth && exp_bias >= 10 &&
       rb_copy_dest_info.copy_dest_number ==
           xenos::SurfaceNumberFormat::kSignedInteger) {
@@ -1656,12 +1868,17 @@ ResolveCopyShaderIndex ResolveInfo::GetCopyShader(
       !is_depth && color_edram_info.decode_pwl_gamma &&
       xenos::ColorRenderTargetFormat(color_edram_info.format) ==
           xenos::ColorRenderTargetFormat::k_8_8_8_8_GAMMA;
+  const FormatInfo& dest_format_info =
+      *FormatInfo::Get(xenos::TextureFormat(copy_dest_info.copy_dest_format));
+  const bool is_raw_copy = rb_vfetch::ShouldUseRawResolveCopy(
+      rb_copy_control.copy_command, dest_format_info.bits_per_pixel,
+      source_is_64bpp);
   if (rb_copy_control.copy_command == xenos::CopyCommand::kConvertTo1111) {
     assert_true(draw_resolution_scale_x == 1 && draw_resolution_scale_y == 1);
     assert_true(xenos::IsSingleCopySampleSelected(
         copy_dest_coordinate_info.copy_sample_select));
     shader = ResolveCopyShaderIndex::kDXT3AAs1111;
-  } else if (is_depth ||
+  } else if (is_depth || is_raw_copy ||
              (!gamma_decoded_source && !copy_dest_info.copy_dest_exp_bias &&
               xenos::IsSingleCopySampleSelected(
                   copy_dest_coordinate_info.copy_sample_select) &&
@@ -1680,8 +1897,6 @@ ResolveCopyShaderIndex ResolveInfo::GetCopyShader(
                                : ResolveCopyShaderIndex::kFast32bpp1x2xMSAA;
     }
   } else {
-    const FormatInfo& dest_format_info =
-        *FormatInfo::Get(xenos::TextureFormat(copy_dest_info.copy_dest_format));
     switch (dest_format_info.bits_per_pixel) {
       case 8:
         shader = ResolveCopyShaderIndex::kFull8bpp;

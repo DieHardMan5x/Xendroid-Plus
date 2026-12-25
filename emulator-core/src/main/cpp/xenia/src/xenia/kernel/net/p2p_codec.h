@@ -33,7 +33,8 @@ constexpr uint32_t kHostVirtualIp = 0x0AFB0001u;    // 10.251.0.1
 
 // XDP2 10-byte wire header:
 //   [0..3]  Magic: 0xF1 'X' 'P' '2'
-//   [4]     Kind:  1=DATA, 2=FWD_DATA (+4B orig_src_ipv4), 3=QOS, 4=HELLO
+//   [4]     Kind:  1=DATA, 2=FWD_DATA (+4B orig_src_ipv4), 3=QOS, 4=HELLO,
+//           5=PING, 6=PONG (8 bytes of the PING's sender, sent back as they are)
 //   [5]     Flags: bit 0 = broadcast
 //   [6..7]  src_port (uint16_t BE, guest port)
 //   [8..9]  dst_port (uint16_t BE, guest port)
@@ -42,10 +43,14 @@ constexpr uint8_t kKindData = 0x01;
 constexpr uint8_t kKindFwdData = 0x02;
 constexpr uint8_t kKindQos = 0x03;
 constexpr uint8_t kKindHello = 0x04;
+// The versions before these drop them, as any kind they don't know.
+constexpr uint8_t kKindPing = 0x05;
+constexpr uint8_t kKindPong = 0x06;
 constexpr uint8_t kFlagBroadcast = 0x01;
 
 constexpr size_t kWireHeaderSize = 10;
 constexpr size_t kFwdExtraHeaderSize = 4;
+constexpr size_t kPingPayloadSize = 8;
 constexpr size_t kMaxPayload = 1450;
 
 // XDL2 13-byte loopback injector header:
@@ -210,7 +215,7 @@ inline bool DecodeWirePacket(const uint8_t* data, size_t len, WirePacket* out) {
   }
   const uint8_t kind = data[4];
   if (kind != kKindData && kind != kKindFwdData && kind != kKindQos &&
-      kind != kKindHello) {
+      kind != kKindHello && kind != kKindPing && kind != kKindPong) {
     return false;
   }
   const size_t body_offset =

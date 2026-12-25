@@ -5,6 +5,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import xendroid.compose.driver.DirectDriverProbe
 
 /** The redesign's groups and levels (docs/ui-redesign/bc): every setting placed once, sensibly. */
 class SettingCatalogTest {
@@ -25,11 +26,13 @@ class SettingCatalogTest {
         val x = SettingCatalog.settings(SettingLevel.ALL).toSet()
         assertTrue(a.containsAll(e))
         assertTrue(x.containsAll(a))
-        assertEquals(SettingsSchema.allSettings.size, x.size)
+        // The JVM is no Mali phone, where one more setting is listed.
+        assertEquals(SettingsSchema.allSettings.count { DirectDriverProbe.showsSetting(it.key) }, x.size)
+        assertFalse(x.any { it.key == "Vulkan|vulkan_mali_direct_icd" })
     }
 
-    @Test fun thirty_five_new_cvars_and_two_new_values() {
-        assertEquals(35, SettingCatalog.newCount)
+    @Test fun new_cvars_and_two_new_values() {
+        assertEquals(38, SettingCatalog.newCount)
         assertEquals(2, SettingCatalog.newOptionCount)
         listOf("GPU|gpu_texture_lod_bias", "Vulkan|vulkan_android_present_divisor").forEach { key ->
             val meta = SettingCatalog.meta(key)
@@ -41,6 +44,7 @@ class SettingCatalogTest {
             "GPU|vulkan_auto_vrs_thermal",
             "CPU|adpf_cpu_performance_hint",
             "CPU|jit_warmup_jprof",
+            "CPU|spin_park_mode",
         ).forEach { key ->
             val meta = SettingCatalog.meta(key)
             assertEquals(SettingGroup.PERFORMANCE, meta.group)
@@ -84,6 +88,10 @@ class SettingCatalogTest {
         val interp = SettingsSchema.byKey["GPU|async_shader_vs_interpreter"]!!
         assertTrue(SettingCatalog.applies(interp) { "true" })
         assertFalse(SettingCatalog.applies(interp) { "false" })
+        // The core only builds the resting waits under the guest scheduler, which some profiles turn off.
+        val saver = SettingsSchema.byKey["CPU|spin_park_mode"]!!
+        assertTrue(SettingCatalog.applies(saver) { if (it == "Kernel|guest_scheduler") "true" else null })
+        assertFalse(SettingCatalog.applies(saver) { if (it == "Kernel|guest_scheduler") "false" else null })
         // Unknown value of the other setting: shown as applying, never hidden by a guess.
         assertTrue(SettingCatalog.applies(interp) { null })
     }
@@ -91,6 +99,11 @@ class SettingCatalogTest {
     @Test fun live_settings_are_the_ones_the_in_game_menu_changes() {
         val live = SettingCatalog.placedKeys.filter { SettingCatalog.meta(it).live }.toSet()
         assertEquals(setOf("GPU|framerate_limit", "GPU|smart_30fps_lock", "Display|postprocess_scaling_and_sharpening", "HID|show_touch_overlay", "APU|volume", "Vulkan|zerofg_mode"), live)
+    }
+
+    // The mapped-buffer copy made memory export reach the CPU on Turnip too.
+    @Test fun memexport_readback_is_not_flagged_as_dead_on_turnip() {
+        assertEquals(null, SettingCatalog.meta("GPU|memexport_enable").warning)
     }
 
     @Test fun pins_toggle() {

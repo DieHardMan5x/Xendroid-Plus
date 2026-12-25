@@ -81,6 +81,8 @@ class SessionRunStore(
     private val root: File,
     private val clock: () -> Long = System::currentTimeMillis,
     private val maxRecords: Int = 300,
+    /** Where the core leaves its GPU loss report ([GpuLossReport]); null when there is none to read. */
+    private val gpuReport: () -> File? = { null },
 ) {
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private val idPattern = Regex("[0-9a-f-]{36}")
@@ -210,21 +212,28 @@ class SessionRunStore(
      * finalized by this call.
      */
     fun reconcile(fate: (Int) -> ProcessFate): List<SessionRun> = locked {
-        root.listFiles { f -> f.name.endsWith(".json") }.orEmpty().mapNotNull { file ->
-            val run = read(file) ?: return@mapNotNull null
+        val records = root.listFiles { f -> f.name.endsWith(".json") }.orEmpty()
+            .mapNotNull { file -> read(file)?.let { file to it } }
+        val reportAt = runCatching { gpuReport()?.takeIf { it.isFile }?.lastModified() }.getOrNull()
+        val lostRun = GpuLossReport.runToBlame(reportAt, records.map { it.second.runId to it.second.startedAt })
+        records.mapNotNull { (_, run) ->
             if (run.state.final) return@mapNotNull null
             val process = fate(run.pid)
             if (process.alive) return@mapNotNull null
             // The core's own words beat the platform's "native crash" (e.g. GPU device lost).
             val fatal = fatalMessage(run.runId)
+            val gpuLost = run.runId == lostRun
             val state = when {
-                fatal != null -> RunState.FAILED
+                fatal != null || gpuLost -> RunState.FAILED
                 run.state == RunState.ENDING -> RunState.ENDED     // exit was requested; it finished dying
                 process.crashed -> RunState.FAILED
                 else -> RunState.INTERRUPTED
             }
             // A native crash's own line (xe_crash_record.h) already says what it is.
-            val reason = fatal?.let { if (it.startsWith(NATIVE_CRASH)) it else "fatal error: $it" } ?: run.endReason ?: process.reason
+            val reason = fatal?.let { if (it.startsWith(NATIVE_CRASH)) it else "fatal error: $it" }
+                // The platform's line carries the exit code when it knows it.
+                ?: GpuLossReport.REASON.takeIf { gpuLost && process.reason?.startsWith("GPU device lost") != true }
+                ?: run.endReason ?: process.reason
                 ?: "process ended without finishing the run"
             run.copy(state = state, endedAt = run.lastSeenAt, endReason = reason,
                 nativeBacktrace = process.backtrace ?: run.nativeBacktrace).also(::write)

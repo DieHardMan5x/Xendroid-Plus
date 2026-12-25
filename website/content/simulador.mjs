@@ -3,7 +3,7 @@
 // Caminhos de código são relativos a app/src/main/java/xendroid/compose/.
 
 export const SIM_GROUPS = [
-  ['Biblioteca e jogo', ['library', 'game']],
+  ['Biblioteca e jogo', ['library', 'game', 'multiplayer']],
   ['Configurações e drivers', ['settings', 'drivers']],
   ['Jogo aberto', ['loading', 'launchfail', 'ingame', 'hud']],
   ['Controles', ['controls', 'keymap', 'touchedit', 'padtest', 'phonepad']],
@@ -30,6 +30,13 @@ export const README_TITLES = {
 };
 
 export const SIM_SCREENS = {
+  multiplayer: {
+    what: 'O hub Multiplayer em três abas: Xbox Live (sua conta e as salas abertas), System Link (Criar sala como ação principal, convite e rede local, com os códigos à mão e o avançado recolhidos) e Rede (teste de NAT e a conferência do que pode derrubar a partida).',
+    where: 'No trilho, Multiplayer.',
+    c: 'Mesmas abas no menu vertical; LB/RB trocam de aba.',
+    code: ['ui/multiplayer/MultiplayerScreen.kt', 'ui/multiplayer/SystemLinkTab.kt', 'ui/multiplayer/LiveRoomsTab.kt', 'ui/multiplayer/NetworkTab.kt'],
+    prints: [],
+  },
   library: {
     what: 'A biblioteca dos seus jogos. No toque, grade de capas em três tamanhos, busca por nome ou Title ID, ordem, filtros sempre à vista e, deitado, o painel do jogo escolhido com Jogar e os ajustes rápidos. No modo controle, um carrossel de capas com abas trocadas por LB e RB e a cor tirada da capa.',
     where: 'É a tela inicial do app; no trilho, Jogos.',
@@ -48,7 +55,7 @@ export const SIM_SCREENS = {
     what: 'Os ajustes que valem para todos os jogos: um resumo do que está fora do padrão e dos jogos com ajustes próprios, os oito grupos de ajustes do emulador e as opções do próprio app (interface, idioma, dados e backup, atualizações, comunidade, diagnóstico).',
     where: 'Trilho → Ajustes (embaixo); com controle, menu Start → Configurações.',
     c: 'Menu vertical com os mesmos grupos; ajustes em linhas ◀ ▶, LB/RB troca de grupo.',
-    code: ['ui/settings/SettingsScreen.kt', 'ui/settings/XdSettings.kt', 'ui/settings/SettingRows.kt', 'ui/settings/AppRows.kt'],
+    code: ['ui/settings/SettingsScreen.kt', 'ui/settings/XdSettings.kt', 'ui/settings/AppRows.kt'],
     prints: ['configuracoes', 'configuracoes-imagem', 'configuracoes-busca'],
   },
   drivers: {
@@ -136,7 +143,7 @@ export const SIM_SCREENS = {
     prints: ['saves'],
   },
   content: {
-    what: 'O conteúdo instalado de todos os jogos (DLC e title updates, com tamanhos), a lixeira com a cota e a instalação dos pacotes achados em Downloads e nas pastas de conteúdo.',
+    what: 'O conteúdo instalado de todos os jogos (DLC e atualizações de título, com tamanhos), a lixeira com a cota e a instalação dos pacotes achados em Downloads e nas pastas de conteúdo.',
     where: 'Trilho → Conteúdo; pela ficha, só o daquele jogo.',
     c: 'Mesmas seções no menu vertical.',
     code: ['ui/content/ContentScreen.kt', 'ui/content/InstallContentViewModel.kt', 'ui/content/ContentCatalog.kt'],

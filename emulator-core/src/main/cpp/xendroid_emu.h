@@ -5,48 +5,12 @@
 
 #include <cstdint>
 
+#include "xe_android_app_context.h"
 #include "xenia/app/emulator_window.h"
 #include "xenia/ui/windowed_app_context.h"
 #include "xenia/ui/windowed_app.h"
 #include "xenia/ui/menu_item.h"
 #include "xenia/ui/surface_android.h"
-
-class AndroidWindowedAppContext final : public xe::ui::WindowedAppContext {
-public:
-
-    // Pending-work bitmask, guarded by `mutex`. Bit flags (NOT the old 1/2/3
-    // equality values) so concurrent producers can't clobber each other.
-    uint32_t pending_events = 0;
-    static const uint32_t EVENT_EXECUTE_PENDING_FUNCTIONS = 1u << 0;
-    static const uint32_t EVENT_QUIT = 1u << 1;
-    static const uint32_t EVENT_PAINT = 1u << 2;
-    static const uint32_t EVENT_FORCE_PAINT = 1u << 3;
-    // Generation counters preserving SYNCHRONOUS CallInUIThread semantics:
-    // a producer waits until exec_completed >= the ticket it took.
-    uint64_t exec_requested = 0;
-    uint64_t exec_completed = 0;
-    // Set true when main_loop exits (quit). Releases any producer still blocked
-    // on a synchronous marshal so it can't hang during teardown.
-    bool ui_loop_exited = false;
-
-    pthread_mutex_t mutex;
-    pthread_cond_t cond;
-
-    void NotifyUILoopOfPendingFunctions() override;
-
-    void PlatformQuitFromUIThread() override;
-
-    void setup_ui_thr_id(std::thread::id id);
-
-    void request_paint(bool force = false);
-
-    void main_loop();
-
-    AndroidWindowedAppContext();
-
-    ~AndroidWindowedAppContext();
-
-};
 
 class AndroidWindow final : public xe::ui::Window {
 public:

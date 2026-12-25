@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -18,14 +19,19 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -34,11 +40,20 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import xendroid.compose.R
+import xendroid.compose.driver.CustomDrivers
+import xendroid.compose.driver.DirectDriverApproval
+import xendroid.compose.driver.DirectDriverProbe
+import xendroid.compose.driver.DriverChecks
 import xendroid.compose.driver.DriverInfo
 import xendroid.compose.driver.DriverPackageIO
 import xendroid.compose.driver.DriverProbeActivity
@@ -47,6 +62,8 @@ import xendroid.compose.driver.DriverSources
 import xendroid.compose.driver.DriverSuggestion
 import xendroid.compose.driver.InstalledDriverPackage
 import xendroid.compose.driver.InstalledDrivers
+import xendroid.compose.driver.ProbeQueue
+import xendroid.compose.settings.ConfigValueShape
 import xendroid.compose.settings.SettingsSchema
 import xendroid.compose.settings.SettingsViewModel
 import xendroid.compose.settings.TurnipFlags
@@ -81,6 +98,8 @@ import xendroid.compose.ui.settings.driverName
 private const val PREFS = "xendroid_driver_manager"
 private const val KEY = "Vulkan|vulkan_lib_path"
 private const val TURNIP = "Vulkan|turnip_debug"
+private const val NO_ANSWER_MS = 10_000L
+private const val WRITE_MS = 3_000L
 
 /**
  * The driver manager's state: the choice of every game ([global] config), what the last run
@@ -112,20 +131,42 @@ class DriversState(private val context: Context, private val global: SettingsVie
         private set
     val gpu: String? = xendroid.compose.core.EmulatorRuntime.gpuDeviceName
     /** Launches isolated `:driver_probe` verification before persisting a newly imported/downloaded custom driver. */
-    internal var launchProbe: ((String) -> Unit)? = null
-    private var pendingProbeTarget: Triple<String, String, Int?>? = null
+    internal var launchProbe: (DriverProbeActivity.ProbeRequest) -> Unit = { error("No screen to check the driver from") }
+    private val queue = ProbeQueue(::startTurn, ::openCheck)
+    private var noAnswer: Job? = null
+    /** A driver is being checked: until it ends, nothing else is chosen, checked, downloaded or removed. */
+    var probing by mutableStateOf(false)
+        private set
+    /** The drivers that are opened with `vulkan_mali_direct_icd` on, globally or by a game. */
+    var openedDirect by mutableStateOf(emptySet<String>())
+        private set
+    /** The chosen drivers that still lack a check. */
+    var pending by mutableStateOf(emptyList<DriverChecks.Pending>())
+        private set
+    /** Grows when a check ended or the installed files changed, to read them again. */
+    var checks by mutableIntStateOf(0)
+        private set
 
     fun refresh() {
         scope.launch {
             installed = withContext(Dispatchers.IO) { runCatching { InstalledDrivers.list(root) }.getOrDefault(emptyList()) }
+            checks++
             lastRun = withContext(Dispatchers.IO) {
                 runCatching { xendroid.compose.sessions.SessionRuns.store().runs().firstOrNull { it.driver != null } }.getOrNull()
             }
         }
     }
 
+    private fun chosen() = global.values.value[KEY]?.raw.orEmpty()
+
+    /** The system's driver is never checked. */
+    fun useSystem() {
+        if (!queue.busy) select("")
+    }
+
     /** Every game's driver from the next launch on; the previous choice stays one tap away. */
-    fun select(path: String, current: String) {
+    private fun select(path: String) {
+        val current = chosen()
         if (path == current) return
         val now = System.currentTimeMillis()
         previous = current
@@ -135,40 +176,190 @@ class DriversState(private val context: Context, private val global: SettingsVie
         toast.show(context.getString(R.string.drv_next_launch, driverName(context, path)))
     }
 
-    /** Probes [path] in `:driver_probe` before persisting selection; skips repeat probes once verified on this device. */
-    fun probeAndSelect(path: String, current: String, successToastRes: Int? = null) {
-        if (path.isBlank()) { select("", current); return }
-        if (prefs.getBoolean("probed_ok_$path", false)) {
-            select(path, current)
-            successToastRes?.let { toast.show(context.getString(it)) }
-            return
+    /** The option of every game. A game's own value never decides the check of the global choice. */
+    private fun globalOption() = ConfigValueShape.parseBool(global.values.value[DirectDriverProbe.KEY]?.raw, false)
+
+    /** Whether the check of the global choice is the direct one. The GPU is only read with the option on. */
+    private suspend fun globalDirect() = globalOption() &&
+        withContext(Dispatchers.IO) { DirectDriverProbe.applies(CustomDrivers.vendorFamily, true) }
+
+    suspend fun refreshChecks(current: String, globalOn: Boolean, games: List<DriverChecks.Game>) {
+        val anyOn = globalOn || games.any { it.option == true }
+        val (opened, lacking) = withContext(Dispatchers.IO) {
+            val mali = anyOn && DirectDriverProbe.applies(CustomDrivers.vendorFamily, true)
+            DriverChecks.openedDirect(current, globalOn, games, mali) to
+                DriverChecks.pending(current, globalOn, games, mali, ::facts)
         }
-        val launcher = launchProbe
-        if (launcher == null) {
-            select(path, current)
-            successToastRes?.let { toast.show(context.getString(it)) }
-            return
-        }
-        pendingProbeTarget = Triple(path, current, successToastRes)
-        launcher(path)
+        pending = lacking
+        openedDirect = opened
     }
 
-    fun onProbeFinished(outcome: DriverProbeActivity.ProbeOutcome) {
-        val target = pendingProbeTarget ?: return
-        pendingProbeTarget = null
-        val (path, current, successToastRes) = target
-        when (outcome) {
-            is DriverProbeActivity.ProbeOutcome.Passed -> {
-                prefs.edit().putBoolean("probed_ok_$path", true)
-                    .putString("probed_gpu_$path", "${outcome.deviceName} (Vulkan ${outcome.apiVersion})").apply()
-                select(path, current)
-                val base = successToastRes?.let(context::getString)
-                toast.show(base ?: context.getString(R.string.drv_probe_passed, outcome.deviceName, outcome.apiVersion))
-            }
-            is DriverProbeActivity.ProbeOutcome.Failed -> {
-                toast.show(context.getString(R.string.drv_probe_failed, outcome.reason))
+    /** Reads files: not on the main thread. */
+    private fun facts(path: String): DriverChecks.Facts {
+        val library = java.io.File(path)
+        return DriverChecks.Facts(
+            exists = library.isFile,
+            directPassed = hasPassed(path, direct = true),
+            commonPassed = hasPassed(path, direct = false),
+            directSeen = prefs.getBoolean(DirectDriverProbe.directKey(path), false) ||
+                DirectDriverApproval.fileFor(library).isFile ||
+                prefs.getString(DirectDriverProbe.loaderKey(path), null) != null,
+        )
+    }
+
+    /** With [direct] this reads files: not on the main thread. */
+    private fun hasPassed(path: String, direct: Boolean): Boolean = DirectDriverProbe.alreadyPassed(
+        java.io.File(path), direct, prefs.getBoolean(DirectDriverProbe.passedKey(path), false),
+        prefs.getString(DirectDriverProbe.loaderKey(path), null),
+    )
+
+    /** Probes [path] in `:driver_probe` before persisting selection; skips repeat probes once verified on this device. */
+    fun use(path: String) {
+        if (!queue.busy) queue.ask(ProbeQueue.Turn(path, ProbeQueue.Goal.CHOOSE))
+    }
+
+    /** For a choice that needed no check before (a listed download, the previous driver): it does with
+     *  the option on, and for a driver that only the direct check has seen. */
+    fun useAgain(path: String) {
+        if (path.isBlank()) useSystem()
+        else if (!queue.busy) queue.ask(ProbeQueue.Turn(path, ProbeQueue.Goal.CHOOSE_AGAIN))
+    }
+
+    /** Checks a chosen driver, whether or not it passed before. No choice changes. */
+    fun verify(path: String, probe: DriverChecks.Probe) {
+        if (!queue.busy) queue.ask(ProbeQueue.Turn(path, ProbeQueue.Goal.CHECK, probe))
+    }
+
+    private fun startTurn(turn: ProbeQueue.Turn) {
+        val probe = turn.probe
+        if (probe != null) queue.check(turn, probe)
+        else inTurn(turn) {
+            val lacking = lacking(turn)
+            if (lacking == null) take(turn) else queue.check(turn, lacking)
+        }
+    }
+
+    /** The check that a choice still needs; null for none. The option may have changed in Settings. */
+    private suspend fun lacking(turn: ProbeQueue.Turn): DriverChecks.Probe? {
+        check(global.readAgain()) { context.getString(R.string.drv_probe_no_settings) }
+        val direct = globalDirect()
+        return withContext(Dispatchers.IO) {
+            when {
+                turn.goal == ProbeQueue.Goal.CHOOSE_AGAIN && !direct -> DriverChecks.needed(false, facts(turn.path))
+                hasPassed(turn.path, direct) -> null
+                direct -> DriverChecks.Probe.DIRECT
+                else -> DriverChecks.Probe.COMMON
             }
         }
+    }
+
+    /** Whatever breaks in [block] ends [turn], so that the next one starts. */
+    private fun inTurn(turn: ProbeQueue.Turn, block: suspend () -> Unit) {
+        scope.launch {
+            try {
+                block()
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                fail(turn, e.message ?: e.javaClass.simpleName)
+            }
+        }
+    }
+
+    private fun openCheck(turn: ProbeQueue.Turn, probe: DriverChecks.Probe) {
+        val direct = probe == DriverChecks.Probe.DIRECT
+        probing = true
+        // The check deletes the pass file before it runs; what the loader took before goes with it.
+        if (direct) prefs.edit().remove(DirectDriverProbe.loaderKey(turn.path))
+            .putBoolean(DirectDriverProbe.directKey(turn.path), true).apply()
+        awaitAnswer()
+        try {
+            launchProbe(DriverProbeActivity.ProbeRequest(turn.path, direct))
+        } catch (e: Exception) {
+            fail(turn, e.message ?: e.javaClass.simpleName)
+        }
+    }
+
+    fun screenInFront(value: Boolean) {
+        queue.screenInFront(value)
+        if (value) awaitAnswer() else noAnswer?.cancel()
+    }
+
+    /** An open check covers this screen: with the screen in front for this long, no answer will come. */
+    private fun awaitAnswer() {
+        noAnswer?.cancel()
+        val turn = queue.open ?: return
+        noAnswer = scope.launch {
+            delay(NO_ANSWER_MS)
+            if (queue.lost(turn)) fail(turn, context.getString(R.string.drv_probe_no_answer))
+        }
+    }
+
+    fun onProbeFinished(reply: DriverProbeActivity.ProbeReply) {
+        val asked = reply.request
+        val turn = queue.answer(asked?.driverPath, asked?.let { if (it.direct) DriverChecks.Probe.DIRECT else DriverChecks.Probe.COMMON })
+        // Not what this screen waits for: no choice changes, but the files may have.
+        if (turn == null) { checks++; return }
+        noAnswer?.cancel()
+        when (val outcome = reply.outcome) {
+            is DriverProbeActivity.ProbeOutcome.Failed -> fail(turn, outcome.reason)
+            is DriverProbeActivity.ProbeOutcome.Passed -> when {
+                asked == null -> fail(turn, context.getString(R.string.drv_probe_unknown_answer))
+                !asked.direct -> {
+                    prefs.edit().putBoolean(DirectDriverProbe.passedKey(turn.path), true).apply()
+                    pass(turn, outcome)
+                }
+                else -> inTurn(turn) {
+                    if (keepDirectPass(turn.path, outcome)) pass(turn, outcome)
+                    else fail(turn, context.getString(R.string.drv_probe_driver_changed))
+                }
+            }
+        }
+    }
+
+    /** False when the pass is gone already: the same package was installed again during the check. */
+    private suspend fun keepDirectPass(path: String, outcome: DriverProbeActivity.ProbeOutcome.Passed): Boolean {
+        if (!outcome.withoutLoader) {
+            // The loader took the driver, which leaves no file.
+            val line = withContext(Dispatchers.IO) { DirectDriverApproval.lineFor(java.io.File(path)) } ?: return false
+            prefs.edit().putBoolean(DirectDriverProbe.passedKey(path), true)
+                .putString(DirectDriverProbe.loaderKey(path), line).apply()
+        }
+        return withContext(Dispatchers.IO) { hasPassed(path, direct = true) }
+    }
+
+    private fun pass(turn: ProbeQueue.Turn, outcome: DriverProbeActivity.ProbeOutcome.Passed) {
+        prefs.edit().putString("probed_gpu_${turn.path}", "${outcome.deviceName} (Vulkan ${outcome.apiVersion})").apply()
+        checks++
+        val passed = context.getString(R.string.drv_probe_passed, outcome.deviceName, outcome.apiVersion)
+        if (turn.goal == ProbeQueue.Goal.CHECK) take(turn, passed)
+        else inTurn(turn) {
+            if (lacking(turn) == null) take(turn, passed)
+            else fail(turn, context.getString(R.string.drv_probe_option_changed))
+        }
+    }
+
+    /** The driver of [turn] is good: chooses it, when the turn was for that. */
+    private fun take(turn: ProbeQueue.Turn, passed: String? = null) {
+        val chooses = turn.goal != ProbeQueue.Goal.CHECK
+        if (chooses) select(turn.path)
+        (turn.message?.let { context.getString(it) } ?: passed)?.let { toast.show(it) }
+        if (chooses && queue.someoneWaits) inTurn(turn) {
+            // The choice is written off the main thread: the next one must not get there first.
+            withTimeoutOrNull(WRITE_MS) { global.values.first { it[KEY]?.raw.orEmpty() == turn.path } }
+            end(turn)
+        } else end(turn)
+    }
+
+    private fun fail(turn: ProbeQueue.Turn, reason: String) {
+        toast.show(context.getString(R.string.drv_probe_failed, reason))
+        checks++
+        end(turn)
+    }
+
+    private fun end(turn: ProbeQueue.Turn) {
+        queue.end(turn)
+        // With another turn already going, its buttons stay as they are.
+        if (!queue.busy) probing = false
     }
 
     fun loadAvailable(force: Boolean = false) {
@@ -190,9 +381,9 @@ class DriversState(private val context: Context, private val global: SettingsVie
         java.io.File(it).isFile && (driver.sha256.isEmpty() || prefs.getString("digest_${driver.url}", "") == driver.sha256.lowercase())
     }
 
-    fun download(driver: DriverInfo, current: String) {
-        if (downloading != null) return
-        installedPath(driver)?.let { select(it, current); return }
+    fun download(driver: DriverInfo) {
+        if (downloading != null || queue.busy) return
+        installedPath(driver)?.let { useAgain(it); return }
         downloading = driver.url
         progress = 0
         scope.launch {
@@ -203,11 +394,8 @@ class DriversState(private val context: Context, private val global: SettingsVie
                             prefs.edit().putString("installed_${driver.url}", result.library.absolutePath)
                                 .putString("digest_${driver.url}", result.sha256).apply()
                             InstalledDrivers.forget()
-                            probeAndSelect(
-                                result.library.absolutePath,
-                                current,
-                                if (result.verifiedDownload) R.string.drv_installed_verified else R.string.drv_installed_unverified,
-                            )
+                            useInstalled(result.library,
+                                if (result.verifiedDownload) R.string.drv_installed_verified else R.string.drv_installed_unverified)
                         }
                         .onFailure { toast.show(context.getString(R.string.drv_install_failed, it.message)) }
                 }
@@ -218,14 +406,18 @@ class DriversState(private val context: Context, private val global: SettingsVie
         }
     }
 
-    fun import(uri: android.net.Uri, current: String) {
+    /** What was just installed becomes the choice too, after the check that may be open. */
+    private fun useInstalled(library: java.io.File, message: Int) =
+        queue.ask(ProbeQueue.Turn(library.absolutePath, ProbeQueue.Goal.CHOOSE, message = message))
+
+    fun import(uri: android.net.Uri) {
         if (downloading != null) return
         downloading = "import"
         scope.launch {
             try {
                 val result = DriverPackageIO.import(context, uri)
                 InstalledDrivers.forget()
-                probeAndSelect(result.library.absolutePath, current, R.string.drv_imported)
+                useInstalled(result.library, R.string.drv_imported)
             } catch (e: Exception) {
                 if (e is kotlinx.coroutines.CancellationException) throw e
                 toast.show(context.getString(R.string.drv_import_failed, e.message))
@@ -238,6 +430,7 @@ class DriversState(private val context: Context, private val global: SettingsVie
 
     /** Removes an installed package that nothing selects (the global choice is checked by the caller). */
     fun remove(pkg: InstalledDriverPackage) {
+        if (queue.busy) return
         scope.launch {
             val ok = withContext(Dispatchers.IO) {
                 runCatching {
@@ -245,6 +438,12 @@ class DriversState(private val context: Context, private val global: SettingsVie
                 }.isSuccess
             }
             InstalledDrivers.forget()
+            if (ok) {
+                // At once: its warning would offer to check a file that is gone.
+                val gone = pkg.library.absolutePath
+                pending = pending.filter { it.driver != gone }
+                openedDirect = openedDirect - gone
+            }
             toast.show(context.getString(if (ok) R.string.xd_drv_removed else R.string.xd_drv_remove_failed, pkg.name))
             refresh()
         }
@@ -278,28 +477,48 @@ fun DriversScreen(
     // A game's settings opened from here may have changed its driver: read the games' values
     // again on return, so the badges and the removal warning name it.
     val owner = LocalLifecycleOwner.current
-    DisposableEffect(owner, global) {
-        val observer = LifecycleEventObserver { _, e -> if (e == Lifecycle.Event.ON_RESUME) global.reloadGameValues() }
-        owner.lifecycle.addObserver(observer)
-        onDispose { owner.lifecycle.removeObserver(observer) }
-    }
     val state = remember(global) { DriversState(context, global, scope, toast) }
+    DisposableEffect(owner, state) {
+        val observer = LifecycleEventObserver { _, e ->
+            if (e == Lifecycle.Event.ON_RESUME) {
+                // So may Settings have changed the option that decides the checks.
+                scope.launch { global.readAgain() }
+                global.reloadGameValues()
+                state.screenInFront(true)
+            } else if (e == Lifecycle.Event.ON_PAUSE) {
+                // The Turnip flags: the next game reads them from the file.
+                global.flush()
+                state.screenInFront(false)
+            }
+        }
+        owner.lifecycle.addObserver(observer)
+        onDispose {
+            owner.lifecycle.removeObserver(observer)
+            global.flush()
+            state.screenInFront(false)
+        }
+    }
     LaunchedEffect(state) { state.refresh() }
     val current = values[KEY]?.raw.orEmpty()
     var section by rememberSaveable { mutableStateOf(initialSection) }
     LaunchedEffect(section) { if (section == "drv:avail") state.loadAvailable() }
-    val probeLauncher = rememberLauncherForActivityResult(DriverProbeActivity.Contract()) { state.onProbeFinished(it) }
-    state.launchProbe = { path -> probeLauncher.launch(path) }
-    val pickZip = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) state.import(uri, current) }
+    val probeLauncher = rememberLauncherForActivityResult(remember { DriverProbeActivity.Contract() }) { state.onProbeFinished(it) }
+    state.launchProbe = { request -> probeLauncher.launch(request) }
+    val pickZip = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) state.import(uri) }
     var removing by remember { mutableStateOf<InstalledDriverPackage?>(null) }
     val gamesWithDriver = gameValues.filterValues { KEY in it }
+    val directOption = ConfigValueShape.parseBool(values[DirectDriverProbe.KEY]?.raw, false)
+    val gameChoices = DriverChecks.games(gameValues, KEY, DirectDriverProbe.KEY)
+    LaunchedEffect(state, current, directOption, gameChoices, state.checks) {
+        state.refreshChecks(current, directOption, gameChoices)
+    }
 
     val sections = listOf(
         XdSection("drv:now", stringResource(R.string.xd_drv_now), XdIcons.chip, group = stringResource(R.string.xd_drv_group_driver)) {
             NowBody(state, current, gamesWithDriver, onGameSettings, gameName, gameArt, onSection = { section = it })
         },
         XdSection("drv:inst", stringResource(R.string.xd_drv_installed), XdIcons.check, badge = state.installed?.let { (it.size + 1).toString() }) {
-            InstalledBody(state, current, gamesWithDriver, onImport = { pickZip.launch(arrayOf("application/zip")) }, onRemove = { removing = it })
+            InstalledBody(state, current, gamesWithDriver, gameName, onImport = { pickZip.launch(arrayOf("application/zip")) }, onRemove = { removing = it })
         },
         XdSection("drv:avail", stringResource(R.string.xd_drv_available), XdIcons.download,
             badge = state.available?.count { state.installedPath(it) == null }?.takeIf { it > 0 }?.toString()) {
@@ -316,12 +535,21 @@ fun DriversScreen(
         subtitle = state.gpu?.let { stringResource(R.string.xd_drv_subtitle, it) },
         onBack = onBack, headIcon = XdIcons.chip,
     )
+    // A choice that could not be written must not be lost in silence.
+    val configError by global.error.collectAsStateWithLifecycle()
+    configError?.let {
+        XdSheet(onDismiss = global::clearError, title = null, actions = {
+            XdButton(stringResource(R.string.common_close), global::clearError, kind = XdButtonKind.GHOST)
+            XdButton(stringResource(R.string.set_retry_save), { global.clearError(); global.flush() }, kind = XdButtonKind.PRIMARY)
+        }) { XdNote(stringResource(R.string.set_config_failed), tone = NoteTone.ERROR) }
+    }
     removing?.let { pkg ->
         val users = gamesWithDriver.filterValues { it[KEY] == pkg.library.absolutePath }.keys
         XdSheet(onDismiss = { removing = null }, title = stringResource(R.string.xd_drv_remove_title, pkg.name),
             actions = {
                 XdButton(stringResource(R.string.common_cancel), { removing = null }, kind = XdButtonKind.GHOST)
-                XdButton(stringResource(R.string.common_remove), { removing = null; state.remove(pkg) }, kind = XdButtonKind.DANGER)
+                XdButton(stringResource(R.string.common_remove), { removing = null; state.remove(pkg) }, kind = XdButtonKind.DANGER,
+                    enabled = !state.probing)
             }) {
             Text(stringResource(R.string.xd_drv_remove_text), style = XdText.bodySm, color = Xd.colors.fg2)
             if (users.isNotEmpty()) XdNote(pluralStringResource(R.plurals.xd_drv_remove_games, users.size, users.size,
@@ -347,6 +575,7 @@ private fun NowBody(
     val last = state.lastRun
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         if (!xendroid.compose.driver.CustomDrivers.supported) XdNote(stringResource(R.string.xd_drv_unsupported), tone = NoteTone.WARN)
+        DirectCheckNotes(state, current, gameName)
         XdCard(title = stringResource(R.string.xd_drv_chosen_all), icon = XdIcons.chip) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(driverName(context, current), style = XdText.h2, color = c.fg, modifier = Modifier.align(Alignment.CenterVertically))
@@ -379,10 +608,11 @@ private fun NowBody(
                 state.previous?.takeIf { it != current }?.let { previous ->
                     val there = previous.isEmpty() || java.io.File(previous).isFile
                     XdButton(if (there) stringResource(R.string.xd_drv_back_to, driverName(context, previous)) else stringResource(R.string.drv_previous_gone),
-                        { state.select(previous, current) }, size = XdButtonSize.SM, icon = XdIcons.reset, enabled = there)
+                        { state.useAgain(previous) }, Modifier.keepFocus(state.probing), size = XdButtonSize.SM, icon = XdIcons.reset,
+                        enabled = there && !state.probing)
                 }
-                if (current.isNotBlank()) XdButton(stringResource(R.string.xd_drv_use_system), { state.select("", current) }, size = XdButtonSize.SM,
-                    kind = XdButtonKind.GHOST)
+                if (current.isNotBlank()) XdButton(stringResource(R.string.xd_drv_use_system), { state.useSystem() }, Modifier.keepFocus(state.probing),
+                    size = XdButtonSize.SM, kind = XdButtonKind.GHOST, enabled = !state.probing)
             }
         }
         val suggested = state.available?.let { DriverSuggestion.suggest(it, state.gpu) }
@@ -393,8 +623,8 @@ private fun NowBody(
                 if (suggested.sha256.isNotBlank()) XdBadge(stringResource(R.string.xd_drv_badge_sha), tone = BadgeTone.OK)
             }
             Text(stringResource(R.string.drv_suggested_note), style = XdText.note, color = c.fg3)
-            XdButton(stringResource(R.string.drv_download_install), { state.download(suggested, current) }, size = XdButtonSize.SM, icon = XdIcons.download,
-                enabled = state.downloading == null)
+            XdButton(stringResource(R.string.drv_download_install), { state.download(suggested) }, Modifier.keepFocus(state.probing),
+                size = XdButtonSize.SM, icon = XdIcons.download, enabled = state.downloading == null && !state.probing)
         } else if (state.available == null) XdCard(title = stringResource(R.string.xd_drv_suggestion), icon = XdIcons.spark) {
             Text(stringResource(R.string.xd_drv_suggestion_note), style = XdText.note, color = c.fg3)
             XdButton(stringResource(R.string.xd_drv_look), { onSection("drv:avail") }, size = XdButtonSize.SM, kind = XdButtonKind.GHOST)
@@ -414,18 +644,21 @@ private fun NowBody(
 
 @Composable
 private fun InstalledBody(state: DriversState, current: String, games: Map<String, Map<String, String>>,
-                          onImport: () -> Unit, onRemove: (InstalledDriverPackage) -> Unit) {
+                          gameName: (String) -> String?, onImport: () -> Unit, onRemove: (InstalledDriverPackage) -> Unit) {
     val c = Xd.colors
     val context = LocalContext.current
     BoxWithConstraints {
         val narrow = maxWidth < NARROW
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            XdButton(stringResource(R.string.drv_import_zip), onImport, size = XdButtonSize.SM, icon = XdIcons.upload, enabled = state.downloading == null)
+            DirectCheckNotes(state, current, gameName)
+            XdButton(stringResource(R.string.drv_import_zip), onImport, Modifier.keepFocus(state.probing), size = XdButtonSize.SM,
+                icon = XdIcons.upload, enabled = state.downloading == null && !state.probing)
             if (state.downloading == "import") XdBar(0.3f)
             XdCard {
                 XdListRow(stringResource(R.string.drv_system), icon = XdIcons.cpu, subtitle = stringResource(R.string.xd_drv_system_always),
                     badges = { if (current.isBlank()) XdBadge(stringResource(R.string.xd_drv_in_use), tone = BadgeTone.ACCENT) }) {
-                    if (current.isNotBlank()) XdButton(stringResource(R.string.drv_use), { state.select("", current) }, size = XdButtonSize.SM)
+                    if (current.isNotBlank()) XdButton(stringResource(R.string.drv_use), { state.useSystem() }, Modifier.keepFocus(state.probing),
+                        size = XdButtonSize.SM, enabled = !state.probing)
                 }
                 val list = state.installed
                 if (list == null) XdEmpty(stringResource(R.string.xd_game_loading))
@@ -436,6 +669,8 @@ private fun InstalledBody(state: DriversState, current: String, games: Map<Strin
                     XdListRow(listOfNotNull(d.name, d.version).joinToString(" "), icon = XdIcons.chip, divider = i < list.lastIndex, actionsBelow = narrow,
                         subtitle = listOf(formatSize(d.bytes), java.text.DateFormat.getDateInstance(java.text.DateFormat.MEDIUM).format(java.util.Date(d.installedAt)))
                             .joinToString(" · "),
+                        // Tapping the driver already in use checks it again (nothing while a check is open).
+                        onClick = if (inUse && path in state.openedDirect) ({ state.verify(path, DriverChecks.Probe.DIRECT) }) else null,
                         badges = {
                             if (inUse) XdBadge(stringResource(R.string.xd_drv_in_use), tone = BadgeTone.ACCENT)
                             if (d.verifiedLayout) XdBadge(stringResource(R.string.xd_drv_badge_checked), tone = BadgeTone.OK)
@@ -443,8 +678,10 @@ private fun InstalledBody(state: DriversState, current: String, games: Map<Strin
                             if (usedByGames) XdBadge(stringResource(R.string.xd_drv_badge_games))
                         }) {
                         if (!inUse) {
-                            XdButton(stringResource(R.string.drv_use), { state.probeAndSelect(path, current) }, size = XdButtonSize.SM)
-                            XdButton(stringResource(R.string.common_remove), { onRemove(d) }, size = XdButtonSize.SM, kind = XdButtonKind.GHOST)
+                            XdButton(stringResource(R.string.drv_use), { state.use(path) }, Modifier.keepFocus(state.probing), size = XdButtonSize.SM,
+                                enabled = !state.probing)
+                            XdButton(stringResource(R.string.common_remove), { onRemove(d) }, Modifier.keepFocus(state.probing), size = XdButtonSize.SM,
+                                kind = XdButtonKind.GHOST, enabled = !state.probing)
                         }
                     }
                 }
@@ -453,6 +690,46 @@ private fun InstalledBody(state: DriversState, current: String, games: Map<Strin
             if (state.installed?.isEmpty() == true) Text(driverName(context, current), style = XdText.tiny, color = c.fg3)
         }
     }
+}
+
+/** The chosen drivers without the check that games depend on, one warning and button for each. */
+@Composable
+private fun DirectCheckNotes(state: DriversState, current: String, gameName: (String) -> String?) {
+    val context = LocalContext.current
+    // A global entry can still be the one of the choice before this one.
+    state.pending.filter { !it.global || it.driver == current }.forEach { check ->
+        key(check.driver) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                XdNote(missingCheck(check, driverName(context, check.driver), gameName), tone = NoteTone.WARN)
+                XdButton(stringResource(if (state.probing) R.string.xd_drv_checking else R.string.xd_drv_direct_check),
+                    { state.verify(check.driver, check.probe) }, Modifier.keepFocus(state.probing).heightIn(min = 48.dp),
+                    icon = XdIcons.check, enabled = !state.probing)
+            }
+        }
+    }
+}
+
+/** What may happen without the check: the system's driver instead, or, without the direct route, no game at all. */
+@Composable
+private fun missingCheck(check: DriverChecks.Pending, driver: String, gameName: (String) -> String?): String {
+    val direct = check.probe == DriverChecks.Probe.DIRECT
+    return when {
+        check.global -> stringResource(if (direct) R.string.xd_drv_direct_unchecked else R.string.xd_drv_common_unchecked)
+        check.games.size == 1 -> stringResource(if (direct) R.string.xd_drv_direct_unchecked_game else R.string.xd_drv_common_unchecked_game,
+            driver, gameName(check.games[0]) ?: check.games[0])
+        else -> pluralStringResource(if (direct) R.plurals.xd_drv_direct_unchecked_games else R.plurals.xd_drv_common_unchecked_games,
+            check.games.size, driver, check.games.size)
+    }
+}
+
+/** A button loses the controller's focus when it is disabled; this gives it back once it is enabled again. */
+@Composable
+private fun Modifier.keepFocus(disabled: Boolean): Modifier {
+    val requester = remember { FocusRequester() }
+    val off by rememberUpdatedState(disabled)
+    var had by remember { mutableStateOf(false) }
+    LaunchedEffect(disabled) { if (!disabled && had) runCatching { requester.requestFocus() } }
+    return onFocusChanged { if (it.hasFocus || !off) had = it.hasFocus }.focusRequester(requester)
 }
 
 @Composable
@@ -491,8 +768,9 @@ private fun AvailableBody(state: DriversState, current: String) {
                                     XdBar(state.progress / 100f)
                                     Text("${state.progress}%", style = XdText.tiny, color = c.fg3)
                                 }
-                            } else XdButton(stringResource(if (installed != null) R.string.drv_use else R.string.drv_download_install), { state.download(d, current) },
-                                size = XdButtonSize.SM, enabled = state.downloading == null && installed != current)
+                            } else XdButton(stringResource(if (installed != null) R.string.drv_use else R.string.drv_download_install), { state.download(d) },
+                                Modifier.keepFocus(state.probing), size = XdButtonSize.SM,
+                                enabled = state.downloading == null && !state.probing && installed != current)
                         }
                     }
                 }

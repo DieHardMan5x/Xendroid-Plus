@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ct_family">Family: %1$s</string>
+    <string name="ct_glyphs">Button icons</string>
+    <string name="ct_glyph_xbox">Xbox</string>
+    <string name="ct_glyph_playstation">PlayStation</string>
+    <string name="ct_glyph_nintendo">Nintendo</string>
+    <string name="ct_motor_left">Left motor (low)</string>
+    <string name="ct_motor_right">Right motor (high)</string>
+    <string name="ct_motor_both">Both</string>
+    <string name="ct_round_value">Circularity %1$.1f%%</string>
+    <string name="ct_round_turn">Turn the stick: %1$d%%</string>
+    <string name="ct_round_reset">Reset circularity</string>
+
+    <string name="xd_ct_left_short">L</string>
+    <string name="xd_ct_right_short">R</string>
+</resources>

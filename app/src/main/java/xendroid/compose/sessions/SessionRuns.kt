@@ -9,7 +9,8 @@ import xendroid.compose.Application
 
 /** Android side of [SessionRunStore]: where runs live and how a dead run's process ended. */
 object SessionRuns {
-    fun store(): SessionRunStore = SessionRunStore(File(Application.get_internal_data_dir(), "session-runs"))
+    fun store(): SessionRunStore = SessionRunStore(File(Application.get_internal_data_dir(), "session-runs"),
+        gpuReport = { File(xendroid.compose.Utils.get_storage_root_path(), GpuLossReport.FILE_NAME) })
 
     /** Model and versions for a shared run report; no serials or other identifiers. */
     fun reportDevice(appVersion: String): ReportDevice = ReportDevice(
@@ -58,19 +59,38 @@ object SessionRuns {
         }
     }
 
+    const val EXIT_CODE_GPU_DEVICE_LOST = 86
+
+    /** Pure exit-reason classifier (shared by Android API 30+ reconciliation and JVM tests). */
+    fun classifyExitReason(reasonCode: Int, status: Int): Pair<Boolean, String> = when (reasonCode) {
+        ApplicationExitInfo.REASON_CRASH -> true to "Java crash"
+        ApplicationExitInfo.REASON_CRASH_NATIVE -> true to "native crash"
+        ApplicationExitInfo.REASON_ANR -> true to "not responding (ANR)"
+        ApplicationExitInfo.REASON_INITIALIZATION_FAILURE -> true to "initialization failure"
+        ApplicationExitInfo.REASON_LOW_MEMORY -> false to "killed by the system for memory"
+        ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE -> false to "killed for excessive resource use"
+        ApplicationExitInfo.REASON_USER_REQUESTED, ApplicationExitInfo.REASON_USER_STOPPED -> false to "stopped by the user"
+        ApplicationExitInfo.REASON_SIGNALED -> false to "killed (signal $status)"
+        ApplicationExitInfo.REASON_EXIT_SELF -> {
+            // Android waitpid()-style status packs exit code in bits 8..15 on some OS builds,
+            // while other paths pass raw exit status directly.
+            val exitCode = if (status == EXIT_CODE_GPU_DEVICE_LOST || (status ushr 8) == EXIT_CODE_GPU_DEVICE_LOST) {
+                EXIT_CODE_GPU_DEVICE_LOST
+            } else {
+                status
+            }
+            if (exitCode == EXIT_CODE_GPU_DEVICE_LOST) {
+                true to "GPU device lost (VK_ERROR_DEVICE_LOST, exit $EXIT_CODE_GPU_DEVICE_LOST)"
+            } else {
+                false to "process exited (status $status)"
+            }
+        }
+        else -> false to "process ended (reason $reasonCode)"
+    }
+
     private fun describe(info: ApplicationExitInfo): ProcessFate {
         if (Build.VERSION.SDK_INT < 30) return ProcessFate(alive = false)
-        val (crashed, reason) = when (info.reason) {
-            ApplicationExitInfo.REASON_CRASH -> true to "Java crash"
-            ApplicationExitInfo.REASON_CRASH_NATIVE -> true to "native crash"
-            ApplicationExitInfo.REASON_ANR -> true to "not responding (ANR)"
-            ApplicationExitInfo.REASON_INITIALIZATION_FAILURE -> true to "initialization failure"
-            ApplicationExitInfo.REASON_LOW_MEMORY -> false to "killed by the system for memory"
-            ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE -> false to "killed for excessive resource use"
-            ApplicationExitInfo.REASON_USER_REQUESTED, ApplicationExitInfo.REASON_USER_STOPPED -> false to "stopped by the user"
-            ApplicationExitInfo.REASON_SIGNALED -> false to "killed (signal ${info.status})"
-            else -> false to "process ended (reason ${info.reason})"
-        }
+        val (crashed, reason) = classifyExitReason(info.reason, info.status)
         // From API 31 a native crash comes with its tombstone; only the crashing thread is kept.
         val backtrace = if (Build.VERSION.SDK_INT >= 31 && info.reason == ApplicationExitInfo.REASON_CRASH_NATIVE) {
             runCatching { info.traceInputStream?.use { Tombstones.parse(Tombstones.read(it)) } }.getOrNull()

@@ -97,6 +97,7 @@ import xendroid.compose.ui.design.XdText
 import xendroid.compose.ui.design.XdTextInput
 import xendroid.compose.ui.design.focusMoveSound
 import xendroid.compose.ui.design.focusRing
+import xendroid.compose.ui.design.tapOnly
 import xendroid.compose.ui.design.xdRound
 
 // ------------------------------------------------------------------ data
@@ -385,7 +386,6 @@ private fun dependencyText(s: Setting, editing: SettingsEditing): String? {
 @Composable
 private fun warningText(w: Warning): String = stringResource(when (w) {
     Warning.NEEDS_BARYCENTRICS -> R.string.xd_set_warn_barycentrics
-    Warning.NO_EFFECT_ON_TURNIP -> R.string.xd_set_warn_turnip
     Warning.NEEDS_MAX_CLOCKS -> R.string.xd_set_warn_max_clocks
 })
 
@@ -461,11 +461,11 @@ private fun RowMeta(s: Setting, editing: SettingsEditing, changed: Boolean, onSh
     FlowRow(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
         val tag = XdText.tiny.copy(fontWeight = FontWeight.SemiBold)
         val (srcText, srcBg, srcFg) = when {
-            editing.forGame && changed -> Triple(stringResource(R.string.xd_set_src_game), c.acc.copy(alpha = 0.22f), c.acc)
+            editing.forGame && changed -> Triple(stringResource(R.string.xd_set_src_game), c.accTone.ground, c.accTone.ink)
             editing.forGame -> Triple(
                 if (editing.globalRaw(s) != editing.defaultRaw(s)) stringResource(R.string.xd_set_src_global_changed) else stringResource(R.string.xd_set_src_global),
                 c.s3, c.fg2)
-            changed -> Triple(stringResource(R.string.xd_set_src_changed), c.changed.copy(alpha = 0.2f), c.changed)
+            changed -> Triple(stringResource(R.string.xd_set_src_changed), c.changedTone.ground, c.changedTone.ink)
             else -> Triple(stringResource(R.string.xd_set_src_default), c.s3, c.fg2)
         }
         Text(srcText, style = tag, color = srcFg, modifier = Modifier.align(Alignment.CenterVertically).clip(xdRound(6.dp))
@@ -476,9 +476,9 @@ private fun RowMeta(s: Setting, editing: SettingsEditing, changed: Boolean, onSh
         }
         val applyIcon = if (meta.live) XdIcons.bolt else XdIcons.restart
         Row(Modifier.align(Alignment.CenterVertically), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            Icon(applyIcon, null, Modifier.size(12.dp), tint = if (meta.live) c.acc else c.fg3)
+            Icon(applyIcon, null, Modifier.size(12.dp), tint = if (meta.live) c.accText else c.fg3)
             Text(stringResource(if (s is Setting.Action && s.name == "dump_session_logs") R.string.xd_set_action
-                else if (meta.live) R.string.xd_set_live else R.string.xd_set_next_launch), style = tag, color = if (meta.live) c.acc else c.fg3)
+                else if (meta.live) R.string.xd_set_live else R.string.xd_set_next_launch), style = tag, color = if (meta.live) c.accText else c.fg3)
         }
         if (s !is Setting.Action || s.name == "vulkan_lib_path") {
             Text(s.key.replace('|', '.'), style = XdText.monoSm, color = c.fg3, modifier = Modifier.align(Alignment.CenterVertically))
@@ -665,19 +665,24 @@ fun XdControllerSettingRow(s: Setting, editing: SettingsEditing, modifier: Modif
             is Setting.Action -> if (s.name == "dump_session_logs") ExportLogsButton()
                 else Text(valueLabel(s, raw), style = XdText.label, color = c.fg)
             else -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                ArrowBox(XdIcons.chevL)
+                ArrowBox(XdIcons.chevL, onClick = if (dependency == null) ({ step(-1, false) }) else null)
                 Text(valueLabel(s, raw), style = XdText.label, color = c.fg, maxLines = 1, overflow = TextOverflow.Ellipsis,
                     textAlign = androidx.compose.ui.text.style.TextAlign.Center, modifier = Modifier.widthIn(min = 84.dp, max = 170.dp))
-                ArrowBox(XdIcons.chevR)
+                ArrowBox(XdIcons.chevR, onClick = if (dependency == null) ({ step(1, false) }) else null)
             }
         }
     }
 }
 
 @Composable
-private fun ArrowBox(icon: androidx.compose.ui.graphics.vector.ImageVector) {
+private fun ArrowBox(icon: androidx.compose.ui.graphics.vector.ImageVector, onClick: (() -> Unit)? = null) {
     val c = Xd.colors
-    Box(Modifier.size(30.dp).clip(xdRound(9.dp)).background(c.s2), contentAlignment = Alignment.Center) {
+    val shape = xdRound(9.dp)
+    Box(
+        Modifier.size(30.dp).clip(shape).background(c.s2)
+            .then(if (onClick != null) Modifier.tapOnly(onClick) else Modifier),
+        contentAlignment = Alignment.Center,
+    ) {
         Icon(icon, null, Modifier.size(16.dp), tint = c.fg2)
     }
 }
@@ -753,10 +758,10 @@ fun XdResolutionRow(editing: SettingsEditing, compact: Boolean, modifier: Modifi
                 Text(stringResource(R.string.xd_set_resolution), style = XdText.label.copy(fontSize = 14.5.sp), color = c.fg)
                 Text(stringResource(R.string.xd_set_resolution_desc), style = XdText.tiny, color = c.fg3)
             }
-            ArrowBox(XdIcons.chevL)
+            ArrowBox(XdIcons.chevL, onClick = { stepped(x, vx, -1, false)?.let(set) })
             Text(if (vx == vy) "${vx}x" else stringResource(R.string.xd_set_mixed), style = XdText.label, color = c.fg,
                 textAlign = androidx.compose.ui.text.style.TextAlign.Center, modifier = Modifier.widthIn(min = 84.dp))
-            ArrowBox(XdIcons.chevR)
+            ArrowBox(XdIcons.chevR, onClick = { stepped(x, vx, 1, false)?.let(set) })
         }
         return
     }

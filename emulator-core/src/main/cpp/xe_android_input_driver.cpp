@@ -73,6 +73,7 @@ uint64_t SteadyNowNs() {
           std::chrono::steady_clock::now().time_since_epoch())
           .count());
 }
+uint64_t SteadyNowMs() { return SteadyNowNs() / 1000000; }
 
 bool IsFrameGenerationPacingActive() {
   if (xe::ui::RuntimePresentation().frame_generation_requested.load(
@@ -86,12 +87,129 @@ bool IsFrameGenerationPacingActive() {
   return false;
 }
 
+constexpr uint16_t VirtualKeyToXInputDigitalButton(
+    ui::VirtualKey key) noexcept {
+  switch (key) {
+    case ui::VirtualKey::kXInputPadDpadUp:
+      return 0x0001u;
+    case ui::VirtualKey::kXInputPadDpadDown:
+      return 0x0002u;
+    case ui::VirtualKey::kXInputPadDpadLeft:
+      return 0x0004u;
+    case ui::VirtualKey::kXInputPadDpadRight:
+      return 0x0008u;
+    case ui::VirtualKey::kXInputPadStart:
+      return 0x0010u;
+    case ui::VirtualKey::kXInputPadBack:
+      return 0x0020u;
+    case ui::VirtualKey::kXInputPadLThumbPress:
+      return 0x0040u;
+    case ui::VirtualKey::kXInputPadRThumbPress:
+      return 0x0080u;
+    case ui::VirtualKey::kXInputPadLShoulder:
+      return 0x0100u;
+    case ui::VirtualKey::kXInputPadRShoulder:
+      return 0x0200u;
+    case ui::VirtualKey::kXInputPadA:
+      return 0x1000u;
+    case ui::VirtualKey::kXInputPadB:
+      return 0x2000u;
+    case ui::VirtualKey::kXInputPadX:
+      return 0x4000u;
+    case ui::VirtualKey::kXInputPadY:
+      return 0x8000u;
+    default:
+      return 0u;
+  }
+}
+
 void ResetKeys(AndroidInputDriver::Slot& slot) {
   for (size_t i = 0; i < kKeyOrder.size(); ++i) {
-    slot.keys[i] = {kKeyOrder[i], false, 0, false};
+    slot.keys[i] = {kKeyOrder[i], false, 0};
   }
-  slot.prev_keys = slot.keys;
-  slot.mask = 0;
+  slot.keystrokes.Release();
+  slot.press_latch.Reset();
+}
+
+// The pad that the keys make up, for the state and for the keystrokes.
+void ReadKeys(const AndroidInputDriver::Slot& slot, uint16_t& buttons,
+              uint8_t& left_trigger, uint8_t& right_trigger, int16_t& thumb_lx,
+              int16_t& thumb_ly, int16_t& thumb_rx, int16_t& thumb_ry) {
+  for (const AndroidInputDriver::KeyStatus& ks : slot.keys) {
+    if (!ks.pressed) continue;
+    switch (ks.id) {
+      case ui::VirtualKey::kXInputPadA:
+        buttons |= 0x1000;  // XINPUT_GAMEPAD_A
+        break;
+      case ui::VirtualKey::kXInputPadY:
+        buttons |= 0x8000;  // XINPUT_GAMEPAD_Y
+        break;
+      case ui::VirtualKey::kXInputPadB:
+        buttons |= 0x2000;  // XINPUT_GAMEPAD_B
+        break;
+      case ui::VirtualKey::kXInputPadX:
+        buttons |= 0x4000;  // XINPUT_GAMEPAD_X
+        break;
+      case ui::VirtualKey::kXInputPadDpadLeft:
+        buttons |= 0x0004;  // XINPUT_GAMEPAD_DPAD_LEFT
+        break;
+      case ui::VirtualKey::kXInputPadDpadRight:
+        buttons |= 0x0008;  // XINPUT_GAMEPAD_DPAD_RIGHT
+        break;
+      case ui::VirtualKey::kXInputPadDpadDown:
+        buttons |= 0x0002;  // XINPUT_GAMEPAD_DPAD_DOWN
+        break;
+      case ui::VirtualKey::kXInputPadDpadUp:
+        buttons |= 0x0001;  // XINPUT_GAMEPAD_DPAD_UP
+        break;
+      case ui::VirtualKey::kXInputPadRThumbPress:
+        buttons |= 0x0080;  // XINPUT_GAMEPAD_RIGHT_THUMB
+        break;
+      case ui::VirtualKey::kXInputPadLThumbPress:
+        buttons |= 0x0040;  // XINPUT_GAMEPAD_LEFT_THUMB
+        break;
+      case ui::VirtualKey::kXInputPadBack:
+        buttons |= 0x0020;  // XINPUT_GAMEPAD_BACK
+        break;
+      case ui::VirtualKey::kXInputPadStart:
+        buttons |= 0x0010;  // XINPUT_GAMEPAD_START
+        break;
+      case ui::VirtualKey::kXInputPadLShoulder:
+        buttons |= 0x0100;  // XINPUT_GAMEPAD_LEFT_SHOULDER
+        break;
+      case ui::VirtualKey::kXInputPadRShoulder:
+        buttons |= 0x0200;  // XINPUT_GAMEPAD_RIGHT_SHOULDER
+        break;
+      case ui::VirtualKey::kXInputPadLTrigger:
+        left_trigger = ks.value < 0
+                           ? 0xFF
+                           : uint8_t(ks.value > 0xFF ? 0xFF : ks.value);
+        break;
+      case ui::VirtualKey::kXInputPadRTrigger:
+        right_trigger = ks.value < 0
+                            ? 0xFF
+                            : uint8_t(ks.value > 0xFF ? 0xFF : ks.value);
+        break;
+      case ui::VirtualKey::kXInputPadLThumbLeft:
+      case ui::VirtualKey::kXInputPadLThumbRight:
+        thumb_lx = ks.value;
+        break;
+      case ui::VirtualKey::kXInputPadLThumbDown:
+      case ui::VirtualKey::kXInputPadLThumbUp:
+        thumb_ly = ks.value;
+        break;
+      case ui::VirtualKey::kXInputPadRThumbUp:
+      case ui::VirtualKey::kXInputPadRThumbDown:
+        thumb_ry = ks.value;
+        break;
+      case ui::VirtualKey::kXInputPadRThumbRight:
+      case ui::VirtualKey::kXInputPadRThumbLeft:
+        thumb_rx = ks.value;
+        break;
+      default:
+        break;
+    }
+  }
 }
 
 }  // namespace
@@ -213,80 +331,12 @@ X_RESULT AndroidInputDriver::GetState(uint32_t user_index,
       return X_ERROR_DEVICE_NOT_CONNECTED;
     }
     packet_number = ++slot.packet_number;
-    for (const KeyStatus& ks : slot.keys) {
-      if (!ks.pressed) continue;
-      switch (ks.id) {
-        case ui::VirtualKey::kXInputPadA:
-          buttons |= 0x1000;  // XINPUT_GAMEPAD_A
-          break;
-        case ui::VirtualKey::kXInputPadY:
-          buttons |= 0x8000;  // XINPUT_GAMEPAD_Y
-          break;
-        case ui::VirtualKey::kXInputPadB:
-          buttons |= 0x2000;  // XINPUT_GAMEPAD_B
-          break;
-        case ui::VirtualKey::kXInputPadX:
-          buttons |= 0x4000;  // XINPUT_GAMEPAD_X
-          break;
-        case ui::VirtualKey::kXInputPadDpadLeft:
-          buttons |= 0x0004;  // XINPUT_GAMEPAD_DPAD_LEFT
-          break;
-        case ui::VirtualKey::kXInputPadDpadRight:
-          buttons |= 0x0008;  // XINPUT_GAMEPAD_DPAD_RIGHT
-          break;
-        case ui::VirtualKey::kXInputPadDpadDown:
-          buttons |= 0x0002;  // XINPUT_GAMEPAD_DPAD_DOWN
-          break;
-        case ui::VirtualKey::kXInputPadDpadUp:
-          buttons |= 0x0001;  // XINPUT_GAMEPAD_DPAD_UP
-          break;
-        case ui::VirtualKey::kXInputPadRThumbPress:
-          buttons |= 0x0080;  // XINPUT_GAMEPAD_RIGHT_THUMB
-          break;
-        case ui::VirtualKey::kXInputPadLThumbPress:
-          buttons |= 0x0040;  // XINPUT_GAMEPAD_LEFT_THUMB
-          break;
-        case ui::VirtualKey::kXInputPadBack:
-          buttons |= 0x0020;  // XINPUT_GAMEPAD_BACK
-          break;
-        case ui::VirtualKey::kXInputPadStart:
-          buttons |= 0x0010;  // XINPUT_GAMEPAD_START
-          break;
-        case ui::VirtualKey::kXInputPadLShoulder:
-          buttons |= 0x0100;  // XINPUT_GAMEPAD_LEFT_SHOULDER
-          break;
-        case ui::VirtualKey::kXInputPadRShoulder:
-          buttons |= 0x0200;  // XINPUT_GAMEPAD_RIGHT_SHOULDER
-          break;
-        case ui::VirtualKey::kXInputPadLTrigger:
-          left_trigger = ks.value < 0
-                             ? 0xFF
-                             : uint8_t(ks.value > 0xFF ? 0xFF : ks.value);
-          break;
-        case ui::VirtualKey::kXInputPadRTrigger:
-          right_trigger = ks.value < 0
-                              ? 0xFF
-                              : uint8_t(ks.value > 0xFF ? 0xFF : ks.value);
-          break;
-        case ui::VirtualKey::kXInputPadLThumbLeft:
-        case ui::VirtualKey::kXInputPadLThumbRight:
-          thumb_lx = ks.value;
-          break;
-        case ui::VirtualKey::kXInputPadLThumbDown:
-        case ui::VirtualKey::kXInputPadLThumbUp:
-          thumb_ly = ks.value;
-          break;
-        case ui::VirtualKey::kXInputPadRThumbUp:
-        case ui::VirtualKey::kXInputPadRThumbDown:
-          thumb_ry = ks.value;
-          break;
-        case ui::VirtualKey::kXInputPadRThumbRight:
-        case ui::VirtualKey::kXInputPadRThumbLeft:
-          thumb_rx = ks.value;
-          break;
-        default:
-          break;
-      }
+    ReadKeys(slot, buttons, left_trigger, right_trigger, thumb_lx, thumb_ly,
+             thumb_rx, thumb_ry);
+    if (cvars::input_press_latch) {
+      buttons = slot.press_latch.ConsumeForPoll(buttons, SteadyNowNs());
+    } else {
+      slot.press_latch.ClearLatched();
     }
   }
 
@@ -352,44 +402,25 @@ X_RESULT AndroidInputDriver::GetKeystroke(uint32_t user_index, uint32_t flags,
     return X_ERROR_DEVICE_NOT_CONNECTED;
   }
 
-  X_RESULT result = X_ERROR_EMPTY;
-
-  ui::VirtualKey xinput_virtual_key = ui::VirtualKey::kNone;
-  uint16_t unicode = 0;
-  uint16_t keystroke_flags = 0;
-  uint8_t hid_code = 0;
-
+  std::optional<PadKeystrokes::Keystroke> keystroke;
   {
     std::lock_guard<std::mutex> key_lock(key_status_mutex_);
     Slot& slot = slots_[user_index];
     if (!slot.connected) {
       return X_ERROR_DEVICE_NOT_CONNECTED;
     }
-    if (slot.mask == 0) {
-      return X_ERROR_EMPTY;
-    }
-    for (size_t i = 0; i < slot.keys.size(); i++) {
-      if (slot.mask & (1u << i)) {
-        xinput_virtual_key = slot.keys[i].id;
-        slot.mask &= ~(1u << i);
-        keystroke_flags |= slot.keys[i].stroke ? 0x0001   // XINPUT_KEYSTROKE_KEYDOWN
-                                               : 0x0002;  // XINPUT_KEYSTROKE_KEYUP
-        if (slot.prev_keys[i].stroke == slot.keys[i].stroke) {
-          keystroke_flags |= 0x0004;  // XINPUT_KEYSTROKE_REPEAT
-        }
-        result = X_ERROR_SUCCESS;
-        break;
-      }
-    }
+    keystroke = slot.keystrokes.Read(SteadyNowMs());
+  }
+  if (!keystroke) {
+    return X_ERROR_EMPTY;
   }
 
-  out_keystroke->virtual_key = uint16_t(xinput_virtual_key);
-  out_keystroke->unicode = unicode;
-  out_keystroke->flags = keystroke_flags;
+  out_keystroke->virtual_key = uint16_t(keystroke->virtual_key);
+  out_keystroke->unicode = 0;
+  out_keystroke->flags = keystroke->flags;
   out_keystroke->user_index = uint8_t(user_index);
-  out_keystroke->hid_code = hid_code;
-
-  return result;
+  out_keystroke->hid_code = 0;
+  return X_ERROR_SUCCESS;
 }
 
 void AndroidInputDriver::OnKey(size_t slot_index, int key_index, bool pressed,
@@ -404,17 +435,27 @@ void AndroidInputDriver::OnKey(size_t slot_index, int key_index, bool pressed,
     return;
   }
   KeyStatus& key = slot.keys[key_index];
-  const bool trigger = key.id == ui::VirtualKey::kXInputPadLTrigger ||
-                       key.id == ui::VirtualKey::kXInputPadRTrigger;
-  const bool stroke = trigger && value >= 0 ? value > 0x1F : pressed;
-
-  if (stroke != key.stroke) {
-    slot.prev_keys[key_index] = key;
-    slot.mask |= (1u << key_index);
-  }
   key.pressed = pressed;
   key.value = value;
-  key.stroke = stroke;
+
+  uint16_t buttons = 0;
+  uint8_t left_trigger = 0;
+  uint8_t right_trigger = 0;
+  int16_t thumb_lx = 0;
+  int16_t thumb_ly = 0;
+  int16_t thumb_rx = 0;
+  int16_t thumb_ry = 0;
+  ReadKeys(slot, buttons, left_trigger, right_trigger, thumb_lx, thumb_ly,
+           thumb_rx, thumb_ry);
+  slot.keystrokes.OnKeys(
+      PadKeystrokes::Keys(buttons, left_trigger, right_trigger, thumb_lx,
+                          thumb_ly, thumb_rx, thumb_ry),
+      SteadyNowMs());
+
+  const uint16_t digital_bit = VirtualKeyToXInputDigitalButton(key.id);
+  if (digital_bit != 0) {
+    slot.press_latch.OnButtonState(digital_bit, pressed, SteadyNowNs());
+  }
 }
 
 void AndroidInputDriver::SetSlotConnected(size_t slot_index, bool connected,

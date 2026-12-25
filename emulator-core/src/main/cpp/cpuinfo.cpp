@@ -3,50 +3,87 @@
 // Created by xendroid on 2025/5/31.
 //
 #include "cpuinfo.h"
-#include <fstream>
-#include <sstream>
 #include <algorithm>
+#include <fstream>
 #include <map>
+#include <sstream>
+#include <string_view>
+
+#include "xenia/base/cpu_topology.h"
+
+#ifdef __ANDROID__
 #include <android/log.h>
 
 #define LOG_TAG "cpuinfo"
 
-#define LOGW(...) {      \
-    __android_log_print(ANDROID_LOG_WARN, LOG_TAG,"%s : %d",__func__,__LINE__);\
-	__android_log_print(ANDROID_LOG_WARN, LOG_TAG,__VA_ARGS__);\
+#define LOGW(...)                                                               \
+  {                                                                             \
+    __android_log_print(ANDROID_LOG_WARN, LOG_TAG, "%s : %d", __func__,         \
+                        __LINE__);                                              \
+    __android_log_print(ANDROID_LOG_WARN, LOG_TAG, __VA_ARGS__);                \
+  }
+#else
+#define LOGW(...) ((void)0)
+#endif
+
+namespace {
+
+bool ExtractColonValue(std::string_view line, std::string_view* out_value) {
+  const size_t colon = line.find(':');
+  if (colon == std::string_view::npos) {
+    return false;
+  }
+  *out_value = line.substr(colon + 1);
+  return true;
 }
 
-std::vector<core_info_t> cpu_get_core_info(){
+}  // namespace
+
+std::vector<core_info_t> cpu_get_core_info() {
     std::ifstream cpuinfo("/proc/cpuinfo");
     if (!cpuinfo.is_open()) {
         return {};
     }
 
     std::vector<core_info_t> cores;
-    core_info_t core;
+    core_info_t core{};
 
     std::string line;
     while (std::getline(cpuinfo, line)) {
-
+        std::string_view value;
         if (line.find("processor") != std::string::npos) {
-            core.processor = std::stoi(line.substr(line.find(":") + 2));
-        }
-        else if (line.find("CPU implementer") != std::string::npos) {
-            core.implementer = std::stoi(line.substr(line.find(":") + 2), nullptr, 16);
-        }
-        else if (line.find("CPU variant") != std::string::npos) {
-            core.variant = std::stoi(line.substr(line.find(":") + 2), nullptr, 16);
-        }
-        else if (line.find("CPU part") != std::string::npos) {
-            core.part = std::stoi(line.substr(line.find(":") + 2), nullptr, 16);
-            cores.push_back(core);
-        }
-        else if (line.find("Features") != std::string::npos) {
-            std::string features = line.substr(line.find(":") + 2);
-            std::istringstream iss(features);
-            std::string feature;
-            while (iss >> feature) {
-                core.features.push_back(feature);
+            uint32_t parsed = 0;
+            if (ExtractColonValue(line, &value) &&
+                xe::ParseUint32Strict(value, &parsed)) {
+                core = core_info_t{};
+                core.processor = static_cast<int>(parsed);
+            }
+        } else if (line.find("CPU implementer") != std::string::npos) {
+            uint32_t parsed = 0;
+            if (ExtractColonValue(line, &value) &&
+                xe::ParseHexUint32Strict(value, &parsed)) {
+                core.implementer = static_cast<int>(parsed);
+            }
+        } else if (line.find("CPU variant") != std::string::npos) {
+            uint32_t parsed = 0;
+            if (ExtractColonValue(line, &value) &&
+                xe::ParseHexUint32Strict(value, &parsed)) {
+                core.variant = static_cast<int>(parsed);
+            }
+        } else if (line.find("CPU part") != std::string::npos) {
+            uint32_t parsed = 0;
+            if (ExtractColonValue(line, &value) &&
+                xe::ParseHexUint32Strict(value, &parsed)) {
+                core.part = static_cast<int>(parsed);
+                cores.push_back(core);
+            }
+        } else if (line.find("Features") != std::string::npos) {
+            if (ExtractColonValue(line, &value)) {
+                std::istringstream iss{std::string(value)};
+                std::string feature;
+                while (iss >> feature) {
+                    core.features.push_back(feature);
+                }
             }
         }
     }
@@ -66,12 +103,8 @@ bool operator<(const  core_info_t& lhs,const  core_info_t& rhs){
 int cpu_get_core_count(){
     return cpu_get_core_info().size();
 }
-int cpu_get_max_mhz(const int core_idx) {
-    std::string path=std::format("/sys/devices/system/cpu/cpu{}/cpufreq/cpuinfo_max_freq", core_idx);
-    std::ifstream max_freq(path);
-    std::string hz;
-    std::getline(max_freq, hz);
-    return std::stoi(hz)/1000;
+int cpu_get_max_mhz(const int core_idx) noexcept {
+    return xe::ReadCpuMaxMhzFromSysfs(core_idx);
 }
 std::string cpu_get_simple_info(const std::vector<core_info_t>& core_info_list){
     std::map<core_info_t, int> core_counts;

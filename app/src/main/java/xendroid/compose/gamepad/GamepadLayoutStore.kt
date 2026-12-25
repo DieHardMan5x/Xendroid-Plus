@@ -61,6 +61,8 @@ class GamepadLayoutStore(private val appContext: Context) {
 }
 
 object GamepadConfigSerializer : Serializer<GamepadConfigDto> {
+    /** All the layouts share one file: past this none of them could be read again. */
+    const val MAX_BYTES = 1024 * 1024
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     override val defaultValue = GamepadConfigDto(version = 0)
     override suspend fun readFrom(input: InputStream): GamepadConfigDto {
@@ -69,12 +71,17 @@ object GamepadConfigSerializer : Serializer<GamepadConfigDto> {
         while (true) {
             val n = input.read(buffer)
             if (n < 0) break
-            require(bytes.size() + n <= 1024 * 1024) { "Gamepad layout is too large" }
+            require(bytes.size() + n <= MAX_BYTES) { "Gamepad layout is too large" }
             bytes.write(buffer, 0, n)
         }
         return json.decodeFromString(bytes.toString("UTF-8"))
     }
     override suspend fun writeTo(t: GamepadConfigDto, output: OutputStream) {
-        output.write(json.encodeToString(GamepadConfigDto.serializer(), t.copy(version = 2)).toByteArray())
+        output.write(encode(t))
     }
+
+    /** The file's bytes; throws when [readFrom] would refuse them, so the previous file stays. */
+    fun encode(t: GamepadConfigDto): ByteArray =
+        json.encodeToString(GamepadConfigDto.serializer(), t.copy(version = 2)).toByteArray()
+            .also { require(it.size <= MAX_BYTES) { "Gamepad layout is too large" } }
 }

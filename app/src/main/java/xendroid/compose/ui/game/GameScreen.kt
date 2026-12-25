@@ -97,6 +97,7 @@ class GameScreenLinks(
     val onPatches: () -> Unit = {},
     val onContent: () -> Unit = {},
     val onSaves: () -> Unit = {},
+    val onTouchLayout: () -> Unit = {},
     val onDiagnostics: () -> Unit = {},
     val onCompare: () -> Unit = {},
     val onDrivers: (() -> Unit)? = null,
@@ -150,7 +151,7 @@ fun GameScreen(
     val toast = LocalXdToast.current
     val scope = rememberCoroutineScope()
     val exportShortcutLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("text/plain"),
+        ActivityResultContracts.CreateDocument(FrontendLaunch.SHORTCUT_MIME),
     ) { uri ->
         if (uri != null) {
             scope.launch {
@@ -465,7 +466,7 @@ private fun PresetsSheet(gameName: String, editing: SettingsEditing, vm: GameSet
 
 /** The dialogs of the recommended and community profiles (their previews and results). */
 @Composable
-private fun SettingsDialogs(vm: GameSettingsViewModel) {
+internal fun SettingsDialogs(vm: GameSettingsViewModel) {
     val preview by vm.profilePreview.collectAsStateWithLifecycle()
     val message by vm.profileMessage.collectAsStateWithLifecycle()
     val community by vm.communityState.collectAsStateWithLifecycle()

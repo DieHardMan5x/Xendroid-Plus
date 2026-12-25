@@ -41,7 +41,7 @@ class BaseShots {
         val vm = Fixture.library(container)
         val compress = container.gameCompressViewModelFactory().create(GameCompressViewModel::class.java)
         compose.app(mode) {
-            GameLibraryScreen(vm, {}, {}, {}, {}, {}, { _, _, _, _ -> }, { _, _ -> }, { _, _ -> }, { _, _ -> }, {}, {}, {}, compress,
+            GameLibraryScreen(vm, {}, {}, compress,
                 gameSettings = { id -> remember(id) { container.gameSettingsViewModelFactory(id).create(GameSettingsViewModel::class.java) } })
         }
         if (pick != null) {

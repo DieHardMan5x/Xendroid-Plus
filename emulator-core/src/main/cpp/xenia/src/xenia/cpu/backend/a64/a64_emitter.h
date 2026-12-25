@@ -186,8 +186,8 @@ class A64Emitter : public Xbyak_aarch64::CodeGenerator {
     fpcr_tracker_.set_mode(UntrackedFpcrMode());
   }
   // The mode to assume where the tracker cannot follow the paths in, such as
-  // a loop header. Only a function that touches VEC128 ever enters the VMX
-  // mode, so in any other the FPCR holds the Fpu mode throughout.
+  // a loop header. Only a function ScanFpcrEdges found VMX ops in stays in the
+  // VMX mode after one, so in any other the FPCR holds the Fpu mode there.
   FPCRMode UntrackedFpcrMode() const { return fpcr_tracker_.UntrackedMode(); }
   // For cold paths whose host call clobbered the mode the tracker still holds.
   void ReloadFpcrMode(FPCRMode mode) {
@@ -202,6 +202,14 @@ class A64Emitter : public Xbyak_aarch64::CodeGenerator {
     }
   }
   bool ChangeFpcrMode(FPCRMode new_mode, bool already_set = false);
+  // After an op that ran in the VMX mode. A function ScanFpcrEdges found no
+  // such op in assumes the Fpu mode wherever the tracker cannot follow the
+  // paths in: one its list missed must not leave the VMX mode behind.
+  void LeaveVmxFpcrModeIfNotScanned() {
+    if (!fpcr_tracker_.function_has_vmx()) {
+      ChangeFpcrMode(FPCRMode::Fpu);
+    }
+  }
   // For scalar sequences whose result depends on FPCR (FZ, rounding): fcmp,
   // fmin/fmax, conversions, rounding, frsqrte. A vector op earlier in the
   // block, or on a path into it, leaves the VMX mode (FZ, round to nearest),

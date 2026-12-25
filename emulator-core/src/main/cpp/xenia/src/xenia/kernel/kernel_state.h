@@ -12,6 +12,7 @@
 
 #include <atomic>
 #include <bitset>
+#include <chrono>
 #include <condition_variable>
 #include <deque>
 #include <functional>
@@ -24,6 +25,7 @@
 #include "xenia/cpu/export_resolver.h"
 #include "xenia/kernel/guest_scheduler.h"
 #include "xenia/kernel/XLiveAPI.h"
+#include "xenia/kernel/delayed_dispatch_queue.h"
 #include "xenia/kernel/kernel.h"
 #include "xenia/kernel/smc.h"
 #include "xenia/kernel/util/kernel_fwd.h"
@@ -512,13 +514,19 @@ class KernelState {
   std::condition_variable dispatch_idle_cv_;
   bool dispatch_paused_ = false;
   bool dispatch_busy_ = false;
+  bool dispatch_flush_delayed_ = false;
   std::list<std::function<void()>> dispatch_queue_;
+  // Non-blocking min-heap of deferred XAM overlapped completions waiting for
+  // their 15 ms guest-scaled deadline from issue time (has207/xenia-edge
+  // a31f5419e without blocking the Kernel Dispatch thread).
+  DelayedDispatchQueue delayed_dispatch_heap_;
   // KDPCs queued on the dispatch thread that haven't started.
   std::vector<uint32_t> dispatch_dpcs_;
 
   struct DeferredOverlappedRequest {
     uint64_t id;
     bool running;
+    bool waiting_for_deadline;
     bool cancelled;
   };
 

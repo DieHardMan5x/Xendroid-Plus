@@ -186,7 +186,7 @@ class ControllerFocusTest {
         val vm = Fixture.library(container)
         val compress = container.gameCompressViewModelFactory().create(GameCompressViewModel::class.java)
         touchLayout {
-            GameLibraryScreen(vm, {}, {}, {}, {}, {}, { _, _, _, _ -> }, { _, _ -> }, { _, _ -> }, { _, _ -> }, {}, {}, {}, compress)
+            GameLibraryScreen(vm, {}, {}, compress)
         }
         Fixture.settle()
         compose.waitForIdle()

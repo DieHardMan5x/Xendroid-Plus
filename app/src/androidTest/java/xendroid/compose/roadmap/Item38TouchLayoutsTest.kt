@@ -121,20 +121,20 @@ class Item38TouchLayoutsTest {
         waitFor(Device.string(R.string.lp_deleted, "Corrida"))
         assertTrue(config.presets.isEmpty())
         opened = Uri.fromFile(file)
-        compose.onNodeWithText(Device.string(R.string.lp_import)).performClick()
+        compose.onNodeWithText(Device.string(R.string.xd_lp_import)).performClick()
         waitFor(Device.string(R.string.lp_imported, "Corrida"))
         assertEquals(moved(), config.presets.single().landscape)
 
         val newer = File(context.cacheDir, "roadmap-newer.json").apply { writeText(file.readText().replace("\"version\":1", "\"version\":2")) }
         opened = Uri.fromFile(newer)
-        compose.onNodeWithText(Device.string(R.string.lp_import)).performClick()
+        compose.onNodeWithText(Device.string(R.string.xd_lp_import)).performClick()
         waitFor(Device.string(R.string.lp_not_imported, Device.string(R.string.lp_refuse_newer, "2")))
 
         val offScreen = exported.copy(landscape = exported.landscape!!.copy(
             controls = exported.landscape!!.controls.mapIndexed { i, c -> if (i == 0) c.copy(x = 1.5f) else c }))
         val off = File(context.cacheDir, "roadmap-off.json").apply { writeText(LayoutPresets.encodeFile(offScreen)) }
         opened = Uri.fromFile(off)
-        compose.onNodeWithText(Device.string(R.string.lp_import)).performClick()
+        compose.onNodeWithText(Device.string(R.string.xd_lp_import)).performClick()
         waitFor(Device.string(R.string.lp_not_imported,
             Device.string(R.string.lp_refuse_off_screen, offScreen.landscape!!.controls.first().id)))
         assertEquals("refused files add nothing", 1, config.presets.size)

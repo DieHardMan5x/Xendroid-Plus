@@ -31,7 +31,8 @@ enum class FPCRMode : uint32_t { Unknown, Fpu, Vmx };
 // - Inline fast-paths that bypass GuestToHostThunk on their uncontended path
 //   (such as TryEmitInlineHleSync in CallExtern) MUST merge with entry_mode via
 //   MergeAfterConditional(entry_mode) instead of setting FPCRMode::Fpu blindly.
-// - Functions that never touch VEC128 stay in FPCRMode::Fpu throughout
+// - Functions without an op that enters FPCRMode::Vmx (see
+//   A64Emitter::ScanFpcrEdges) stay in FPCRMode::Fpu throughout
 //   (UntrackedMode() == FPCRMode::Fpu), eliminating msr FPCR writes completely.
 class A64FpcrTracker {
  public:

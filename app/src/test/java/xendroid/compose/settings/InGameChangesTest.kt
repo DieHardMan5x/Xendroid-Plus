@@ -2,7 +2,9 @@ package xendroid.compose.settings
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
+import xendroid.compose.core.GpuLiveOption
 
 class InGameChangesTest {
     /** The game's own values and the global ones, as the TOML files and preferences would hold them. */
@@ -15,6 +17,20 @@ class InGameChangesTest {
             values.forEach { (k, v) -> if (v == null) game.remove(k) else game[k] = v }
         }
         override fun writeGlobal(values: Map<String, String>) { global.putAll(values) }
+    }
+
+    /** The GPU live options have no schema entry; writing one used to throw from byKey.getValue. */
+    @Test fun aLiveOptionOutsideTheSchemaIsWrittenVerbatim() {
+        val typed = mutableListOf<Pair<String, String>>()
+        val verbatim = mutableListOf<Triple<String, String, String>>()
+        val live = GpuLiveOption.entries.map { it.key }.filter { it !in SettingsSchema.byKey }
+        assertTrue(live.isNotEmpty())
+        live.forEach { writeInGameCvar(it, "1", { s, raw -> typed += s.key to raw }) { s, n, raw ->
+            verbatim += Triple(s, n, raw) } }
+        writeInGameCvar("GPU|framerate_limit", "60", { s, raw -> typed += s.key to raw }) { s, n, raw -> verbatim += Triple(s, n, raw) }
+        assertEquals(listOf("GPU|framerate_limit" to "60"), typed)
+        assertEquals(live, verbatim.map { "${it.first}|${it.second}" })
+        assertEquals(setOf("1"), verbatim.map { it.third }.toSet())
     }
 
     @Test fun aChangeIsKeptForTheGameAtOnce() {
@@ -69,6 +85,25 @@ class InGameChangesTest {
         assertNull(store.game[InGameChanges.COLOR_FILTER])
         assertEquals("a setting this session did not touch stays the game's", "false", store.game["HID|show_touch_overlay"])
         assertEquals(0, changes.count)
+    }
+
+    /** A recommended profile is for one game: "Use in every game" leaves it there, and Undo still takes it back. */
+    @Test fun whatBelongsToThisGameAloneNeverBecomesEveryGames() {
+        val store = FakeStore(game = mutableMapOf("GPU|readback" to "none"))
+        val changes = InGameChanges(store)
+        changes.change("GPU|readback", "full", keep = true, forThisGameOnly = true)
+        changes.change("GPU|framerate_limit", "60", keep = true)
+        assertEquals(2 to 1, changes.count to changes.globalCount)
+        changes.makeGlobal()
+        assertEquals(mapOf("GPU|framerate_limit" to "60"), store.global)
+        assertEquals("full", store.game["GPU|readback"])
+        assertEquals(1 to 0, changes.count to changes.globalCount)
+        changes.undo()
+        assertEquals("none", store.game["GPU|readback"])
+        // Set by hand afterwards, the same key is an ordinary change again.
+        changes.change("GPU|readback", "full", keep = true, forThisGameOnly = true)
+        changes.change("GPU|readback", "fast", keep = true)
+        assertEquals(1, changes.globalCount)
     }
 
     @Test fun backToInheritingIsAChangeToo() {

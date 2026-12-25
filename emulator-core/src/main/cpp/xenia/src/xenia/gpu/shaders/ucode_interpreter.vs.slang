@@ -69,7 +69,9 @@ uint4 GatherVertexDwords(uint fetch_const_index, uint index, uint stride, int of
   uint fc = (fetch_const_index * 2);
   uint fc0 = xe_fetch[fc >> 2][fc & 3];
   uint fc1 = xe_fetch[(fc + 1) >> 2][(fc + 1) & 3];
-  uint base = fc0 >> 2;          // dword address (type:2 + address:30)
+  // Dword address (type:2 + address:30), masked to physical like in the
+  // translated shaders - the guest may use a mirror window.
+  uint base = (fc0 & 0x1FFFFFFFu) >> 2;
   uint endian = fc1 & 3;
   uint addr = base + index * stride + uint(offset);
   return uint4(EndianSwap(xe_shared_memory.Load(addr * 4), endian),

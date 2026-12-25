@@ -9,14 +9,20 @@
 
 #include "xenia/kernel/xam/xam_content_device.h"
 
+#include <algorithm>
+
+#include "xenia/base/cvar.h"
 #include "xenia/base/logging.h"
 #include "xenia/base/math.h"
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/util/shim_utils.h"
+#include "xenia/kernel/xam/xam_content_device_util.h"
 #include "xenia/kernel/xam/xam_private.h"
 #include "xenia/kernel/xenumerator.h"
 #include "xenia/vfs/devices/stfs_xbox.h"
 #include "xenia/xbox.h"
+
+DECLARE_bool(mount_memory_unit);
 
 namespace xe {
 namespace kernel {
@@ -31,47 +37,14 @@ namespace xam {
 // they incorrectly only look at the lower 32-bits of free_bytes,
 // when it is a 64-bit value. Which means any size above ~4GB
 // will not be recognized properly.
-#define ONE_GB (1024ull * 1024ull * 1024ull)
-
-static constexpr DummyDeviceInfo dummy_hdd_device_info_ = {
-    DummyDeviceId::HDD, DeviceType::HDD,
-    20ull * ONE_GB,  // 20GB
-    10ull * ONE_GB,  // 10GB.
-    u"Dummy HDD",
-};
-static constexpr DummyDeviceInfo dummy_odd_device_info_ = {
-    DummyDeviceId::ODD, DeviceType::ODD,
-    7ull * ONE_GB,  // 7GB (rough maximum)
-    0ull * ONE_GB,  // read-only FS, so no free space
-    u"Dummy ODD",
-};
-static const DummyDeviceInfo* dummy_device_infos_[] = {
-    &dummy_hdd_device_info_,
-    &dummy_odd_device_info_,
-};
-#undef ONE_GB
 
 const DummyDeviceInfo* GetDummyDeviceInfo(uint32_t device_id) {
-  const auto& begin = std::begin(dummy_device_infos_);
-  const auto& end = std::end(dummy_device_infos_);
-  auto it = std::find_if(begin, end, [device_id](const auto& item) {
-    return static_cast<uint32_t>(item->device_id) == device_id;
-  });
-  return it == end ? nullptr : *it;
+  return ResolveDummyDeviceInfo(device_id, cvars::mount_memory_unit);
 }
 
 std::vector<const DummyDeviceInfo*> ListStorageDevices(bool include_readonly) {
   // FIXME: Should probably check content flags here instead.
-  std::vector<const DummyDeviceInfo*> devices;
-
-  for (const auto& device_info : dummy_device_infos_) {
-    if (!include_readonly && device_info->device_type == DeviceType::ODD) {
-      continue;
-    }
-    devices.emplace_back(device_info);
-  }
-
-  return devices;
+  return CollectStorageDevices(include_readonly, cvars::mount_memory_unit);
 }
 
 dword_result_t XamContentGetDeviceName_entry(dword_t device_id,
@@ -182,11 +155,9 @@ dword_result_t XamContentCreateDeviceEnumerator_entry(dword_t content_type,
     return result;
   }
 
-  for (const auto& device_info : dummy_device_infos_) {
-    if (device_info->device_type == DeviceType::ODD &&
-        (content_flags & vfs::XContentFlag::kExcludeReadOnlyDevices)) {
-      continue;
-    }
+  const bool include_readonly =
+      (content_flags & vfs::XContentFlag::kExcludeReadOnlyDevices) == 0;
+  for (const auto& device_info : ListStorageDevices(include_readonly)) {
 
     // Copy our dummy device into the enumerator
     auto device_data = e->AppendItem();

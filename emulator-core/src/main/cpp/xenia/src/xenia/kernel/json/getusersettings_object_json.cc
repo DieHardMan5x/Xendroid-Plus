@@ -40,12 +40,23 @@ bool GetUserSettingsObjectJSON::Deserialize(const rapidjson::Value& obj) {
       for (rapidjson::Value::ConstMemberIterator xuids_itr = xuid.MemberBegin();
            xuids_itr != xuid.MemberEnd(); ++xuids_itr) {
         const std::string xuidStr = xuids_itr->name.GetString();
+        if (!IsHexNumber(xuidStr)) {
+          continue;
+        }
         const uint64_t xuid =
             xe::string_util::from_string<uint64_t>(xuidStr, true);
+
+        if (!xuids_itr->value.IsArray()) {
+          continue;
+        }
 
         const auto& title_ids = xuids_itr->value.GetArray();
 
         for (const auto& title_idObjs : title_ids) {
+          if (!title_idObjs.IsObject()) {
+            continue;
+          }
+
           const auto& title_idObj = title_idObjs.GetObj();
 
           for (rapidjson::Value::ConstMemberIterator title_idsObj_itr =
@@ -53,12 +64,23 @@ bool GetUserSettingsObjectJSON::Deserialize(const rapidjson::Value& obj) {
                title_idsObj_itr != title_idObj.MemberEnd();
                ++title_idsObj_itr) {
             const std::string title_idStr = title_idsObj_itr->name.GetString();
+            if (!IsHexNumber(title_idStr, UINT32_MAX)) {
+              continue;
+            }
             const uint32_t title_id =
                 xe::string_util::from_string<uint32_t>(title_idStr, true);
+
+            if (!title_idsObj_itr->value.IsArray()) {
+              continue;
+            }
 
             const auto& settings = title_idsObj_itr->value.GetArray();
 
             for (const auto& serialized_setting : settings) {
+              if (!serialized_setting.IsString()) {
+                continue;
+              }
+
               const std::string setting_base64 = serialized_setting.GetString();
 
               const auto setting =

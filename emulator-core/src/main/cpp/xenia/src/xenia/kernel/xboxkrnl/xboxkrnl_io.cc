@@ -17,6 +17,7 @@
 #include "xenia/kernel/info/file.h"
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/util/shim_utils.h"
+#include "xenia/kernel/xboxkrnl/xboxkrnl_io_helpers.h"
 #include "xenia/kernel/xboxkrnl/xboxkrnl_ob.h"
 #include "xenia/kernel/xboxkrnl/xboxkrnl_private.h"
 #include "xenia/kernel/xboxkrnl/xboxkrnl_threading.h"
@@ -236,8 +237,7 @@ dword_result_t IoCreateFile_entry(lpdword_t handle_out, dword_t desired_access,
   vfs::Entry* root_entry = nullptr;
 
   const bool has_root_handle =
-      object_attrs->root_directory != 0xFFFFFFFD &&  // ObDosDevices
-      object_attrs->root_directory != 0;
+      io_helpers::IsRootDirectoryHandle(object_attrs->root_directory);
 
   // Compute path, possibly attrs relative.
   auto target_path = util::TranslateAnsiPath(kernel_memory(), object_name);
@@ -612,8 +612,7 @@ dword_result_t NtQueryFullAttributesFile_entry(
       util::TranslateAnsiStringPointer(kernel_memory(), obj_attribs->name_ptr);
 
   object_ref<XFile> root_file;
-  if (obj_attribs->root_directory != 0xFFFFFFFD &&  // ObDosDevices
-      obj_attribs->root_directory != 0) {
+  if (io_helpers::IsRootDirectoryHandle(obj_attribs->root_directory)) {
     root_file = kernel_state()->object_table()->LookupObject<XFile>(
         obj_attribs->root_directory);
     assert_not_null(root_file);

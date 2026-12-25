@@ -31,12 +31,15 @@
 #include "xenia/base/platform.h"
 #include "xenia/base/threading.h"
 #include "xenia/base/xxhash.h"
+#include "xenia/gpu/alpha_7e3_companion.h"
 #include "xenia/gpu/guest_spirv_shader_cache.h"
 #include "xenia/gpu/primitive_processor.h"
 #include "xenia/gpu/register_file.h"
 #include "xenia/gpu/registers.h"
 #include "xenia/gpu/shader_storage.h"
 #include "xenia/gpu/spirv_shader_translator.h"
+#include "xenia/gpu/vulkan/vulkan_pipeline_binary_store.h"
+#include "xenia/gpu/vulkan/vulkan_pipeline_cache_budget.h"
 #include "xenia/gpu/vulkan/vulkan_pipeline_cache_file.h"
 #include "xenia/gpu/vulkan/vulkan_render_target_cache.h"
 #include "xenia/gpu/vulkan/vulkan_shader.h"
@@ -86,12 +89,19 @@ class VulkanPipelineCache : public GuestSpirvShaderCache::Host {
     VkStencilOpState stencil_back;
     VkBool32 depth_clamp_enable;
     VkPolygonMode polygon_mode;
-    // Per color render target. color_rts_used is the bitmask of valid indices
-    // (matching render_pass_key.depth_and_color_used >> 1).
+    // Per color attachment. color_rts_used is the bitmask of valid indices
+    // (matching render_pass_key.depth_and_color_used >> 1, followed by the
+    // 2-bit alpha companions of the 7e3 render targets, if there are any, and
+    // then everything before the last one is initialized).
     uint32_t color_rts_used;
-    VkBool32 color_blend_enable[xenos::kMaxColorRenderTargets];
-    VkColorBlendEquationEXT color_blend_equation[xenos::kMaxColorRenderTargets];
-    VkColorComponentFlags color_write_mask[xenos::kMaxColorRenderTargets];
+    VkBool32 color_blend_enable[alpha_7e3::kMaxColorAttachments];
+    VkColorBlendEquationEXT
+        color_blend_equation[alpha_7e3::kMaxColorAttachments];
+    VkColorComponentFlags color_write_mask[alpha_7e3::kMaxColorAttachments];
+    // alpha_7e3::PackCompanionBlend of the companions. Not a dynamic state, but
+    // the blend constant and the system constants of the draw depend on it, and
+    // it's known only before the blending is removed from the description.
+    uint32_t alpha_7e3_companion_blends;
   };
 
   struct Pipeline {
@@ -402,6 +412,11 @@ class VulkanPipelineCache : public GuestSpirvShaderCache::Host {
            pipeline->is_placeholder.load(std::memory_order_acquire);
   }
 
+  // Whether the draws of a render pass are rasterized at the Xenos sample
+  // positions (VK_EXT_sample_locations) rather than at the host's own.
+  bool UsesXenosSampleLocations(
+      VulkanRenderTargetCache::RenderPassKey render_pass_key) const;
+
   // Whether ConfigurePipeline will create the pipeline asynchronously (so the
   // draw thread must not translate shaders itself). Matches the use_async
   // condition inside ConfigurePipeline. has_pixel_shader because the async
@@ -537,6 +552,9 @@ class VulkanPipelineCache : public GuestSpirvShaderCache::Host {
     // fragment shader (!depth_write && (!depth_test || op in {Never, Always,
     // Less, Greater})). Zero in older pipeline caches (conservative: bind it).
     uint32_t depth_only_skip_float24 : 1;  // 31
+    // Converts the depth to float24 in the depth-only fragment shader when
+    // there is no guest PS (either globally or per-range).
+    uint32_t depth_float24_convert : 1;  // 32
     // spirv_texture_iscale_specialization: 32-bit per-slot bitmask of fetch
     // constants with non-zero integer resolution scale / point-snap bits.
     uint32_t texture_integer_scale_used;
@@ -564,7 +582,7 @@ class VulkanPipelineCache : public GuestSpirvShaderCache::Host {
       }
     };
 
-    static constexpr uint32_t kVersion = 0x20261118;
+    static constexpr uint32_t kVersion = 0x20261216;
   });
 
   // Pipeline storage constants.
@@ -687,8 +705,7 @@ class VulkanPipelineCache : public GuestSpirvShaderCache::Host {
 
   // Translates shaders in parallel for storage loading.
   void TranslateShadersForStorage(
-      const std::set<std::pair<uint64_t, uint64_t>>& translations_needed,
-      bool edram_fsi_used);
+      const std::set<std::pair<uint64_t, uint64_t>>& translations_needed);
 
   // Guest graphics pipeline layout for the given (translated) shaders. Binding
   // counts come from translation, so untranslated shaders yield the minimal
@@ -708,7 +725,8 @@ class VulkanPipelineCache : public GuestSpirvShaderCache::Host {
 
   void WritePipelineRenderTargetDescription(
       reg::RB_BLENDCONTROL blend_control, uint32_t write_mask,
-      PipelineRenderTarget& render_target_out) const;
+      PipelineRenderTarget& render_target_out,
+      bool is_remapped_16bit = false) const;
   bool GetCurrentStateDescription(
       const VulkanShader::VulkanTranslation* vertex_shader,
       const VulkanShader::VulkanTranslation* pixel_shader,
@@ -731,6 +749,13 @@ class VulkanPipelineCache : public GuestSpirvShaderCache::Host {
     return render_target_cache_.depth_float24_round();
   }
   bool depth_float24_convert_in_pixel_shader() const override;
+  bool CanUndoFixed16RemapForBlending(
+      xenos::ColorRenderTargetFormat format) const override {
+    return render_target_cache_.CanUndoFixed16RemapForBlending(format);
+  }
+  bool alpha_7e3_companions_supported() const override {
+    return render_target_cache_.alpha_7e3_companions_supported();
+  }
 
   // Get the appropriate tessellation control shader (hull shader) module.
   VkShaderModule GetTessellationControlShader(
@@ -981,9 +1006,11 @@ class VulkanPipelineCache : public GuestSpirvShaderCache::Host {
 
   // VkPipelineCache persistence path.
   std::filesystem::path vk_pipeline_cache_path_;
-  // Verified, size-bounded, atomically replaced file per driver identity (see
-  // vulkan_pipeline_cache_file.h). Set while vk_pipeline_cache_path_ is.
-  std::unique_ptr<pipeline_cache_file::Store> vk_pipeline_cache_store_;
+  // Verified, atomically replaced file per driver identity that is started
+  // again when it gets too big (see vulkan_pipeline_cache_budget.h). Set while
+  // vk_pipeline_cache_path_ is.
+  std::unique_ptr<pipeline_cache_budget::BudgetedStore>
+      vk_pipeline_cache_store_;
   // Serializes SaveVkPipelineCacheFromHandle() and store teardown across threads.
   std::mutex vk_pipeline_cache_save_mutex_;
   // Non-blocking snapshot save: merges vk_pipeline_cache_ into a temporary
@@ -999,11 +1026,33 @@ class VulkanPipelineCache : public GuestSpirvShaderCache::Host {
   static constexpr uint64_t kVkPipelineCacheSaveIntervalMs = 20000;
   static constexpr uint64_t kVkPipelineCachePrecreateSaveIntervalMs = 5000;
   static constexpr size_t kVkPipelineCachePrecreateSaveBatch = 256;
+  uint64_t GetVkPipelineCacheSaveIntervalMs(bool precreating) const {
+    return pipeline_cache_budget::SaveIntervalMs(
+        precreating ? kVkPipelineCachePrecreateSaveIntervalMs
+                    : kVkPipelineCacheSaveIntervalMs,
+        vk_pipeline_cache_bytes_.load(std::memory_order_relaxed));
+  }
   std::atomic<bool> vk_pipeline_cache_active_{false};
   std::atomic<bool> vk_pipeline_cache_dirty_{false};
   std::atomic<bool> vk_pipeline_cache_saved_since_init_{false};
-  std::atomic<bool> vk_pipeline_cache_capped_{false};
+  // Of vk_pipeline_cache_ when it was loaded or last serialized.
+  std::atomic<uint64_t> vk_pipeline_cache_bytes_{0};
   uint64_t vk_pipeline_cache_last_save_ms_ = 0;
+
+  // vulkan_pipeline_binary: null with it off or not usable. A pipeline goes
+  // either there or, if it is not to be captured, to vk_pipeline_cache_, never
+  // to both. One captured whose binaries do not get to the file (not given by
+  // the driver, the queue or the disk full) is in neither: it was created
+  // without vk_pipeline_cache_, counts as dropped and is compiled again by the
+  // next run. The creation threads take a reference, as the title may change
+  // under them.
+  void OpenPipelineBinaryStore(const std::filesystem::path& path,
+                               uint64_t max_bytes, uint32_t pipeline_version);
+  void ClosePipelineBinaryStore();
+  std::shared_ptr<pipeline_binary_store::Store> GetPipelineBinaryStore();
+  void LogPipelineBinaryStats();
+  std::mutex pipeline_binary_store_mutex_;
+  std::shared_ptr<pipeline_binary_store::Store> pipeline_binary_store_;
 };
 
 }  // namespace vulkan

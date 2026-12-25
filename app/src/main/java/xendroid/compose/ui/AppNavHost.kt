@@ -2,10 +2,6 @@ package xendroid.compose.ui
 
 import android.content.SharedPreferences
 import android.net.Uri
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
@@ -17,25 +13,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import xendroid.compose.R
 import xendroid.compose.core.EmuProcessLink
-import xendroid.compose.core.MultiplayerDesyncGuard
 import xendroid.compose.core.StagedP2pInviteStore
 import xendroid.compose.core.SystemLink
-import xendroid.compose.ui.design.NoteTone
-import xendroid.compose.ui.design.Xd
-import xendroid.compose.ui.design.XdButton
-import xendroid.compose.ui.design.XdButtonKind
-import xendroid.compose.ui.design.XdKv
-import xendroid.compose.ui.design.XdNote
-import xendroid.compose.ui.design.XdSheet
-import xendroid.compose.ui.design.XdText
 import xendroid.compose.ui.design.InputMode
 import xendroid.compose.ui.design.InputModePref
 import xendroid.compose.ui.design.InputModeStore
@@ -55,7 +38,6 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import xendroid.compose.AppContainer
-import xendroid.compose.data.GameFormat
 import xendroid.compose.gamepad.GamepadController
 import xendroid.compose.gamepad.GamepadEditorScreen
 import xendroid.compose.settings.GameSettingsViewModel
@@ -67,13 +49,13 @@ import xendroid.compose.ui.content.InstallContentViewModel
 import xendroid.compose.ui.content.InstallContentScreen
 import xendroid.compose.ui.library.GameLibraryScreen
 import xendroid.compose.ui.library.GameLibraryViewModel
-import xendroid.compose.ui.settings.PerGameSettingsScreen
 import xendroid.compose.ui.settings.SettingsScreen
 import xendroid.compose.ui.about.AboutScreen
 import xendroid.compose.ui.keymap.KeymapScreen
 import xendroid.compose.ui.keymap.KeymapViewModel
 import xendroid.compose.ui.profile.ProfileManagerViewModel
 import xendroid.compose.ui.profile.ProfilesScreen
+import xendroid.compose.ui.multiplayer.InviteSheetHost
 import xendroid.compose.patches.GamePatchesViewModel
 import xendroid.compose.ui.patches.GamePatchesScreen
 import xendroid.compose.ui.saves.SaveManagerViewModel
@@ -90,8 +72,6 @@ object Routes {
     const val PROFILES = "profiles"
     const val USERDATA = "userdata"   // action, not a destination (see GameLibraryScreen)
     const val GAMEPAD_EDITOR = "gamepad_editor"
-    // "$PER_GAME_SETTINGS/{titleId}?name={name}&format={format}&uri={uri}"
-    const val PER_GAME_SETTINGS = "per_game_settings"
     // "$GAME_PATCHES/{titleId}?name={name}"
     const val GAME_PATCHES = "game_patches"
     // "$CONTENT_MANAGER/{titleId}?name={name}"
@@ -132,6 +112,8 @@ fun AppNavHost(
     container: AppContainer,
     pendingJoin: SystemLink.JoinInvite? = null,
     onPendingJoinConsumed: () -> Unit = {},
+    openDrivers: Boolean = false,
+    onOpenDriversConsumed: () -> Unit = {},
 ) {
     val nav = rememberNavController()
     val context = LocalContext.current
@@ -278,6 +260,7 @@ fun AppNavHost(
                             onOpenAbout = { navigateOnce(Routes.ABOUT) },
                             onInstallFromDisc = { path -> navigateOnce("${Routes.INSTALL_CONTENT}?src=" + Uri.encode(path)) },
                             onExitExperience = { xendroid.compose.ui.x360.X360ExperienceStore.setEnabled(context, false) },
+                            onOpenMultiplayer = { tab -> navigateOnce(tab?.let { "${Routes.MULTIPLAYER}?tab=$it" } ?: Routes.MULTIPLAYER) },
                         ),
                     )
                 } else GameLibraryScreen(
@@ -288,38 +271,10 @@ fun AppNavHost(
                     collectionsArea = collectionsArea,
                     areaReset = areaReset,
                     onAreaHandled = { areaReset = false },
-                    onOpenSettings = { navigateOnce(Routes.SETTINGS) },
-                    onOpenKeymap = { navigateOnce(Routes.KEYMAP) },
-                    onOpenAbout = { navigateOnce(Routes.ABOUT) },
                     onOpenProfiles = { navigateOnce(Routes.PROFILES) },
-                    onOpenTouchControls = { navigateOnce(Routes.GAMEPAD_EDITOR) },
-                    onOpenPerGameSettings = { titleId, name, format, launchUri ->
-                        navigateOnce(
-                            "${Routes.PER_GAME_SETTINGS}/$titleId" +
-                                "?name=${Uri.encode(name)}" +
-                                "&format=${format.name}" +
-                                "&uri=${Uri.encode(launchUri)}"
-                        )
-                    },
-                    onOpenGamePatches = { titleId, name ->
-                        navigateOnce("${Routes.GAME_PATCHES}/$titleId?name=${Uri.encode(name)}")
-                    },
-                    onOpenContentManager = { titleId, name ->
-                        navigateOnce("${Routes.CONTENT_MANAGER}/$titleId?name=${Uri.encode(name)}")
-                    },
-                    onOpenSaves = { titleId, name ->
-                        navigateOnce("${Routes.SAVES}/$titleId?name=${Uri.encode(name)}")
-                    },
-                    onOpenDiagnostics = { titleId ->
-                        navigateOnce("${Routes.DIAGNOSTICS}?title=${titleId.orEmpty()}")
-                    },
-                    onOpenInstallContent = { navigateOnce("${Routes.CONTENT}?section=${xendroid.compose.ui.content.ContentSections.INSTALL}") },
                     onInstallFromDisc = { path ->
                         navigateOnce("${Routes.INSTALL_CONTENT}?src=" + Uri.encode(path))
                     },
-                    onOpenPhoneController = { navigateOnce(Routes.PHONE_CONTROLLER) },
-                    onOpenControllerTest = { navigateOnce(Routes.CONTROLLER_TEST) },
-                    onOpenBenchmark = { navigateOnce(Routes.BENCHMARK) },
                     onOpenUpdates = { navigateOnce(Routes.UPDATES) },
                     onCreateProfile = { tag ->
                         val locale = java.util.Locale.getDefault().let { xendroid.compose.ui.library.FirstRun.guestLocale(it.language, it.country) }
@@ -371,6 +326,7 @@ fun AppNavHost(
                     onPatches = { id?.let { go("${Routes.GAME_PATCHES}/$it?name=${Uri.encode(game.name)}") } },
                     onContent = { id?.let { go("${Routes.CONTENT_MANAGER}/$it?name=${Uri.encode(game.name)}") } },
                     onSaves = { id?.let { go("${Routes.SAVES}/$it?name=${Uri.encode(game.name)}") } },
+                    onTouchLayout = { id?.let { go("${Routes.GAMEPAD_EDITOR}?titleId=$it&name=${Uri.encode(game.name)}") } },
                     onDiagnostics = { go("${Routes.DIAGNOSTICS}?title=${id.orEmpty()}") },
                     onCompare = { go("${Routes.BENCHMARK}?title=${id.orEmpty()}") },
                     onDrivers = { go(Routes.DRIVERS) },
@@ -456,34 +412,25 @@ fun AppNavHost(
                 viewModel(factory = container.profileManagerViewModelFactory())
             val games = libraryGames(nav, entry, container)
             val go: (String) -> Unit = { route -> if (entry.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) nav.navigate(route) }
-            ProfilesScreen(vm = vm, onBack = entry.backOnce(nav), links = xendroid.compose.ui.profile.ProfilesLinks(
+            val settingsVm: SettingsViewModel = viewModel(factory = container.settingsViewModelFactory())
+            ProfilesScreen(vm = vm, onBack = entry.backOnce(nav), settingsVm = settingsVm, links = xendroid.compose.ui.profile.ProfilesLinks(
                 onSaves = { title -> go("${Routes.SAVES}/$title?name=${Uri.encode(games.byTitle[title]?.name.orEmpty())}") },
                 gameName = { games.byTitle[it]?.name },
                 gameArt = { title -> games.byTitle[title]?.let { games.art(it) } },
             ))
         }
-        composable(Routes.GAMEPAD_EDITOR) { entry ->
+        composable(
+            route = "${Routes.GAMEPAD_EDITOR}?titleId={titleId}&name={name}",
+            arguments = listOf(
+                navArgument("titleId") { type = NavType.StringType; nullable = true; defaultValue = null },
+                navArgument("name") { type = NavType.StringType; nullable = true; defaultValue = null },
+            ),
+        ) { entry ->
             val ctx = LocalContext.current
             val controller = remember { GamepadController(ctx.applicationContext) }
-            GamepadEditorScreen(controller = controller, onDone = entry.backOnce(nav))
-        }
-        composable(
-            route = "${Routes.PER_GAME_SETTINGS}/{titleId}?name={name}&format={format}&uri={uri}",
-            arguments = listOf(
-                navArgument("titleId") { type = NavType.StringType },
-                navArgument("name") { type = NavType.StringType; nullable = true; defaultValue = null },
-                navArgument("format") { type = NavType.StringType; nullable = true; defaultValue = null },
-                navArgument("uri") { type = NavType.StringType; nullable = true; defaultValue = null },
-            ),
-        ) { backStackEntry ->
-            val titleId = backStackEntry.arguments?.getString("titleId") ?: return@composable
-            val gameName = backStackEntry.arguments?.getString("name") ?: ""
-            val vm: GameSettingsViewModel =
-                viewModel(factory = container.gameSettingsViewModelFactory(titleId))
-            PerGameSettingsScreen(
-                vm = vm,
-                gameName = gameName,
-                onBack = backStackEntry.backOnce(nav),
+            GamepadEditorScreen(
+                controller = controller, onDone = entry.backOnce(nav),
+                titleId = entry.arguments?.getString("titleId"), gameName = entry.arguments?.getString("name"),
             )
         }
         composable(
@@ -579,6 +526,9 @@ fun AppNavHost(
             val games = (libState as? xendroid.compose.ui.library.LibraryUiState.Loaded)?.games.orEmpty()
             val vm: SettingsViewModel = viewModel(factory = container.settingsViewModelFactory())
             val launchScope = rememberCoroutineScope()
+            val profiles: ProfileManagerViewModel = viewModel(factory = container.profileManagerViewModelFactory())
+            val profileState by profiles.listState.collectAsStateWithLifecycle()
+            val player = (profileState as? ProfileManagerViewModel.ListState.Loaded)?.profiles?.firstOrNull { it.isActive }
             fun arg(name: String): String? =
                 entry.arguments?.getString(name)?.takeIf { it.isNotEmpty() }?.let { raw ->
                     runCatching { Uri.decode(raw) }.getOrDefault(raw)
@@ -602,104 +552,42 @@ fun AppNavHost(
                 initialTitleId = arg("titleId"),
                 initialInvite = arg("invite"),
                 initialSignalingUrl = arg("sig"),
+                profile = player?.let { xendroid.compose.ui.multiplayer.HubProfile(it.gamertag, it.xuid, it.onlineXuid) },
+                onPlayWithoutPatches = { game ->
+                    val lib = library
+                    if (lib != null) launchScope.launch {
+                        runCatching {
+                            val args = lib.launchArgs(xendroid.compose.core.LaunchOptions(noPatches = true))
+                            EmuProcessLink.killStaleEmu(context)
+                            context.startActivity(lib.buildLaunchIntent(game, launchArgs = args))
+                        }
+                    }
+                },
             )
         }
     }
     if (pendingJoin != null) {
         val libraryEntry = remember(screen) { runCatching { nav.getBackStackEntry(Routes.LIBRARY) }.getOrNull() }
         val library: GameLibraryViewModel? = libraryEntry?.let { viewModel(it, factory = container.libraryViewModelFactory()) }
-        val libState = library?.state?.collectAsStateWithLifecycle()?.value
-        val games = (libState as? xendroid.compose.ui.library.LibraryUiState.Loaded)?.games.orEmpty()
-        val matchedGame = remember(pendingJoin, games) {
-            val tid = pendingJoin.titleId ?: return@remember null
-            games.firstOrNull { it.titleId.equals(tid, ignoreCase = true) }
-        }
-        var desyncReport by remember(pendingJoin, matchedGame) {
-            mutableStateOf<MultiplayerDesyncGuard.DesyncReport?>(null)
-        }
-        LaunchedEffect(pendingJoin, matchedGame) {
-            desyncReport = matchedGame?.let { MultiplayerDesyncGuard.inspect(context, it) }
-        }
-        val sheetScope = rememberCoroutineScope()
-        XdSheet(
-            onDismiss = onPendingJoinConsumed,
-            title = stringResource(R.string.mp_deeplink_title),
-            subtitle = matchedGame?.name ?: pendingJoin.titleId,
-            actions = {
-                if (matchedGame != null && library != null) {
-                    XdButton(
-                        text = stringResource(R.string.mp_lobbies_join_play),
-                        kind = XdButtonKind.GHOST,
-                        onClick = {
-                            val inviteToPlay = pendingJoin
-                            onPendingJoinConsumed()
-                            sheetScope.launch {
-                                withContext(Dispatchers.IO) {
-                                    applyJoinInviteForDirectPlay(context, inviteToPlay)
-                                }
-                                runCatching {
-                                    EmuProcessLink.killStaleEmu(context)
-                                    context.startActivity(library.buildLaunchIntent(matchedGame))
-                                }
-                            }
-                        },
-                    )
+        InviteSheetHost(
+            invite = pendingJoin,
+            library = library,
+            applyConfig = { applyJoinInviteForDirectPlay(context, it) },
+            onOpenHub = { join ->
+                when (join) {
+                    is SystemLink.JoinInvite.P2pOffer -> StagedP2pInviteStore.stage(context, join.invite)
+                    is SystemLink.JoinInvite.P2pAnswer -> StagedP2pInviteStore.stage(context, join.invite)
+                    else -> Unit
                 }
-                XdButton(
-                    text = stringResource(R.string.mp_deeplink_confirm),
-                    kind = XdButtonKind.PRIMARY,
-                    onClick = {
-                        val route = buildJoinMultiplayerRoute(pendingJoin)
-                        when (pendingJoin) {
-                            is SystemLink.JoinInvite.P2pOffer -> StagedP2pInviteStore.stage(context, pendingJoin.invite)
-                            is SystemLink.JoinInvite.P2pAnswer -> StagedP2pInviteStore.stage(context, pendingJoin.invite)
-                            else -> Unit
-                        }
-                        onPendingJoinConsumed()
-                        nav.navigate(route) { launchSingleTop = true }
-                    },
-                )
+                nav.navigate(buildJoinMultiplayerRoute(join)) { launchSingleTop = true }
             },
-        ) {
-            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                val rows = buildList {
-                    when (pendingJoin) {
-                        is SystemLink.JoinInvite.P2pOffer -> add("P2P Offer" to "XDP2O:…")
-                        is SystemLink.JoinInvite.P2pAnswer -> add("P2P Answer" to "XDP2A:…")
-                        is SystemLink.JoinInvite.WorkerRoom -> {
-                            add("Room" to pendingJoin.room)
-                            pendingJoin.signalingUrl?.let { add("Worker" to it) }
-                        }
-                        is SystemLink.JoinInvite.RelayRoom -> {
-                            add("Room" to pendingJoin.room)
-                            add("Relay" to pendingJoin.relay)
-                        }
-                    }
-                    pendingJoin.titleId?.let { add("Title ID" to it) }
-                    matchedGame?.let { add("Game" to it.name) }
-                }
-                XdKv(rows)
-                desyncReport?.let { report ->
-                    val tuText = if (report.installedTuVersions.isNotEmpty()) {
-                        stringResource(R.string.mp_guard_tu_info, report.installedTuVersions.joinToString(", "), report.mediaId ?: "—")
-                    } else {
-                        stringResource(R.string.mp_guard_tu_none, report.mediaId ?: "—")
-                    }
-                    Text(tuText, style = XdText.small, color = Xd.colors.fg2)
-                    if (!report.applyTitleUpdate) {
-                        XdNote(stringResource(R.string.mp_guard_tu_disabled), tone = NoteTone.WARN)
-                    }
-                    if (report.hasPatchWarning) {
-                        XdNote(stringResource(R.string.mp_guard_patch_warn, report.flaggedPatches.joinToString(", ")), tone = NoteTone.WARN)
-                    }
-                    if (report.hasPluginWarning) {
-                        XdNote(stringResource(R.string.mp_guard_plugin_warn, report.activePluginCount), tone = NoteTone.WARN)
-                    }
-                    if (report.isReady && report.applyTitleUpdate) {
-                        XdNote(stringResource(R.string.mp_guard_ok), tone = NoteTone.INFO)
-                    }
-                }
-            }
+            onDismiss = onPendingJoinConsumed,
+        )
+    }
+    LaunchedEffect(openDrivers) {
+        if (openDrivers) {
+            navigator.area(XdArea.DRIVERS)
+            onOpenDriversConsumed()
         }
     }
     // In the Xbox 360 Experience, Back (the device's key or the pad's Back button; B still goes back one step) opens the
@@ -753,6 +641,7 @@ fun AppNavHost(
                 onOpenAbout = { go(Routes.ABOUT) },
                 onInstallFromDisc = { path -> go("${Routes.INSTALL_CONTENT}?src=" + Uri.encode(path)) },
                 onExitExperience = { xendroid.compose.ui.x360.X360ExperienceStore.setEnabled(context, false) },
+                onOpenMultiplayer = { tab -> go(tab?.let { "${Routes.MULTIPLAYER}?tab=$it" } ?: Routes.MULTIPLAYER) },
             )
             xendroid.compose.ui.x360.X360GuideHost(
                 library = library,

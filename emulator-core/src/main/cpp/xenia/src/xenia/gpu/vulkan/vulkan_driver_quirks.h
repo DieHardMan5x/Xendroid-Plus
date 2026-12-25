@@ -14,6 +14,10 @@
 #include <cstring>
 #include <string>
 
+#if defined(__ANDROID__)
+#include <sys/system_properties.h>
+#endif
+
 namespace xe {
 namespace gpu {
 namespace vulkan {
@@ -153,20 +157,40 @@ struct MaliDriverQuirks {
   bool normalize_mixed_load_ops = false;
   bool allow_push_descriptor = true;
   bool enforce_host_coherent_readback = false;
+  bool allow_ps_hw_rtz = true;
 };
 
 // Centralized Arm Mali proprietary errata matrix (r34p0 / r40p0 / r47p0 /
-// r54p1) vs open-source Mesa PanVK / malisx2 (which disables all proprietary
-// Mali shader/render-pass workarounds and permits VK_KHR_push_descriptor,
-// while still enforcing HOST_COHERENT readback/UMA memory because PanVK runs
-// on the same ARM64 Mali cache-maintenance path, #168).
+// r54p1) vs open-source Mesa PanVK / malisx2.
+// - Both paths enforce HOST_COHERENT readback/UMA memory (#168).
+// - Pre-v10 / pre-CSF PanVK (Bifrost v6/v7, Valhall v9 / Job Manager GPUs such
+//   as Mali-G77) disables VK_KHR_push_descriptor and normalizes mixed
+//   DONT_CARE/LOAD render-pass loadOps to isolate menu/text corruption (#168).
+// - Setting debug.xendroid.panvk_safe_quirks=1 forces the same safe profile
+//   on PanVK v10+ / CSF for diagnostics.
+inline bool ReadPanvkSafeQuirksProperty() {
+#if defined(__ANDROID__)
+  char value[PROP_VALUE_MAX] = {};
+  if (__system_property_get("debug.xendroid.panvk_safe_quirks", value) > 0) {
+    return value[0] == '1' && value[1] == '\0';
+  }
+#endif
+  return false;
+}
+
 inline MaliDriverQuirks ComputeMaliQuirks(bool is_arm_proprietary,
                                           bool is_panvk, uint32_t major,
                                           uint32_t minor,
-                                          bool is_job_manager) {
+                                          bool is_job_manager,
+                                          bool is_panvk_pre_v10_or_pre_csf = false,
+                                          bool panvk_safe_quirks_override = false) {
   MaliDriverQuirks q;
   if (is_panvk) {
     q.enforce_host_coherent_readback = true;
+    if (is_panvk_pre_v10_or_pre_csf || panvk_safe_quirks_override) {
+      q.allow_push_descriptor = false;
+      q.normalize_mixed_load_ops = true;
+    }
     return q;
   }
   if (!is_arm_proprietary) {
@@ -183,6 +207,7 @@ inline MaliDriverQuirks ComputeMaliQuirks(bool is_arm_proprietary,
   q.normalize_mixed_load_ops = unknown_version || rp < 3801u;
   q.allow_push_descriptor = false;
   q.enforce_host_coherent_readback = true;
+  q.allow_ps_hw_rtz = !unknown_version && major >= 47u;
   return q;
 }
 
@@ -481,6 +506,47 @@ inline bool IsPanvkV9OrNewer(const char* device_name, const char* driver_info) {
          ContainsArchVersionAtLeast(driver_info, 9u);
 }
 
+// Distinguishes pre-v10 / pre-CSF PanVK GPUs (Bifrost v6/v7, Valhall v9 JM such
+// as Mali-G77/G78/G57/G68, or Job-Manager indirect limit <= 1) from PanVK v10+
+// CSF GPUs (G310/G510/G610/G615/G620/G625/G710/G715/G720/G725/G925/Immortalis).
+// The G310 and the G510 are v10 in pan_model.c of Mesa and panthor_hw.c of Linux.
+inline bool IsPanvkPreV10OrPreCsf(const char* device_name,
+                                   const char* driver_info,
+                                   bool is_job_manager) {
+  if (is_job_manager) {
+    return true;
+  }
+  static constexpr const char* kPreV10Tokens[] = {
+      "bifrost", "g31", "g51", "g52", "g57", "g68", "g71",
+      "g72",     "g76", "g77", "g78", "v6",  "v7",  "v9",
+  };
+  for (const char* tok : kPreV10Tokens) {
+    if (ContainsTokenCaseInsensitive(device_name, tok) ||
+        ContainsTokenCaseInsensitive(driver_info, tok)) {
+      return true;
+    }
+  }
+  static constexpr const char* kV10PlusCsfTokens[] = {
+      "csf",  "immortalis", "g310", "g510", "g610", "g615", "g620",
+      "g625", "g710",       "g715", "g720", "g725", "g925",
+  };
+  for (const char* tok : kV10PlusCsfTokens) {
+    if (ContainsTokenCaseInsensitive(device_name, tok) ||
+        ContainsTokenCaseInsensitive(driver_info, tok)) {
+      return false;
+    }
+  }
+  return !(ContainsArchVersionAtLeast(device_name, 10u) ||
+           ContainsArchVersionAtLeast(driver_info, 10u));
+}
+
+// Whether vkGetFenceStatus of a pending fence waits for it to retire rather than
+// answering right away, as with Turnip on the kgsl kernel interface (see
+// GPUCompletionTimeline::AwaitSubmissionAndUpdateCompleted).
+inline bool IsFenceStatusQueryBlocking(uint32_t driver_id) {
+  return driver_id == kVkDriverIdMesaTurnip;
+}
+
 // Restricts VK_EXT_descriptor_buffer to Mesa PanVK v9+ (Valhall/5th-Gen).
 // Explicitly blocks Mesa Turnip (Refuted Fence #17: Wave 7 Onda 3 ABBA showed
 // -1.04% FPS, +77.6% cp_exec, +575% replay from per-draw vkGetDescriptorEXT),
@@ -688,6 +754,58 @@ inline double UpdateSubmissionGpuNsPerUnit(double current_ns_per_unit,
     return sample;
   }
   return current_ns_per_unit + (sample - current_ns_per_unit) * 0.125;
+}
+
+// -----------------------------------------------------------------------------
+// A6 (v0.6.0): Adreno 8xx / Turnip resolve burst guard.
+// Limits consecutive resolves packed into one Vulkan submission (default 24 on
+// Adreno 830/825/840 under Turnip) to prevent kgsl GPU timeouts /
+// VK_ERROR_DEVICE_LOST during heavy resolve bursts (e.g. Forza Horizon 2).
+// -----------------------------------------------------------------------------
+inline bool IsAdreno8xxDeviceName(const char* device_name) {
+  if (!device_name) {
+    return false;
+  }
+  return ContainsCaseInsensitive(device_name, "adreno (tm) 8") ||
+         ContainsCaseInsensitive(device_name, "adreno 8") ||
+         ContainsCaseInsensitive(device_name, "a830") ||
+         ContainsCaseInsensitive(device_name, "a825") ||
+         ContainsCaseInsensitive(device_name, "a840");
+}
+
+inline uint32_t EffectiveSubmissionMaxResolves(uint32_t driver_id,
+                                               const char* device_name,
+                                               int32_t cvar_max_resolves) {
+  if (cvar_max_resolves >= 0) {
+    return static_cast<uint32_t>(cvar_max_resolves);
+  }
+  if (driver_id == kVkDriverIdMesaTurnip &&
+      IsAdreno8xxDeviceName(device_name)) {
+    return 24u;
+  }
+  return 0u;
+}
+
+// -----------------------------------------------------------------------------
+// 1904cc0c2 (v0.6.0): Quirk gate for hardware RoundingModeRTZ in Pixel Shaders.
+// Enabled when VK_KHR_shader_float_controls reports shaderRoundingModeRTZFloat32
+// on Turnip, PanVK, RADV, Qualcomm, Xclipse, and Arm Mali r47p0+; disabled on
+// older/unknown Arm Mali proprietary blobs where PS RTZ execution mode can hurt
+// compiler optimization or miscompile.
+// -----------------------------------------------------------------------------
+inline bool ShouldAllowPsHardwareRtz(uint32_t driver_id, uint32_t vendor_id,
+                                     const char* driver_name,
+                                     const char* driver_info,
+                                     bool hw_rtz_float32_supported) {
+  if (!hw_rtz_float32_supported) {
+    return false;
+  }
+  const DriverClassification cls =
+      ClassifyVulkanDriver(vendor_id, driver_id, driver_name, driver_info);
+  const MaliDriverQuirks mali = ComputeMaliQuirks(
+      cls.is_arm_proprietary, cls.is_panvk, cls.mali_driver_major,
+      cls.mali_driver_minor, /*is_job_manager=*/false);
+  return mali.allow_ps_hw_rtz;
 }
 
 }  // namespace vulkan

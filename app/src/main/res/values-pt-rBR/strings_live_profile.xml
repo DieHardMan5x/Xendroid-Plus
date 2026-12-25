@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="live_profile_ready">Xbox Live pronto</string>
+    <string name="live_profile_lan">System Link / LAN</string>
+    <string name="live_profile_offline">Offline</string>
+    <string name="live_profile_seal">LIVE</string>
+    <string name="live_profile_enable">Ativar Xbox Live</string>
+    <string name="live_profile_copy">Copiar XUID online</string>
+    <string name="live_profile_copied">XUID online copiado</string>
+    <string name="live_profile_signed_in">Entrou no Xbox Live como %1$s</string>
+    <string name="live_profile_spoken">%1$s, Xbox Live</string>
+</resources>

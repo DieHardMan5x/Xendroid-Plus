@@ -11,6 +11,7 @@ import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -93,6 +94,7 @@ import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.LayoutDirection
@@ -105,7 +107,7 @@ import xendroid.compose.core.SessionLogs
 import xendroid.compose.ui.design.ButtonGlyph
 import xendroid.compose.ui.design.CHints
 import xendroid.compose.ui.design.LocalSwapConfirm
-import xendroid.compose.ui.design.MetroGreyPane
+import xendroid.compose.ui.design.MetroPaper
 import xendroid.compose.ui.design.Xd
 import xendroid.compose.ui.design.XdButton
 import xendroid.compose.ui.design.XdButtonKind
@@ -115,7 +117,6 @@ import xendroid.compose.ui.design.XdIcons
 import xendroid.compose.ui.design.XdMetroPanelColors
 import xendroid.compose.ui.design.XdSkin
 import xendroid.compose.ui.design.XdLayout
-import xendroid.compose.ui.design.XdMotion
 import xendroid.compose.ui.design.XdRadius
 import xendroid.compose.ui.design.XdStepper
 import xendroid.compose.ui.design.XdSwitch
@@ -127,6 +128,8 @@ import xendroid.compose.ui.design.verticalScrollFade
 import xendroid.compose.ui.panel.GuestPanelOption
 import xendroid.compose.ui.x360.GuideRing
 import xendroid.compose.ui.design.xdHeading
+import xendroid.compose.ui.design.xdPill
+import xendroid.compose.ui.design.statePlate
 import xendroid.compose.ui.design.xdRound
 import xendroid.compose.ui.design.xdRoundCorners
 
@@ -179,6 +182,8 @@ data class MenuValue(
     val checked: Set<Int> = emptySet(),
     /** TOGGLE. */
     val on: Boolean = false,
+    /** BUTTON: the few words its quick-access tile shows; null: the tile has only the name. */
+    val short: String? = null,
     /** SLIDER: where it sits (0..1), and the stops between the ends (0 = any value). */
     val fraction: Float = 0f,
     val steps: Int = 0,
@@ -292,7 +297,15 @@ fun InGameMenu(
     onDismiss: () -> Unit = { onAction(InGameAction.RESUME) },
     /** Draws the accent focus frame on the selected row (controller mode or active hardware nav). */
     highlightSelection: Boolean = Xd.controller,
+    /** Which actions have a value, for the host's state to count the same rows and tiles ([InGameMenuState.offer]). */
+    onOffered: (Set<InGameAction>) -> Unit = {},
 ) {
+    val keys = model.values.keys.toSet()
+    val report by rememberUpdatedState(onOffered)
+    LaunchedEffect(keys, state.open) { if (state.open) report(keys) }
+    // Drawn with what the model holds, whether or not the host's state has caught up.
+    @Suppress("NAME_SHADOWING")
+    val state = state.offer(keys)
     val c = Xd.colors
     val controller = Xd.controller
     val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
@@ -304,13 +317,10 @@ fun InGameMenu(
     BoxWithConstraints(
         modifier.fillMaxSize()
             .drawBehind { drawRect((if (XdSkin.x360) Color.Black.copy(alpha = 0.5f) else c.scrim).let { it.copy(alpha = it.alpha * slide().coerceIn(0f, 1f)) }) }
-            .then(
-                if (XdSkin.x360) Modifier.pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } }
-                // A tap on the scrim steps back or closes (not in the Xbox 360 Experience, whose panels take the whole screen).
-                else Modifier.focusProperties { canFocus = false }.clickable(interactionSource = scrimInteraction, indication = null, onClick = onDismiss)
-            ),
+            .focusProperties { canFocus = false }
+            .clickable(interactionSource = scrimInteraction, indication = null, onClick = onDismiss),
     ) {
-        val portrait = maxHeight > maxWidth
+        val portrait = XdLayout.phonePortrait(maxWidth.value, maxHeight.value)
         val short = maxHeight < 400.dp
         // Show the telemetry strip on standard landscape phones (~390-430 dp tall), hiding only on very short split-screen heights.
         val showStatus = maxHeight >= 350.dp
@@ -320,7 +330,7 @@ fun InGameMenu(
         // into view instead of leaving the highlight off-screen.
         val scrollState = remember(state.page, state.confirmingQuit, state.logPicker) { ScrollState(0) }
         val selectedRow = remember(state.page, state.confirmingQuit, state.logPicker) { BringIntoViewRequester() }
-        LaunchedEffect(state.page, state.selected, state.confirmingQuit, state.logPicker) {
+        LaunchedEffect(state.page, state.selected, state.deckFocus, state.confirmingQuit, state.logPicker) {
             // After this frame's layout: when the menu opens, the selected row is not placed yet.
             withFrameNanos { }
             selectedRow.bringIntoView()
@@ -420,12 +430,12 @@ fun InGameMenu(
                 }
                 portrait -> Column(body, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     PageTabs(state, controller, onPage)
-                    Rows(state, model, scrollState, selectedRow, highlightSelection, Modifier.weight(1f).fillMaxWidth(), onSelect, onAction, onAdjust, onChoose, onSet, onSetDone)
+                    Rows(state, model, scrollState, selectedRow, highlightSelection, 2, Modifier.weight(1f).fillMaxWidth(), onSelect, onAction, onAdjust, onChoose, onSet, onSetDone)
                 }
                 else -> Row(body, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     PageRail(state, controller, short, onPage, modifier = chromeSwipe)
                     VerticalDivider(thickness = 1.dp, color = c.line)
-                    Rows(state, model, scrollState, selectedRow, highlightSelection, Modifier.weight(1f).fillMaxHeight(), onSelect, onAction, onAdjust, onChoose, onSet, onSetDone)
+                    Rows(state, model, scrollState, selectedRow, highlightSelection, 0, Modifier.weight(1f).fillMaxHeight(), onSelect, onAction, onAdjust, onChoose, onSet, onSetDone)
                 }
             }
             if (!dialog && portrait && model.savedChanges > 0) SavedLine(model, short) { onPage(InGamePage.SESSION) }
@@ -452,7 +462,7 @@ fun InGameMenu(
 // The Xbox 360 Experience's in-game menu, after the console's Metro guide: a charcoal band with the
 // game, a green rule under it, a white list of categories down the left and a grey pane of rows
 // on the right (lighter grey boxes, a white frame on the one the controller is on).
-internal val MenuLight = Color(0xFFF8F9F8)
+internal val MenuLight = MetroPaper
 internal val MenuBand = Color(0xFF2B2F2E)
 private val MenuStrip = Color(0xFF222524)
 private val MenuBandSoft = Color(0xFFB4BBB8)
@@ -486,8 +496,12 @@ private fun MetroMenuPanel(
 ) {
     val c = Xd.colors
     val dialog = state.confirmingQuit || state.logPicker
+    val panelInteraction = remember { MutableInteractionSource() }
     Column(
-        panel.shadow(22.dp, RectangleShape, clip = false, ambientColor = Color.Black, spotColor = Color.Black).background(MenuLight),
+        panel.shadow(22.dp, RectangleShape, clip = false, ambientColor = Color.Black, spotColor = Color.Black)
+            .background(MenuLight)
+            .focusProperties { canFocus = false }
+            .clickable(interactionSource = panelInteraction, indication = null, onClick = {}),
     ) {
         // The band: the game, how it is, and the figures.
         XdMetroPanelColors(grey = true) {
@@ -511,12 +525,12 @@ private fun MetroMenuPanel(
                 }
                 portrait -> Column(body) {
                     MetroTabs(state, onPage) { onGuide(true) }
-                    MetroPane(state, model, scrollState, selectedRow, highlightSelection, true, Modifier.weight(1f).fillMaxWidth(),
+                    MetroPane(state, model, scrollState, selectedRow, highlightSelection, true, 2, Modifier.weight(1f).fillMaxWidth(),
                         onSelect, onAction, onAdjust, onChoose, onSet, onSetDone)
                 }
                 else -> Row(body) {
                     MetroRail(state, short, onPage) { onGuide(true) }
-                    MetroPane(state, model, scrollState, selectedRow, highlightSelection, short, Modifier.weight(1f).fillMaxHeight(),
+                    MetroPane(state, model, scrollState, selectedRow, highlightSelection, short, 0, Modifier.weight(1f).fillMaxHeight(),
                         onSelect, onAction, onAdjust, onChoose, onSet, onSetDone)
                 }
             }
@@ -619,8 +633,18 @@ internal fun MetroStatus(status: List<MenuStat>) {
 @Composable
 private fun MetroRail(state: InGameMenuState, short: Boolean, onPage: (InGamePage) -> Unit, onGuide: () -> Unit) {
     val c = Xd.colors
+    // As wide as the longest name in the chosen one's weight, so switching category does not resize the rail.
+    val style = XdText.label.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+    val names = InGamePage.entries.map { xdHeading(it.label()) } + xdHeading(stringResource(R.string.menu_guide_toggle))
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    val widest = remember(names, style, density) {
+        with(density) { names.maxOf { measurer.measure(it, style, maxLines = 1).size.width }.toDp() }
+    }
+    // Padding, icon and gap take 59 dp; one more covers their rounding to pixels.
+    val width = (widest + 60.dp).coerceIn(if (short) 136.dp else 156.dp, 220.dp)
     Column(
-        Modifier.width(if (short) 136.dp else 156.dp).fillMaxHeight().verticalScroll(rememberScrollState()).padding(vertical = 6.dp),
+        Modifier.width(width).fillMaxHeight().verticalScroll(rememberScrollState()).padding(vertical = 6.dp),
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         for (page in InGamePage.entries) {
@@ -650,15 +674,16 @@ private fun MetroRail(state: InGameMenuState, short: Boolean, onPage: (InGamePag
 }
 
 /**
- * The chosen category's fill: the green, a little lighter at the top (the console's glossy tab). It fades
+ * The chosen category's fill: the green, a little darker at the foot (the console's glossy tab). It fades
  * in and out as the choice moves, so switching category reads as a move and not a jump.
  */
 @Composable
 internal fun Modifier.metroTabFill(selected: Boolean): Modifier {
     val c = Xd.colors
     val amount by animateFloatAsState(if (selected) 1f else 0f, tween(durationMillis = 150), label = "metroTab")
-    val top = lerp(c.acc, Color.White, 0.16f)
-    val bottom = c.acc
+    // The gloss goes down from the fill white words read on, never up.
+    val top = c.accFill
+    val bottom = lerp(c.accFill, Color.Black, 0.16f)
     return drawBehind { if (amount > 0f) drawRect(Brush.verticalGradient(listOf(top, bottom)), alpha = amount) }
 }
 
@@ -700,6 +725,7 @@ private fun MetroPane(
     selectedRow: BringIntoViewRequester,
     highlightSelection: Boolean,
     short: Boolean,
+    deckColumns: Int,
     modifier: Modifier,
     onSelect: (Int) -> Unit,
     onAction: (InGameAction) -> Unit,
@@ -736,7 +762,7 @@ private fun MetroPane(
             ) {
                 if (!short) Text(xdHeading(state.page.label()), style = XdText.h2.copy(fontSize = 20.sp, fontWeight = FontWeight.Light), color = g.fg,
                     maxLines = 1, modifier = Modifier.padding(start = 2.dp, bottom = 6.dp))
-                Rows(state, model, scrollState, selectedRow, highlightSelection, Modifier.weight(1f).fillMaxWidth(), onSelect, onAction, onAdjust, onChoose, onSet, onSetDone)
+                Rows(state, model, scrollState, selectedRow, highlightSelection, deckColumns, Modifier.weight(1f).fillMaxWidth(), onSelect, onAction, onAdjust, onChoose, onSet, onSetDone)
             }
         }
     }
@@ -766,7 +792,7 @@ private fun Head(
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         if (compactActions && model.savedChanges > 0) {
-            val pillShape = RoundedCornerShape(50)
+            val pillShape = xdPill()
             Row(
                 Modifier
                     .heightIn(min = 34.dp)
@@ -929,6 +955,8 @@ private fun Rows(
     scrollState: ScrollState,
     selectedRow: BringIntoViewRequester,
     highlightSelection: Boolean,
+    /** Quick-access tiles: 2 = a grid (portrait), 0 = a strip that scrolls sideways. */
+    deckColumns: Int,
     modifier: Modifier,
     onSelect: (Int) -> Unit,
     onAction: (InGameAction) -> Unit,
@@ -938,13 +966,17 @@ private fun Rows(
     onSetDone: (InGameAction) -> Unit,
 ) {
     Column(modifier.verticalScrollFade(scrollState).verticalScroll(scrollState), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        val tiles = state.deckActions
+        if (tiles.isNotEmpty()) {
+            QuickDeck(tiles, model.values, state.deckFocus, highlightSelection, deckColumns, selectedRow, onAction)
+        }
         if (state.page == InGamePage.HUD) model.hudPreview?.let { HudPreviewBox(it) }
         var group: MenuGroup? = null
         state.actions().forEachIndexed { index, action ->
             val here = if (action == InGameAction.MORE_OPTIONS) null else groupOf(state.page, action)
             if (here != null && here !== group) {
                 group = here
-                here.title?.let { GroupHead(stringResource(it), first = index == 0) }
+                here.title?.let { GroupHead(stringResource(it), first = index == 0 && tiles.isEmpty()) }
             }
             val selected = index == state.selected
             val value = model.values[action] ?: MenuValue()
@@ -982,9 +1014,11 @@ internal fun HudPreviewBox(preview: HudPreview) {
         xendroid.compose.HudSample(fps = 60.0, frameMs = 16.7, submissionsPerSecond = 60.0, cpu = 42f, gpu = 76, ramUsed = 6_600_000_000L,
             ramTotal = 11_500_000_000L, batteryCelsius = 38.5f, socCelsius = 64f,
             power = xendroid.compose.PowerReading(watts = 5.8, percent = 81, pluggedIn = false, minutesLeft = 142, minutesToFull = null),
-            gpuMemory = 1_300_000_000L)
+            gpuMemory = 1_300_000_000L, p2pPingMs = 38)
     }
-    val graph = remember { List(60) { i -> 57f + 3f * kotlin.math.sin(i / 3f) - if (i in 40..42) 18f else 0f } }
+    val fpsGraph = remember { List(60) { i -> 57f + 3f * kotlin.math.sin(i / 3f) - if (i in 40..42) 18f else 0f } }
+    val frametimeGraph = remember { List(60) { i -> 16.7f + 1.4f * kotlin.math.sin(i / 3f) + if (i in 40..42) 20f else 0f } }
+    val graph = if (preview.style.graphMode == xendroid.compose.core.HudGraphMode.FRAMETIME) frametimeGraph else fpsGraph
     val scale = preview.scale.coerceIn(0.6f, 1.1f)
     Box(
         Modifier
@@ -1054,9 +1088,12 @@ private fun MenuRow(
     val tappable = kind == RowKind.TOGGLE || kind == RowKind.CYCLE || kind == RowKind.BUTTON
     // The highlight eases onto the row the controller moves to (and off the one it leaves) instead of snapping.
     val pick by animateFloatAsState(if (visualFocus) 1f else 0f, tween(durationMillis = 110), label = "menuRow")
-    val lit = c.acc.copy(alpha = if (XdSkin.x360) 0.4f else 0.2f).compositeOver(c.solid(c.s1))
+    val lit = c.lit
     Column(
-        modifier.fillMaxWidth().heightIn(min = 48.dp)
+        // Rows tapped as a whole keep a 48 dp touch target; their content is centred in it, so a
+        // row with only a title has its trailing chevron on the title's centre line.
+        modifier.fillMaxWidth()
+            .then(if (tappable) Modifier.heightIn(min = 48.dp) else Modifier)
             // U02: the controller's highlight is the screen reader's "selected", for the row and its title.
             .semantics(mergeDescendants = true) { this.selected = selected }
             .clip(shape)
@@ -1065,10 +1102,14 @@ private fun MenuRow(
                 if (pick > 0.01f) Modifier.border(2.dp, (if (XdSkin.x360) c.fg else c.acc).copy(alpha = pick), shape)
                 else if (XdSkin.x360) Modifier else Modifier.border(1.dp, c.line, shape)
             )
-            .then(if (tappable) Modifier.clickable(enabled = value.enabled, role = Role.Button, onClick = onClick) else Modifier)
+            .then(when {
+                kind == RowKind.TOGGLE -> Modifier.toggleable(value.on, enabled = value.enabled, role = Role.Switch) { onClick() }
+                tappable -> Modifier.clickable(enabled = value.enabled, role = Role.Button, onClick = onClick)
+                else -> Modifier
+            })
             .alpha(if (value.enabled) 1f else 0.45f)
             .padding(horizontal = 14.dp, vertical = 9.dp),
-        verticalArrangement = Arrangement.spacedBy(7.dp),
+        verticalArrangement = Arrangement.spacedBy(7.dp, Alignment.CenterVertically),
     ) {
         val title = action.title()
         val danger = action == InGameAction.QUIT
@@ -1094,14 +1135,20 @@ private fun MenuRow(
                     colors = SliderDefaults.colors(thumbColor = c.acc, activeTrackColor = c.acc, inactiveTrackColor = c.solid(c.s4),
                         activeTickColor = c.onAcc.copy(alpha = 0.4f), inactiveTickColor = c.fg3.copy(alpha = 0.4f)))
             }
+            // Neither side is weighted: the stepper goes under a name it would otherwise break.
+            RowKind.CYCLE -> FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+                verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                Box(Modifier.align(Alignment.CenterVertically).padding(end = 10.dp)) { TitleLine(title, value, danger) }
+                XdStepper(value.text.orEmpty(), { onAdjust(-1) }, { onAdjust(1) }, Modifier.align(Alignment.CenterVertically),
+                    enabled = value.enabled, minLabelWidth = 72.dp)
+            }
             else -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Column(Modifier.weight(1f)) {
-                    TitleLine(title, value, danger, under = kind != RowKind.CYCLE && kind != RowKind.INFO)
+                    TitleLine(title, value, danger, under = kind != RowKind.INFO)
                     if (kind == RowKind.INFO) value.text?.let { Text(it, style = XdText.small, color = c.fg2, maxLines = 3, overflow = TextOverflow.Ellipsis) }
                 }
                 when (kind) {
-                    RowKind.TOGGLE -> XdSwitch(value.on, { onClick() }, enabled = value.enabled)
-                    RowKind.CYCLE -> XdStepper(value.text.orEmpty(), { onAdjust(-1) }, { onAdjust(1) }, enabled = value.enabled, minLabelWidth = 72.dp)
+                    RowKind.TOGGLE -> XdSwitch(value.on, null)
                     RowKind.BUTTON -> if (!danger) Icon(XdIcons.chevR, null, Modifier.size(16.dp), tint = c.fg3)
                     else -> {}
                 }
@@ -1167,17 +1214,20 @@ internal fun MetroSlider(
 }
 
 /** The title, "this game" when the value is the game's own, and (switches, buttons) the line under it. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun TitleLine(title: String, value: MenuValue, danger: Boolean, under: Boolean = false) {
     val c = Xd.colors
     Column {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(title, style = XdText.label, color = if (danger) c.dangerText else c.fg, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false))
+        // The tag goes under a name that needs the width, rather than breaking it in the middle of a word.
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(title, style = XdText.label, color = if (danger) c.dangerTone.word else c.fg, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.align(Alignment.CenterVertically).then(if (danger) Modifier.statePlate(c, c.dangerTone) else Modifier))
             // On the Xbox 360 Experience's rows (green when chosen) a green tag vanishes: light words on a dark chip read on both.
             if (value.own) Text(stringResource(R.string.menu_tag_game), style = XdText.tiny.copy(fontWeight = FontWeight.Bold),
                 color = if (XdSkin.x360) c.fg else c.acc,
-                modifier = Modifier.clip(xdRound(6.dp)).background(if (XdSkin.x360) Color.Black.copy(alpha = 0.28f) else c.acc.copy(alpha = 0.14f))
+                modifier = Modifier.align(Alignment.CenterVertically).clip(xdRound(6.dp))
+                    .background(if (XdSkin.x360) Color.Black.copy(alpha = 0.28f) else c.acc.copy(alpha = 0.14f))
                     .padding(horizontal = 6.dp, vertical = 2.dp))
         }
         if (under) value.text?.let { Text(it, style = XdText.small, color = c.fg3, maxLines = 2, overflow = TextOverflow.Ellipsis) }
@@ -1192,7 +1242,7 @@ private fun OptionPill(text: String, on: Boolean, check: Boolean, cursor: Boolea
     val shape = if (metro) xdRound(0.dp) else RoundedCornerShape(50)
     Row(
         Modifier.heightIn(min = if (metro) 32.dp else 36.dp).clip(shape)
-            .background(if (on) (if (metro) c.acc else c.acc.copy(alpha = 0.22f).compositeOver(c.solid(c.s2))) else c.s2)
+            .background(if (on) (if (metro) c.accFill else c.acc.copy(alpha = 0.22f).compositeOver(c.solid(c.s2))) else c.s2)
             .then(if (cursor || (on && !metro)) Modifier.border(if (cursor) 2.dp else 1.dp, if (cursor) c.fg else c.acc.copy(alpha = 0.6f), shape) else Modifier)
             .clickable(enabled = enabled, role = if (check) Role.Checkbox else Role.RadioButton, onClick = onClick)
             .semantics { selected = on }
@@ -1328,10 +1378,12 @@ internal fun InGameAction.title(): String = stringResource(
         InGameAction.MSAA_4X_AS_2X -> R.string.menu_t_msaa_2x
         InGameAction.CUTOUT_TRANSPARENCY -> R.string.menu_t_cutout
         InGameAction.SHADING_RATE -> R.string.menu_t_shading_rate
+        InGameAction.HUD_PRESET -> R.string.menu_t_hud_preset
         InGameAction.PERFORMANCE_HUD -> R.string.menu_t_hud
         InGameAction.HUD_LAYOUT -> R.string.menu_t_hud_layout
         InGameAction.HUD_STYLE -> R.string.menu_t_hud_detail
         InGameAction.HUD_METRICS -> R.string.menu_t_hud_metrics
+        InGameAction.HUD_GRAPH_MODE -> R.string.menu_t_hud_graph_mode
         InGameAction.HUD_POSITION -> R.string.menu_t_hud_position
         InGameAction.HUD_LOOK -> R.string.menu_t_hud_look
         InGameAction.HUD_SIZE -> R.string.menu_t_hud_size
@@ -1354,7 +1406,9 @@ internal fun InGameAction.title(): String = stringResource(
         InGameAction.GYRO_SENSITIVITY -> R.string.menu_t_gyro_sensitivity
         InGameAction.GYRO_CALIBRATE -> R.string.menu_t_gyro_calibrate
         InGameAction.SAVE_STATES -> R.string.menu_t_save_states
-        InGameAction.MULTIPLAYER_P2P -> R.string.mp_p2p_status_title
+        InGameAction.PATCHES_CHEATS -> R.string.quick_deck_patches
+        InGameAction.APPLY_RECOMMENDED_PROFILE -> R.string.quick_deck_profile
+        InGameAction.MULTIPLAYER_P2P -> R.string.xd_area_multiplayer
         InGameAction.VOLUME -> R.string.menu_t_volume
         InGameAction.MUTE -> R.string.menu_t_mute
         InGameAction.PAUSE_ON_OPEN -> R.string.menu_t_pause

@@ -105,6 +105,29 @@ function textOf(tokens) {
   return null;
 }
 
+/** listOptionStringRes (SettingTexts.kt): as opções que o ramo else do optionText traduz. */
+function listOptionRules(texts) {
+  const fail = (what, token) => texts.error(`listOptionStringRes: ${what}; atualize scripts/extract/settings.mjs`, token);
+  if (texts.find(['fun', 'listOptionStringRes']) < 0) throw fail('função não encontrada', texts.tokens[0]);
+  const fn = functionTokens(texts, 'listOptionStringRes');
+  const rules = new Map();
+  for (const b of whenBranches(texts, fn.start, fn.end, 'key')) {
+    if (b.conds === 'else') continue;
+    if (b.tokens[0]?.v !== 'when') throw fail('ramo sem when (value)', b.tokens[0]);
+    const at = texts.tokens.indexOf(b.tokens[0]);
+    const map = {};
+    for (const v of whenBranches(texts, at, at + b.tokens.length, 'value')) {
+      const body = v.tokens.map(x => x.v).join('');
+      if (v.conds === 'else' && body === 'null') continue;
+      const res = /^R\.string\.(\w+)$/.exec(body)?.[1];
+      if (v.conds === 'else' || !res) throw fail(`texto não reconhecido (${body})`, v.tokens[0]);
+      for (const c of v.conds) map[c] = { res };
+    }
+    for (const key of b.conds) rules.set(key, { kind: 'map', map });
+  }
+  return rules;
+}
+
 /** optionText (XdSettings.kt): rótulo de cada opção como o app mostra. */
 function optionTextRules(xd) {
   const fn = functionTokens(xd, 'optionText');
@@ -326,6 +349,8 @@ export function extractSettings(root) {
   const units = new Map(mapEntries(xd.valueOf('UNITS'), xd).map(([k, v]) => [literal(k, xd), literal(v, xd)]));
   const steps = stepRules(xd);
   const optRules = optionTextRules(xd);
+  // optionText tem precedência: o else dele só vale para as chaves que ele não trata.
+  for (const [key, rule] of listOptionRules(tr)) if (!optRules.has(key)) optRules.set(key, rule);
   const { titles: groupTitleRes, icons: groupIcons } = groupRules(xd);
   const presetsAt = xd.find(['object', 'SettingsPresets']);
   if (presetsAt < 0) throw xd.error('object SettingsPresets não encontrado', xd.tokens[0]);

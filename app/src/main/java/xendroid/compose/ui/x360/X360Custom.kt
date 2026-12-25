@@ -383,7 +383,7 @@ object X360Custom {
      */
     suspend fun exportTo(context: Context, uri: Uri): Boolean = withContext(Dispatchers.IO) {
         runCatching {
-            val out = context.contentResolver.openOutputStream(uri) ?: return@runCatching false
+            val out = context.contentResolver.openOutputStream(uri, "wt") ?: return@runCatching false
             ZipOutputStream(out.buffered()).use { zip ->
                 val settings = JSONObject()
                 for ((k, v) in prefs(context).all) {

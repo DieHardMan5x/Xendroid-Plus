@@ -33,6 +33,26 @@ class CustomDriversAndProbeTest {
         assertFalse(CustomDrivers.isSupportedVendor(VendorFamily.OTHER))
     }
 
+    @Test fun exynos1280And1380AreMaliWithOrWithoutTheDeviceNode() {
+        for (soc in listOf("s5e8825", "s5e8835", "S5E8835")) {
+            for (node in listOf(true, false)) {
+                assertEquals("$soc node=$node", VendorFamily.MALI,
+                    CustomDrivers.detectVendor(null, hasMaliNode = node, socModel = soc))
+                assertEquals("$soc node=$node", VendorFamily.MALI,
+                    CustomDrivers.detectVendor("Mali-G68", hasMaliNode = node, socModel = soc))
+            }
+        }
+    }
+
+    @Test fun theSamsungChipsWithXclipseStayXclipse() {
+        for (soc in listOf("s5e9925", "s5e9945", "s5e9955", "s5e8845", "s5e8855")) {
+            for (node in listOf(true, false)) {
+                assertEquals("$soc node=$node", VendorFamily.XCLIPSE,
+                    CustomDrivers.detectVendor(null, hasMaliNode = node, socModel = soc))
+            }
+        }
+    }
+
     @Test fun driverSuggestionsSeparateTurnipPanVkAndXclipse() {
         val turnip7xx = DriverInfo("Turnip v25.3 a7xx", "25.3.0", "https://example/t7.zip", publishedAt = "2026-10-01")
         val panvk = DriverInfo("Mesa PanVK Valhall", "25.3.0", "https://example/panvk.zip", publishedAt = "2026-10-05")

@@ -36,6 +36,7 @@ object SettingsSchema {
             // accepts -1 (auto), but a 0..5 slider is the intended UX.
             i("Vulkan", "vulkan_pipeline_creation_threads", "Pipeline creation threads", 4, 0, 5),
             Action("Vulkan", "vulkan_lib_path", "Custom Vulkan driver", "", desc("vulkan_lib_path")),
+            b("Vulkan", "vulkan_mali_direct_icd", "Direct Mesa driver (Mali, experimental)", false),
             b("Vulkan", "adrenotools_force_max_clocks", "Force max GPU clocks (adrenotools)", false),
             // Redesign: the core's own cvars the app now shows (vulkan_instance.cc, the Vulkan backend).
             i("Vulkan", "adrenotools_turbo_reassert_seconds", "Request max GPU clocks again every (s)", 5, 0, 30),
@@ -64,8 +65,10 @@ object SettingsSchema {
             b("Vulkan", "vulkan_tight_render_area", "Tight TBDR render area from dirty/scissor bounds", true),
             b("Vulkan", "vulkan_shader_object", "Shader objects (VK_EXT_shader_object)", false),
             b("Vulkan", "vulkan_graphics_pipeline_library", "Graphics pipeline library (VK_EXT_GPL)", true),
+            b("GPU", "vulkan_pipeline_binary", "Per-pipeline cache (VK_KHR_pipeline_binary)", false),
             l("Vulkan", "vulkan_android_present_divisor", "Swapchain size divisor", "0",
                 "0" to "Auto", "1" to "Native panel", "2" to "Half (÷2)", "3" to "Third (÷3)"),
+            b("Vulkan", "vulkan_force_api_1_1", "Force Vulkan 1.1 compatibility profile", false),
         )),
 
         SettingsCategory("Video", listOf(
@@ -152,7 +155,6 @@ object SettingsSchema {
             t("Live", "api_address", "Xbox Live API server", "https://xenia-netplay-2a0298c0e3f4.herokuapp.com/", "https://xenia-netplay-2a0298c0e3f4.herokuapp.com/"),
             t("Live", "api_list", "Saved API servers list", "https://xenia-netplay-2a0298c0e3f4.herokuapp.com/,", "https://xenia-netplay-2a0298c0e3f4.herokuapp.com/,"),
             b("Live", "upnp", "UPnP port forwarding (Xbox Live)", false),
-            b("Live", "xhttp", "Enable XHTTP", false),
             b("Live", "log_mask_ips", "Mask peer IPs in logs", true),
             b("Live", "bind_interface", "Bind tunnel/VPN interface", false),
             b("Live", "xstorage_backend", "XStorage backend content", true),
@@ -174,6 +176,7 @@ object SettingsSchema {
                 "android" to "android", "nop" to "nop"),
             l("HID", "jit_frame_start", "Just-in-time frame start", "0",
                 "0" to "Off", "1" to "Always on", "2" to "Auto (-20 ms latency)"),
+            b("HID", "input_press_latch", "Latch brief button taps between polls", true),
         )),
 
         SettingsCategory("Memory", listOf(
@@ -272,9 +275,11 @@ object SettingsSchema {
             // Upstream accuracy features that only a few titles need but cost shader performance
             // in every title. Off = pre-upstream behaviour.
             b("GPU", "texture_gradient_exp_bias", "Accuracy: per-axis gradient LOD bias", false),
-            b("GPU", "texture_integer_num_format", "Accuracy: integer num_format texture scaling", false),
+            b("GPU", "texture_integer_num_format", "Accuracy: integer num_format texture scaling", true),
             b("GPU", "accurate_resolve_number_formats", "Accuracy: resolve number formats and gamma", false),
-            b("GPU", "resolve_copy_dest_number_packing", "Accuracy: full-resolve destination packing", false),
+            b("GPU", "accurate_resolve_number_formats_auto", "Accuracy: lazy on-demand HDR resolve shaders", true),
+            b("GPU", "resolve_copy_dest_number_packing", "Accuracy: full-resolve destination packing", true),
+            b("GPU", "gpu_skip_type2_nop_runs", "Skip contiguous PM4 Type-2 NOP runs", true),
             b("GPU", "log_ringbuffer_kickoff_initiator_bts", "Log ringbuffer kickoff initiator BTs", false),
             i("GPU", "texture_cache_memory_limit_hard", "Texture cache hard limit (MB)", 768, 512, 4096),
             i("GPU", "gpu_stall_spin_iterations", "GPU stall spin iterations", 32, 0, 512),
@@ -334,6 +339,8 @@ object SettingsSchema {
             b("CPU", "log_safepoint_pc", "Record safepoint addresses (wedge diagnosis)", false),
             b("CPU", "adpf_cpu_performance_hint", "Guest CPU performance hint (ADPF)", true),
             b("CPU", "jit_warmup_jprof", "JIT warmup profile cache (.jprof)", true),
+            // a64_seq_memory: 1 parks only the functions a game's quirk lists and 2 only measures, so neither is offered.
+            l("CPU", "spin_park_mode", "Battery saver for CPU waits", "0", "0" to "Off", "3" to "On"),
         )),
 
         SettingsCategory("Logging", listOf(

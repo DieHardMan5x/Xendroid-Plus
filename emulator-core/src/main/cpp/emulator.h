@@ -9,6 +9,10 @@
 #include <cstdint>
 #include <vector>
 
+namespace xe::ui::vulkan {
+enum class VulkanCapabilityTier : uint8_t;
+}
+
 namespace ae{
     constexpr int BOOT_TYPE_WITH_PATH=1;
     constexpr int BOOT_TYPE_WITH_FD=2;
@@ -60,6 +64,8 @@ namespace ae{
     // "graphics" (Vulkan didn't start), "setup XXXXXXXX" or
     // "subsystems XXXXXXXX" (the failing X_STATUS).
     extern std::string boot_failure();
+    // The capability tier of the Vulkan device of the running core.
+    extern xe::ui::vulkan::VulkanCapabilityTier vulkan_tier();
 
     // XSAV v3 save-state JNI bridge (blocking ops serialized off the UI thread).
     // Status codes mirror xe::Emulator::XsavOpStatus (0..8).

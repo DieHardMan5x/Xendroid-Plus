@@ -22,6 +22,7 @@
 #include "xenia/cpu/backend/a64/a64_backend.h"
 #include "xenia/cpu/backend/a64/a64_code_cache.h"
 #include "xenia/cpu/backend/a64/a64_direct_call.h"
+#include "xenia/cpu/backend/a64/a64_fpcr_vmx_ops.h"
 #include "xenia/cpu/backend/a64/a64_function.h"
 #include "xenia/cpu/backend/a64/a64_hle_sync_layout.h"
 #include "xenia/cpu/backend/a64/a64_sequences.h"
@@ -105,6 +106,15 @@ DEFINE_bool(
     "when dynamic code is disabled. Enabled by default after Wave 7 Onda 3 "
     "deterministic XSAV ABBA validation. Overridable on Android via "
     "debug.xendroid.a64_tail_no_sp=0|1.",
+    "a64");
+
+DEFINE_bool(
+    a64_fpcr_vmx_by_op, false,
+    "Take a function for one that can switch the FPCR to the VMX mode only if "
+    "it has vector floating point, not for any vector load, store or integer "
+    "op. Saves FPCR writes in loops, before calls and before scalar floating "
+    "point. Off until measured on more devices. Takes effect for code "
+    "translated afterwards.",
     "a64");
 
 namespace xe {
@@ -2176,14 +2186,15 @@ uint32_t A64Emitter::BranchTargetBlockIndex(const hir::Instr* instr) const {
 
 void A64Emitter::ScanFpcrEdges(hir::HIRBuilder* builder) {
   // Count each block's incoming edges using flat vectors indexed by block
-  // ordinal and label ID, and note whether the function touches VEC128 at all
-  // (edge fc0ed6e81, df7d6d95d). A branch lands on the block whose label list
-  // holds its label - where Emit binds it - which keeps this right even if a
-  // pass left Label::block stale.
+  // ordinal and label ID, and note whether the function can enter the VMX FPCR
+  // mode (edge fc0ed6e81, df7d6d95d). A branch lands on the block whose label
+  // list holds its label - where Emit binds it - which keeps this right even
+  // if a pass left Label::block stale.
   uint32_t block_count = 0;
   uint32_t max_label_id = 0;
   bool has_labels = false;
   bool function_has_vmx = false;
+  const bool by_op = cvars::a64_fpcr_vmx_by_op;
 
   for (auto* b = builder->first_block(); b; b = b->next) {
     for (auto* label = b->label_head; label; label = label->next) {
@@ -2194,22 +2205,8 @@ void A64Emitter::ScanFpcrEdges(hir::HIRBuilder* builder) {
     }
     if (!function_has_vmx) {
       for (auto* i = b->instr_head; i; i = i->next) {
-        if (i->dest && i->dest->type == hir::VEC128_TYPE) {
+        if (by_op ? InstrRequiresVmxFpcr(i) : InstrTouchesVec128(i)) {
           function_has_vmx = true;
-          break;
-        }
-        const uint32_t sig = i->opcode->signature;
-        const hir::Instr::Op* ops[3] = {&i->src1, &i->src2, &i->src3};
-        for (int k = 0; k < 3; ++k) {
-          auto t = static_cast<hir::OpcodeSignatureType>((sig >> (3 * (k + 1))) &
-                                                         0x7);
-          if (t == hir::OPCODE_SIG_TYPE_V && ops[k]->value &&
-              ops[k]->value->type == hir::VEC128_TYPE) {
-            function_has_vmx = true;
-            break;
-          }
-        }
-        if (function_has_vmx) {
           break;
         }
       }

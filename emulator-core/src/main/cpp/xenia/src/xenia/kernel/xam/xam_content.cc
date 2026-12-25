@@ -21,7 +21,9 @@
 #include "xenia/kernel/smc.h"
 #include "xenia/kernel/user_module.h"
 #include "xenia/kernel/util/shim_utils.h"
+#include "xenia/kernel/xam/content_creator_util.h"
 #include "xenia/kernel/xam/xam_content_device.h"
+#include "xenia/kernel/xam/xam_content_device_util.h"
 #include "xenia/kernel/xam/xam_module.h"
 #include "xenia/kernel/xam/xam_private.h"
 #include "xenia/kernel/xboxkrnl/xboxkrnl_module.h"
@@ -37,6 +39,7 @@
 #include "xenia/xbox.h"
 
 DECLARE_bool(in_process_title_relaunch);
+DECLARE_bool(mount_memory_unit);
 
 DEFINE_int32(
     license_mask, 0,
@@ -123,12 +126,10 @@ dword_result_t xeXamContentResolve(
       // Unsupported for now.
       return X_ERROR_INVALID_PARAMETER;
     } else {
-      if (content_data.device_id == static_cast<uint32_t>(DummyDeviceId::HDD)) {
-        root_device_path = "\\Device\\Harddisk0\\Partition1\\Content\\";
-      } else if (content_data.device_id ==
-                 static_cast<uint32_t>(DummyDeviceId::ODD)) {
-        root_device_path = kernel_state()->title_mount_path_ + "\\content\\";
-      } else {
+      if (!ResolveContentDeviceRootPath(content_data.device_id,
+                                        cvars::mount_memory_unit,
+                                        kernel_state()->title_mount_path_,
+                                        &root_device_path)) {
         return X_ERROR_INVALID_PARAMETER;
       }
     }
@@ -221,24 +222,25 @@ dword_result_t XamContentCreateEnumeratorInternal_entry(
   std::vector<XCONTENT_AGGREGATE_DATA> enumerated_content =
       {};  // XCONTENT_DATA_INTERNAL
 
-  if (!device_info || device_info->device_id == DummyDeviceId::HDD) {
-    auto content_manager = kernel_state()->content_manager();
-    const auto type = static_cast<XContentType>(content_type.value());
+  auto content_manager = kernel_state()->content_manager();
+  const auto type = static_cast<XContentType>(content_type.value());
+  auto append_device_content = [&](DummyDeviceId dev_id) {
+    const uint32_t dev_id_u32 = static_cast<uint32_t>(dev_id);
+    std::vector<XCONTENT_AGGREGATE_DATA> own_items;
     if (xuid) {
-      enumerated_content = content_manager->ListContent(
-          static_cast<uint32_t>(DummyDeviceId::HDD), xuid, title, type);
+      own_items = content_manager->ListContent(dev_id_u32, xuid, title, type);
+      enumerated_content.insert(enumerated_content.end(), own_items.begin(),
+                                own_items.end());
     }
 
     if (!xuid || !(content_flags & vfs::XContentFlag::kExcludeCommon)) {
       // A user gets common content under its file name with the shared bit
       // set, unless one of the user's own has that name. DLC is common
       // whatever its name so it keeps the name it's stored under.
-      const size_t own_count = enumerated_content.size();
-      for (auto& data : content_manager->ListContent(
-               static_cast<uint32_t>(DummyDeviceId::HDD), 0, title, type)) {
+      for (auto& data :
+           content_manager->ListContent(dev_id_u32, 0, title, type)) {
         if (xuid && type != XContentType::kMarketplaceContent) {
-          if (std::any_of(enumerated_content.begin(),
-                          enumerated_content.begin() + own_count,
+          if (std::any_of(own_items.begin(), own_items.end(),
                           [&](const XCONTENT_AGGREGATE_DATA& own) {
                             return own.file_name() == data.file_name();
                           })) {
@@ -247,9 +249,14 @@ dword_result_t XamContentCreateEnumeratorInternal_entry(
           data.file_name_raw[0] =
               char(uint8_t(data.file_name_raw[0]) | kSharedContentFileNameBit);
         }
-        enumerated_content.push_back(data);
+        enumerated_content.push_back(std::move(data));
       }
     }
+  };
+
+  for (const DummyDeviceId dev_id : CollectInstalledContentDevices(
+           device_info, cvars::mount_memory_unit)) {
+    append_device_content(dev_id);
   }
 
   if (!device_info || device_info->device_id == DummyDeviceId::ODD) {
@@ -585,6 +592,12 @@ dword_result_t XamContentOpenFile_entry(
     dword_t user_index, lpstring_t root_name, lpstring_t path, dword_t flags,
     lpdword_t disposition_ptr, lpdword_t license_mask_ptr,
     pointer_t<XAM_OVERLAPPED> overlapped_ptr) {
+  XELOGW(
+      "XamContentOpenFile stub called: user_index={} root='{}' path='{}' "
+      "flags=0x{:X}",
+      static_cast<uint32_t>(user_index),
+      root_name ? root_name.value() : std::string(),
+      path ? path.value() : std::string(), static_cast<uint32_t>(flags));
   // TODO(gibbed): arguments assumed based on XamContentCreate.
   return X_ERROR_FILE_NOT_FOUND;
 }
@@ -620,11 +633,14 @@ DECLARE_XAM_EXPORT1(XamContentClose, kContent, kImplemented);
 dword_result_t XamContentGetCreator_entry(
     dword_t user_index, lpvoid_t content_data_ptr, lpdword_t is_creator_ptr,
     lpqword_t creator_xuid_ptr, pointer_t<XAM_OVERLAPPED> overlapped_ptr) {
-  if (!is_creator_ptr) {
+  if (!is_creator_ptr || !content_data_ptr) {
     return X_ERROR_INVALID_PARAMETER;
   }
   // xam clears it before anything can fail.
   *is_creator_ptr = 0;
+  if (creator_xuid_ptr) {
+    *creator_xuid_ptr = 0;
+  }
 
   XCONTENT_AGGREGATE_DATA content_data = *content_data_ptr.as<XCONTENT_DATA*>();
 
@@ -641,18 +657,28 @@ dword_result_t XamContentGetCreator_entry(
         result = X_ERROR_PATH_NOT_FOUND;
       }
       if (!result) {
-        // User always creates saves and shared content is XUID 0's.
-        if (content_data.content_type == XContentType::kSavedGame &&
-            !(uint8_t(content_data.file_name_raw[0]) &
-              kSharedContentFileNameBit)) {
-          creator = xuid;
-        }
+        creator = ResolveContentCreatorXuid(
+            static_cast<uint32_t>(
+                static_cast<XContentType>(content_data.content_type)),
+            static_cast<uint32_t>(XContentType::kSavedGame),
+            uint8_t(content_data.file_name_raw[0]), kSharedContentFileNameBit,
+            xuid);
         if (creator_xuid_ptr) {
           *creator_xuid_ptr = creator;
         }
+        *is_creator_ptr = EvaluateIsCreatorFlag(creator, xuid);
       }
-      // xam compares even when the content is missing.
-      *is_creator_ptr = creator == xuid;
+    }
+    if (result || (content_data.content_type == XContentType::kSavedGame &&
+                   !*is_creator_ptr)) {
+      XELOGW(
+          "XamContentGetCreator: user_index={} file='{}' type=0x{:X} "
+          "xuid=0x{:016X} is_creator={} result=0x{:X}",
+          static_cast<uint32_t>(user_index), content_data.file_name(),
+          static_cast<uint32_t>(
+              static_cast<XContentType>(content_data.content_type)),
+          xuid, static_cast<uint32_t>(*is_creator_ptr),
+          static_cast<uint32_t>(result));
     }
 
     extended_error = X_HRESULT_FROM_WIN32(result);
@@ -1204,8 +1230,9 @@ dword_result_t XamContentGetDeviceVolumePath_entry(dword_t device_id,
                                                    lpvoid_t path_ptr,
                                                    dword_t path_size,
                                                    dword_t append_backslash) {
-  std::string volume_path = "hdd0\\";
-  if (device_id != static_cast<uint32_t>(DummyDeviceId::HDD)) {
+  std::string volume_path;
+  if (!ResolveDeviceVolumePath(device_id, cvars::mount_memory_unit,
+                               append_backslash != 0, &volume_path)) {
     return X_ERROR_FUNCTION_FAILED;
   }
 

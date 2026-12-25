@@ -590,11 +590,17 @@ X_HRESULT XgiApp::HandleMessage(uint32_t message, uint32_t buffer_ptr,
 
       const X_RESULT result = XSession::GetSessionByIDs(kernel_state_, data);
 
-      SEARCH_RESULTS* search_results =
-          memory_->TranslateVirtual<SEARCH_RESULTS*>(data->search_results_ptr);
+      uint32_t found_count = 0;
+      if (data->search_results_ptr) {
+        const XSESSION_SEARCHRESULT_HEADER* search_results =
+            memory_->TranslateVirtual<XSESSION_SEARCHRESULT_HEADER*>(
+                data->search_results_ptr);
+        if (search_results) {
+          found_count = search_results->search_results_count.get();
+        }
+      }
 
-      XELOGI("XSessionSearchByIds found {} session(s).",
-             search_results->header.search_results_count.get());
+      XELOGI("XSessionSearchByIds found {} session(s).", found_count);
 
       return result;
     }

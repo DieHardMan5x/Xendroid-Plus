@@ -11,9 +11,9 @@ import xendroid.compose.Emulator
  * text's shape decides its TOML type (true/false, a whole number, a number with one '.').
  */
 object FakeCore {
-    /** Open config tables by handle. */
-    internal val tables = HashMap<Long, LinkedHashMap<String, String>>()
-    internal var nextHandle = 1L
+    /** Open config tables by handle. The screens open them from several threads at once. */
+    internal val tables = java.util.concurrent.ConcurrentHashMap<Long, LinkedHashMap<String, String>>()
+    internal val nextHandle = java.util.concurrent.atomic.AtomicLong(1)
 
     /** What list_profiles returns: xuid, gamertag, language, country. */
     var profiles: List<Emulator.ProfileInfo> = emptyList()
@@ -26,9 +26,11 @@ object FakeCore {
 
     var deviceInfo = "Adreno (TM) 740 · Qualcomm 819.0 · Android 14"
 
-    fun profile(xuid: String, gamertag: String, language: Int = 9, country: Int = 13) = Emulator.ProfileInfo().apply {
-        this.xuid = xuid; this.gamertag = gamertag; this.language = language; this.country = country; hasAvatar = false
-    }
+    fun profile(xuid: String, gamertag: String, language: Int = 9, country: Int = 13, onlineXuid: String = "0009" + xuid.takeLast(12)) =
+        Emulator.ProfileInfo().apply {
+            this.xuid = xuid; this.gamertag = gamertag; this.language = language; this.country = country; hasAvatar = false
+            this.onlineXuid = onlineXuid
+        }
 
     fun item(dir: String, name: String, size: Long) = Emulator.ContentItem().apply { pkgDir = dir; displayName = name; this.size = size }
 
@@ -37,7 +39,7 @@ object FakeCore {
     }
 
     fun reset() {
-        tables.clear(); nextHandle = 1L; profiles = emptyList(); content.clear(); headers.clear()
+        tables.clear(); profiles = emptyList(); content.clear(); headers.clear()
     }
 
     // ---- TOML (only what the config files use: tables, key = value, comments) ----
@@ -85,7 +87,7 @@ object FakeCore {
 class ShadowNativeConfig {
     @Implementation
     fun native_open_config(text: String): Long {
-        val h = FakeCore.nextHandle++
+        val h = FakeCore.nextHandle.getAndIncrement()
         FakeCore.tables[h] = FakeCore.parse(text)
         return h
     }

@@ -142,7 +142,6 @@ struct A64BackendContext {
   };
   ReserveHelper* reserve_helper_;
   uint64_t cached_reserve_value_;
-  uint64_t* guest_tick_count;
   A64BackendStackpoint* stackpoints;
   // allocated by the first dynamic call resolve on this thread
   A64DynamicCallCacheEntry* dynamic_call_cache;
@@ -164,6 +163,8 @@ struct A64BackendContext {
   int64_t spin_park_episode_start_ns;
   int64_t spin_park_last_ns;
   uint32_t spin_park_last_generation;
+  // The function the wait is in, 0 before the first one. Not in save states.
+  uint32_t spin_park_episode_function;
   // The guest-to-host thunks, at one address for the life of the process:
   // one ldr from here instead of building the address as an immediate.
   uint64_t guest_to_host_thunk_address;

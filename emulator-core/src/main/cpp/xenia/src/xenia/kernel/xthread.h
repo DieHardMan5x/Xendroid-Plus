@@ -351,10 +351,13 @@ struct X_KTHREAD {
   xe::be<uint32_t> creation_flags;  // 0x16C
   uint8_t unk_170[0xC];             // 0x170
   xe::be<uint32_t> unk_17C;         // 0x17C
-  uint8_t unk_180[0x930];           // 0x180
-
-  // This struct is actually quite long... so uh, not filling this out!
+  uint8_t vmx_context[0x800];       // 0x180
+  xe::be<double> fpscr;             // 0x980
+  // f0 to f31, saved by KeSaveFloatingPointState
+  xe::be<double> fpu_context[32];  // 0x988
+  XAPC unk_A88;                    // 0xA88
 };
+static_assert(offsetof(X_KTHREAD, fpu_context) == 0x988);
 static_assert_size(X_KTHREAD, 0xAB0);
 
 #if !XE_PLATFORM_WIN32
@@ -713,6 +716,9 @@ class XThread : public XObject, public cpu::Thread {
     bool wait_gated = false;        // skip re-polls until something below fires
     bool wait_alertable = false;    // also re-poll on a pending user APC
     uint32_t wait_epoch = 0;        // object epoch sampled before the last poll
+    // A signal of the object went to another waiter, so a moved epoch does not
+    // mean that this one missed a wake.
+    bool wake_withheld = false;
     uint64_t wait_deadline_ms = 0;  // absolute host uptime, 0 = none
     // What this fiber parked in and the guest handles it named. Handles, not
     // XObject pointers: safe to print if the object is released mid-dump, and

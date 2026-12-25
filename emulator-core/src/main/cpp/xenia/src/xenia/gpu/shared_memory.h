@@ -626,6 +626,7 @@ class SharedMemory {
   static constexpr uint32_t kBufferSize = 1 << kBufferSizeLog2;
 
   virtual ~SharedMemory();
+  Memory& memory() const { return memory_; }
   // Call in the implementation-specific ClearCache.
   virtual void ClearCache();
   virtual void SetSystemPageBlocksValidWithGpuDataWritten();
@@ -724,6 +725,25 @@ class SharedMemory {
   bool IsRangeGpuWritten(uint32_t start, uint32_t length) const;
   bool IsAnyPageGpuWritten(uint32_t start, uint32_t length) const;
 
+  // Number of GPU writes so far, for WasRangeWrittenByGpuSince.
+  uint64_t gpu_write_count() const { return gpu_write_count_; }
+  // Whether the GPU has written to any page in the range since
+  // gpu_write_count returned write_count. Also true if that was too many
+  // writes ago to tell.
+  bool WasRangeWrittenByGpuSince(uint64_t write_count, uint32_t start,
+                                 uint32_t length) const;
+
+  // Number of CPU subpage uploads / full invalidations so far when
+  // subpage_tracker_ is active, for IsSubpageRangeUnchangedSince.
+  uint64_t subpage_cpu_upload_count() const { return cpu_upload_count_; }
+  // Returns true when subpage_tracker_ is active, every subpage in
+  // [start, start + length) is currently valid, and no subpage in that range
+  // was CPU-uploaded or globally invalidated since cpu_upload_count. Allows
+  // TextureCache to skip redundant texel XXH3 hashing when subpage_tracker_
+  // already proved the 4 KB subpages did not change.
+  bool IsSubpageRangeUnchangedSince(uint64_t cpu_upload_count, uint32_t start,
+                                    uint32_t length) const;
+
   void TryFindUploadRange(const uint32_t& block_first,
                           const uint32_t& block_last,
                           const uint32_t& page_first, const uint32_t& page_last,
@@ -779,8 +799,6 @@ class SharedMemory {
   // much).
   static constexpr uint32_t kHostGpuMemoryOptimalSparseAllocationLog2 = 22;
   static_assert(kHostGpuMemoryOptimalSparseAllocationLog2 <= kBufferSizeLog2);
-
-  Memory& memory() const { return memory_; }
 
   uint32_t page_size_log2() const { return page_size_log2_; }
 
@@ -980,6 +998,25 @@ class SharedMemory {
   // Bitmap of dirty 64-entry chunks of valid_and_gpu_written, so localized GPU
   // writes only copy the chunks that changed.
   uint32_t dirty_blocks_ = 0;
+
+  // Page ranges of the most recent GPU writes.
+  static constexpr uint32_t kGpuWriteHistorySize = 4096;
+  std::pair<uint32_t, uint32_t> gpu_write_history_[kGpuWriteHistorySize] = {};
+  uint64_t gpu_write_count_ = 0;
+  void RecordGpuWrite(uint32_t page_first, uint32_t page_last) {
+    gpu_write_history_[gpu_write_count_++ % kGpuWriteHistorySize] =
+        std::make_pair(page_first, page_last);
+  }
+
+  // 4 KB subpage ranges of the most recent CPU uploads when subpage tracking
+  // is active.
+  static constexpr uint32_t kCpuUploadHistorySize = 4096;
+  std::pair<uint32_t, uint32_t> cpu_upload_history_[kCpuUploadHistorySize] = {};
+  uint64_t cpu_upload_count_ = 0;
+  void RecordCpuUpload(uint32_t sp_first, uint32_t sp_last) {
+    cpu_upload_history_[cpu_upload_count_++ % kCpuUploadHistorySize] =
+        std::make_pair(sp_first, sp_last);
+  }
 
   unsigned num_system_page_flags_ = 0;
 

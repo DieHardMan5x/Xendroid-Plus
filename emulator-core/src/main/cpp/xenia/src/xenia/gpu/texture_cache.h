@@ -26,6 +26,7 @@
 #include "xenia/base/mutex.h"
 #include "xenia/gpu/register_file.h"
 #include "xenia/gpu/shared_memory.h"
+#include "xenia/gpu/texel_hash_compare.h"
 #include "xenia/gpu/texture_util.h"
 #include "xenia/gpu/trace_writer.h"
 #include "xenia/gpu/xenos.h"
@@ -365,6 +366,23 @@ class TextureCache {
                               bool update_mips = true);
     bool CompleteResolveLinkLevel(const global_unique_lock_type& global_lock,
                                   uint32_t level, uint32_t layer = 0);
+    // The host copies of the base and the mips can't be relied on to be of what
+    // was loaded from the guest memory.
+    void ForgetTexels() {
+      content_[0].ForgetTexels();
+      content_[1].ForgetTexels();
+    }
+
+    // Whether the texels of the outdated base or mips can be compared with the
+    // loaded ones. Requires texels loaded from guest memory without GPU writes
+    // in the range and without per-subresource watches.
+    bool IsContentComparable(const global_unique_lock_type& global_lock,
+                             bool is_mips) const;
+    // Returns whether the outdated base or mips need loading. Skips reload
+    // without double-hashing when subpage_tracker_ already proved no 4 KB
+    // subpage changed, or when texel XXH3 matches (<= kMaxHashCompareBytes,
+    // bypassing hot textures during cooldown).
+    bool PrepareContentLoad(bool is_mips, bool comparable);
 
     // 0 - the base, 1 - the mips, 2 + index - a subresource.
     void WatchCallback(const global_unique_lock_type& global_lock,
@@ -456,6 +474,13 @@ class TextureCache {
     uint64_t outdated_subresources_ = 0;
     uint64_t loading_subresources_ = 0;
     std::unique_ptr<SharedMemory::WatchHandle[]> subresource_watch_handles_;
+
+    // Byte ranges holding the texels, relative to the base or the mip address.
+    // Stack-first (16 runs inline) with kMaxRunsToMerge cap.
+    using ContentRuns = SmallTexelRunVector<kInlineTexelRunCapacity>;
+    void GetContentRuns(bool is_mips, ContentRuns& runs_out) const;
+    // For the base and the mips. Used only by the thread loading the textures.
+    TexelContentState content_[2];
   };
 
   // Rules of data access in load shaders:
@@ -804,6 +829,9 @@ class TextureCache {
   // Checks if there are any pages that contain scaled resolve data within the
   // range.
   bool IsRangeScaledResolved(uint32_t start_unscaled, uint32_t length_unscaled);
+  // Checks if there are any pages that contain 1x native resolve data within
+  // the range (has207/xenia-edge 830e3acf7 with L2 summary acceleration).
+  bool IsRangeNativeResolved(uint32_t start_unscaled, uint32_t length_unscaled);
 
   // Whether a scaled resolve texture's mips must be host-generated (the guest
   // did not resolve them into scaled memory itself).
@@ -815,6 +843,13 @@ class TextureCache {
   }
 
  private:
+  static bool IsRangeInPageBitmapLocked(const uint32_t* pages,
+                                        const uint64_t* pages_l2,
+                                        uint32_t start_unscaled,
+                                        uint32_t length_unscaled);
+  static void ClearRangeInPageBitmapLocked(uint32_t* pages, uint64_t* pages_l2,
+                                           uint32_t address_first,
+                                           uint32_t address_last);
   // Global shared memory invalidation callback for invalidating scaled resolved
   // texture data.
   static void ScaledResolveGlobalWatchCallbackThunk(
@@ -842,12 +877,19 @@ class TextureCache {
   // >> 12 for 4 KB pages, >> 5 for uint32_t level 1 bits, >> 6 for uint64_t
   // level 2 bits.
   uint64_t scaled_resolve_pages_l2_[SharedMemory::kBufferSize >> (12 + 5 + 6)];
+  // Complementary 2-level bit vector (16 KiB L1 + 512 B L2) tracking pages
+  // written by native 1x resolves when draw resolution scaling is active
+  // (has207/xenia-edge 830e3acf7). Kept under global_critical_region_ alongside
+  // scaled_resolve_pages_ so FindOrCreateTexture checks both in a single lock.
+  std::unique_ptr<uint32_t[]> native_resolve_pages_;
+  uint64_t native_resolve_pages_l2_[SharedMemory::kBufferSize >> (12 + 5 + 6)];
 
   // Global watch for scaled resolve data invalidation.
   SharedMemory::GlobalWatchHandle scaled_resolve_global_watch_handle_ = nullptr;
 
   uint64_t current_submission_index_ = 0;
   uint64_t current_submission_time_ = 0;
+  uint64_t current_frame_ = 0;
 
   std::unordered_map<TextureKey, std::unique_ptr<Texture>, TextureKey::Hasher>
       textures_;

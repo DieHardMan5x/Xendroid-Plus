@@ -49,7 +49,6 @@
     <string name="x360_compare">compare runs</string>
     <string name="x360_user_data">user data</string>
     <string name="x360_app_updates">app updates</string>
-    <string name="x360_time_played">time played</string>
     <string name="x360_turn_off">exit app</string>
     <string name="x360_about">about</string>
     <string name="x360_system">system</string>
@@ -65,7 +64,6 @@
     <string name="x360_signed_in">%1$s signed in</string>
     <string name="x360_played">%1$s played</string>
     <string name="x360_profile_line">%1$s · %2$s</string>
-    <string name="x360_play">play</string>
     <string name="x360_details">details</string>
     <string name="x360_tile_edit">customize</string>
     <string name="x360_legend_guide">guide</string>
@@ -99,8 +97,6 @@
     <string name="x360_custom_video_boost_db">+%1$d dB</string>
     <string name="x360_custom_sounds_edit">Edit sounds</string>
     <string name="x360_custom_choose_folder">Folder</string>
-    <string name="x360_sounds_sheet_title">Dashboard sounds</string>
-    <string name="x360_sounds_sheet_sub">Choose a file for any sound (WAV, OGG or MP3, up to 2 MB); the rest stay built in.</string>
     <string name="x360_sound_builtin">Built-in · %1$s</string>
     <string name="x360_sound_yours">Yours · %1$s</string>
     <string name="x360_sound_play">Play %1$s</string>
@@ -213,7 +209,6 @@
     <string name="x360_boxart_rating">rated %1$d</string>
     <string name="x360_boxart_failed">That cover could not be downloaded</string>
     <string name="x360_art_item">game art</string>
-    <string name="x360_art_item_sub">box art and hero, from SteamGridDB, XboxUnity or your files</string>
     <string name="x360_art_sub">Choose where from (LB / RB), then the picture to change. X clears it.</string>
     <string name="x360_art_sub_touch">Choose a source, then tap a picture to change it.</string>
     <string name="x360_art_box">Box Art</string>
@@ -256,10 +251,8 @@
     <string name="x360_art_key_hide">Hide the key</string>
     <string name="x360_ct_handheld_motor">Rumble with the device motor</string>
     <string name="x360_avatar_import">Import avatar</string>
-    <string name="x360_avatar_import_sub">A .glb file, for the Xbox 360 Experience</string>
     <string name="x360_avatar_replace">Replace avatar</string>
     <string name="x360_avatar_remove">Remove avatar</string>
-    <string name="x360_avatar_remove_sub">Back to the plain figure</string>
     <string name="x360_avatar_removed">Avatar removed</string>
     <string name="x360_avatar_profile_title">3D avatar (Xbox 360 Experience)</string>
     <string name="x360_avatar_line">3D avatar</string>
@@ -279,7 +272,7 @@
     <string name="x360_howto_step3">In the export options pick Any viewer under For and the .glb file type, keep Bones and Textures switched on and press Select all under Animations, so the avatar keeps its skeleton, its looks and its animations. Whatever it wears or carries (hair, glasses, a prop) comes with it. If it carries a prop, go to Props, press Leave out and then press On its own, so the prop does not float beside the avatar while it stands. Then press Export.</string>
     <string name="x360_howto_step4">If you made it on a computer, copy the .glb file to this device (a cable, a cloud drive, or send it to yourself). It must be under 40 MB.</string>
     <string name="x360_howto_step5">Come back here, choose Import avatar and pick the .glb file.</string>
-    <string name="x360_howto_note">Any rigged glTF binary (.glb) works, not only ones from that site. Each profile has its own avatar, and you can change or remove it later: Settings → Interface → Xbox 360 Experience avatar, or on that profile\'s Edit profile page.</string>
+    <string name="x360_howto_note">Any rigged .glb works. Each profile has its avatar; change it in Edit profile.</string>
     <string name="x360_howto_site">Open 360sona.com</string>
 
     <!-- A game's own page (X, or a long press, on a game). -->
@@ -306,5 +299,17 @@
     <string name="x360_art_clear">clear</string>
     <string name="x360_art_source">source</string>
     <string name="x360_art_key_empty">not set</string>
-    <string name="x360_art_none_yet">none yet</string>
+    <string name="x360_live_hub">multiplayer</string>
+    <string name="x360_no_rooms">no open rooms</string>
+    <plurals name="x360_open_rooms">
+        <item quantity="one">%d open room</item>
+        <item quantity="other">%d open rooms</item>
+    </plurals>
+    <string name="x360_online_now">online now</string>
+    <string name="x360_sort_titles_desc">titles, Z to A</string>
+    <string name="x360_sort_format">format</string>
+    <string name="x360_sort_online">online rooms</string>
+    <string name="x360_sort_compat">compatibility</string>
+
+    <string name="x360_gd_export_shortcut">export .xendroid</string>
 </resources>

@@ -49,6 +49,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import kotlinx.coroutines.launch
 import xendroid.compose.R
+import xendroid.compose.core.isJustNow
+import xendroid.compose.core.relativeAgo
 import xendroid.compose.saves.BackupSync
 import xendroid.compose.saves.SaveEntry
 import xendroid.compose.saves.SaveProfile
@@ -75,6 +77,7 @@ import xendroid.compose.ui.design.XdText
 import xendroid.compose.ui.design.focusRing
 import xendroid.compose.ui.profile.ProfileAvatar
 import xendroid.compose.ui.design.xdRound
+import xendroid.compose.ui.design.xdToggleRow
 
 object SavesSections {
     const val HERE = "here"
@@ -98,6 +101,14 @@ fun SaveManagerScreen(vm: SaveManagerViewModel, gameName: String, onBack: () -> 
     val operation by vm.operation.collectAsStateWithLifecycle()
     var includeProfiles by rememberSaveable { mutableStateOf(true) }
     var selectedIds by rememberSaveable { mutableStateOf(listOf<String>()) }
+    // Every profile with saves starts marked, once: a later refresh keeps the user's choice.
+    var preselected by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(profiles) {
+        if (!preselected && profiles.isNotEmpty()) {
+            selectedIds = profiles.map { it.xuid }
+            preselected = true
+        }
+    }
     var opened by rememberSaveable { mutableStateOf(listOf<String>()) }
     var overwriteProfiles by rememberSaveable { mutableStateOf(false) }
     var section by rememberSaveable { mutableStateOf(initialSection ?: SavesSections.HERE) }
@@ -152,7 +163,8 @@ fun SaveManagerScreen(vm: SaveManagerViewModel, gameName: String, onBack: () -> 
                         Text(name.orEmpty(), style = XdText.label, color = Xd.colors.fg)
                         val last = BackupSync.lastPublished(context, vm.titleId)
                         XdKv(listOf(stringResource(R.string.xd_sv_last_sync) to (last?.let {
-                            DateUtils.getRelativeDateTimeString(context, it, DateUtils.MINUTE_IN_MILLIS, DateUtils.WEEK_IN_MILLIS, 0).toString()
+                            if (isJustNow(it, System.currentTimeMillis())) relativeAgo(context, it, inSentence = false)
+                            else DateUtils.getRelativeDateTimeString(context, it, DateUtils.MINUTE_IN_MILLIS, DateUtils.WEEK_IN_MILLIS, 0).toString()
                         } ?: stringResource(R.string.xd_sv_never))))
                     }
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -162,8 +174,9 @@ fun SaveManagerScreen(vm: SaveManagerViewModel, gameName: String, onBack: () -> 
                     }
                 }
                 if (folder != null) {
-                    XdSheetOption(stringResource(R.string.xd_sv_auto), subtitle = stringResource(R.string.xd_sv_auto_desc)) {
-                        XdSwitch(syncAutomatic, { syncAutomatic = it; BackupSync.setAutomatic(context, vm.titleId, it) }, enabled = !busy)
+                    XdSheetOption(stringResource(R.string.xd_sv_auto), subtitle = stringResource(R.string.xd_sv_auto_desc),
+                        modifier = Modifier.xdToggleRow(syncAutomatic, { syncAutomatic = it; BackupSync.setAutomatic(context, vm.titleId, it) }, !busy)) {
+                        XdSwitch(syncAutomatic, null, enabled = !busy)
                     }
                     XdCard(Modifier.fillMaxWidth(), title = stringResource(R.string.xd_sv_backups), icon = XdIcons.layers,
                         trailing = remoteBackups?.size?.toString()) {
@@ -218,8 +231,11 @@ fun SaveManagerScreen(vm: SaveManagerViewModel, gameName: String, onBack: () -> 
                         style = XdText.body, color = Xd.colors.fg)
                     Text(pluralStringResource(R.plurals.sv_restore_conflicts, op.backup.conflicts.size, op.backup.conflicts.size),
                         style = XdText.body, color = Xd.colors.fg2)
+                    if (manifest.scopes.any { it.startsWith("mu/") })
+                        Text(stringResource(R.string.xd_sv_restore_memory_unit), style = XdText.body, color = Xd.colors.fg2)
                 }
-                XdSheetOption(stringResource(R.string.sv_replace_profiles)) { XdSwitch(overwriteProfiles, { overwriteProfiles = it }) }
+                XdSheetOption(stringResource(R.string.sv_replace_profiles),
+                    modifier = Modifier.xdToggleRow(overwriteProfiles, { overwriteProfiles = it })) { XdSwitch(overwriteProfiles, null) }
             }
         }
         else -> Unit
@@ -253,9 +269,10 @@ private fun SaveOwnerRow(
                     Text(name, style = XdText.label, color = if (owner != null) c.fg else c.fg2, maxLines = 1, overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false))
                     if (owner?.inTrash == true && owner.gamertag != null) XdBadge(stringResource(R.string.xd_sv_in_trash), tone = BadgeTone.WARN)
+                    if (p.inMemoryUnit) XdBadge(stringResource(R.string.xd_sv_memory_unit))
                 }
                 Text(listOfNotNull(p.xuid, pluralStringResource(R.plurals.xd_pf_files, p.saveFiles, p.saveFiles), Formatter.formatShortFileSize(context, p.bytes),
-                    newest?.let { stringResource(R.string.xd_sv_last_save, DateUtils.getRelativeTimeSpanString(it).toString()) }).joinToString(" · "),
+                    newest?.let { stringResource(R.string.xd_sv_last_save, relativeAgo(context, it, inSentence = true)) }).joinToString(" · "),
                     style = XdText.small.copy(fontSize = 12.sp), color = c.fg3, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
             XdButton(stringResource(if (open) R.string.xd_sv_hide else R.string.xd_sv_show), onOpen, kind = XdButtonKind.GHOST, size = XdButtonSize.SM,
@@ -266,7 +283,8 @@ private fun SaveOwnerRow(
                 Row(Modifier.fillMaxWidth().clip(xdRound(10.dp)).background(c.s2).padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(e.displayName ?: e.file, style = XdText.bodySm, color = c.fg, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(DateUtils.getRelativeTimeSpanString(e.lastModified).toString() + " · " + Formatter.formatShortFileSize(context, e.bytes),
+                    if (e.memoryUnit) XdBadge(stringResource(R.string.xd_sv_memory_unit))
+                    Text(relativeAgo(context, e.lastModified, inSentence = false) + " · " + Formatter.formatShortFileSize(context, e.bytes),
                         style = XdText.small, color = c.fg3, maxLines = 1)
                 }
             }

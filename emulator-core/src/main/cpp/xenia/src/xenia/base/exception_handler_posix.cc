@@ -42,6 +42,17 @@ std::pair<ExceptionHandler::Handler, void*> handlers_[kMaxHandlerCount];
 static std::atomic<ExceptionHandler::UnhandledFaultHook> unhandled_fault_hook_{
     nullptr};
 
+// The last lines of the log are still in memory when the process dies.
+static void FlushLogsBeforeDeath() {
+  static std::atomic_flag flushing = ATOMIC_FLAG_INIT;
+  if (flushing.test_and_set(std::memory_order_acquire)) {
+    // Another thread is at it, or the flush is what faulted.
+    return;
+  }
+  FlushAllLogsBeforeAbort();
+  flushing.clear(std::memory_order_release);
+}
+
 // Zero-copy fast path for watched-memory Data Aborts on ARM64 Linux/Android.
 static void* fast_av_data_ = nullptr;
 static std::atomic<ExceptionHandler::FastAccessViolationHandler> fast_av_fn_{
@@ -74,6 +85,7 @@ static void ExceptionHandlerCallback(int signal_number, siginfo_t* signal_info,
                                                    : nullptr),
            pc);
     }
+    FlushLogsBeforeDeath();
     signal(signal_number, SIG_DFL);
     return;
   }
@@ -530,6 +542,7 @@ static void ExceptionHandlerCallback(int signal_number, siginfo_t* signal_info,
                                                  : nullptr),
          pc);
   }
+  FlushLogsBeforeDeath();
   const struct sigaction* previous_handler = nullptr;
   switch (signal_number) {
     case SIGSEGV:

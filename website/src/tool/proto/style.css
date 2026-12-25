@@ -962,3 +962,18 @@ body.full .full-exit{display:flex;position:fixed;left:6px;top:50%;transform:tran
 @container screen (orientation: landscape){ .gp-wrap.kb{padding-top:8px} .gp.kb{gap:8px;padding:12px 14px} }
 /* capas pequenas: sem selos */
 .gp-from .cover > span,.sess .cover > span,.cg-h .cover > span,.igm-head .cover > span{display:none}
+
+/* salas abertas na capa, acesso rápido, aviso de conquista e o que veio com eles */
+.app .cover .cv-live{position:absolute;right:6%;bottom:6%;display:inline-flex;align-items:center;gap:4px;font:700 max(9px,7.5cqi)/1 var(--f-body);padding:4px 6px;border-radius:999px;background:rgba(0,0,0,.72);color:#fff}
+.app .cover .cv-live i{width:6px;height:6px;border-radius:50%;background:var(--acc)}
+.app .mp-fold{display:flex;align-items:center;gap:8px;min-height:48px;text-align:left}
+.app .mp-title .drow{grid-template-columns:34px minmax(0,1fr) auto}
+.app .pf-live{border:0;min-height:48px;cursor:pointer}
+.app .cm-loose{display:inline-flex;align-items:center;gap:8px;font-size:12px;color:var(--fg2)}
+.app .igx-deck{display:flex;gap:8px;overflow-x:auto;padding-bottom:4px;flex:none}
+.app .igx.port .igx-deck{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));overflow:visible}
+.app .igx-tile{flex:0 0 132px;display:flex;align-items:center;gap:8px;min-height:52px;padding:6px 10px;border:1px solid var(--line);border-radius:12px;background:var(--s1);color:var(--fg);text-align:left;cursor:pointer}
+.app .igx-tile span{min-width:0}
+.app .igx-tile b,.app .igx-tile small{display:block;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.app .igx-tile small{font-weight:500;color:var(--fg3)}
+.app .ig-notice{position:absolute;left:50%;bottom:16px;transform:translateX(-50%);z-index:30;pointer-events:none;display:flex;flex-direction:column;align-items:center;padding:8px 18px;border-radius:999px;background:rgba(0,0,0,.82);color:#fff;font-size:13px;white-space:nowrap}

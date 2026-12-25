@@ -21,18 +21,23 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import xendroid.compose.R
-import xendroid.compose.core.NativeNetworkStatus
 import xendroid.compose.core.NetplayStatusSnapshot
 import xendroid.compose.core.P2pStatusSnapshot
 import xendroid.compose.core.SystemLink
@@ -48,6 +53,9 @@ import xendroid.compose.ui.design.XdKv
 import xendroid.compose.ui.design.XdNote
 import xendroid.compose.ui.design.XdText
 import xendroid.compose.ui.design.XdTextInput
+import xendroid.compose.ui.design.rememberLeaveTouchMode
+import xendroid.compose.ui.multiplayer.networkStateText
+import xendroid.compose.ui.multiplayer.networkSummary
 
 /**
  * In-window P2P & Netplay control overlay opened from the live in-game Quick Menu.
@@ -79,11 +87,33 @@ fun InGameMultiplayerOverlay(
     val activeToken = generatedInvite?.takeIf { it.isNotBlank() }
         ?: p2pStatus?.lastInvite?.takeIf { it.isNotBlank() }
     val shareTitle = stringResource(R.string.mp_p2p_share_code)
+    val virtualIpLabel = stringResource(R.string.mp_overlay_virtual_ip)
+    val onlineLabel = stringResource(R.string.mp_overlay_online)
+    val controller = c.controller
+    val leaveTouchMode = rememberLeaveTouchMode()
+    val offerFocus = remember { FocusRequester() }
+    val closeFocus = remember { FocusRequester() }
+    var held by remember { mutableStateOf(false) }
+    var atClose by remember { mutableStateOf(false) }
+    var parked by remember { mutableStateOf(false) }
+    // A controller lands on the offer as the panel comes up, and again if the focused button goes away. While the
+    // panel is busy the offer cannot take it, so Close does, and hands it back once done if the player is still there.
+    // The game takes the D-pad for itself up to here, so Android may still be in touch mode, where no button takes
+    // the focus.
+    if (controller) LaunchedEffect(busy) {
+        withFrameNanos { }
+        // Read first: leaving touch mode puts the focus on the panel's first button.
+        val goes = !held || (!busy && parked && atClose)
+        leaveTouchMode()
+        if (goes) runCatching { (if (busy) closeFocus else offerFocus).requestFocus() }
+        parked = busy && atClose
+    }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(c.bg.copy(alpha = 0.88f))
+            .focusProperties { canFocus = false }
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -95,6 +125,7 @@ fun InGameMultiplayerOverlay(
         Column(
             modifier = Modifier
                 .widthIn(max = 580.dp)
+                .onFocusChanged { held = it.hasFocus }
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -105,7 +136,7 @@ fun InGameMultiplayerOverlay(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = stringResource(R.string.mp_p2p_status_title),
+                        text = stringResource(R.string.xd_area_multiplayer),
                         style = XdText.h1,
                         color = c.fg,
                         maxLines = 1,
@@ -121,19 +152,21 @@ fun InGameMultiplayerOverlay(
                         )
                         XdIconButton(
                             icon = XdIcons.x,
-                            contentDescription = null,
+                            contentDescription = stringResource(R.string.xd_close),
                             onClick = onClose,
+                            modifier = Modifier.focusRequester(closeFocus).onFocusChanged { atClose = it.isFocused },
                         )
                     }
                 }
 
                 XdKv(
                     rows = listOfNotNull(
-                        "P2P / Live" to (NativeNetworkStatus.formatCompactSummary(p2pStatus, netplayStatus)
+                        "P2P / Live" to (networkSummary(context, p2pStatus, netplayStatus)
                             ?: stringResource(R.string.mp_p2p_no_peers)),
-                        p2pStatus?.virtualIp?.takeIf { it.isNotBlank() }?.let { "Virtual IP" to it },
+                        p2pStatus?.virtualIp?.takeIf { it.isNotBlank() }?.let { virtualIpLabel to it },
                         netplayStatus?.takeIf { it.networkMode == 2 }?.let {
-                            "Xbox Live" to "${if (it.connected) "Online" else it.initState} · NAT ${it.natType}"
+                            val state = if (it.connected) onlineLabel else networkStateText(context, it.initState)
+                            "Xbox Live" to "$state · NAT ${it.natType}"
                         },
                     ),
                 )
@@ -168,6 +201,7 @@ fun InGameMultiplayerOverlay(
                         size = XdButtonSize.SM,
                         enabled = !busy,
                         onClick = onCreateOffer,
+                        modifier = Modifier.focusRequester(offerFocus),
                     )
                     if (p2pStatus?.active == true) {
                         XdButton(
@@ -244,6 +278,8 @@ fun InGameMultiplayerOverlay(
                     placeholder = stringResource(R.string.mp_p2p_code_hint),
                     width = 520.dp,
                     modifier = Modifier.fillMaxWidth(),
+                    // Walking over the box with the D-pad must not throw the keyboard up.
+                    keyboardOnFocus = !controller,
                 )
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -289,14 +325,15 @@ fun InGameMultiplayerOverlay(
                                 verticalArrangement = Arrangement.spacedBy(2.dp),
                             ) {
                                 Text(
-                                    text = "${peer.virtualIp} · ${peer.state}",
+                                    text = "${peer.virtualIp} · ${networkStateText(context, peer.state)}",
                                     style = XdText.cardHead,
                                     color = c.fg,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
                                 Text(
-                                    text = "${peer.remote.ifBlank { peer.local }} · TX ${peer.bytesSent}B / RX ${peer.bytesRecv}B",
+                                    text = peer.remote.ifBlank { peer.local } + " · " +
+                                        stringResource(R.string.mp_overlay_traffic, peer.bytesSent, peer.bytesRecv),
                                     style = XdText.mono,
                                     color = c.fg3,
                                     maxLines = 1,

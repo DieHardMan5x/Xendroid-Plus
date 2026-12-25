@@ -17,6 +17,7 @@
 #include "xenia/base/cvar.h"
 #include "xenia/base/pe_image.h"
 #include "xenia/cpu/backend/a64/a64_hle_sync_layout.h"
+#include "xenia/cpu/processor.h"
 #include "xenia/kernel/guest_scheduler.h"
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/user_module.h"
@@ -965,6 +966,10 @@ uint32_t LoadContextRecord(const uint8_t* p, PPCContext* ctx) {
   ctx->set_cr(xe::load_and_swap<uint32_t>(p + kContextCr));
   ctx->set_xer(xe::load_and_swap<uint32_t>(p + kContextXer));
   ctx->fpscr.value = xe::load_and_swap<uint64_t>(p + kContextFpscr);
+  // The JIT runs the title's code in the host's rounding mode, so the FPSCR alone
+  // doesn't change it.
+  ctx->processor->backend()->SetGuestRoundingMode(
+      ctx, static_cast<uint32_t>(ctx->fpscr.value & 7));
   for (size_t i = 0; i < 32; ++i) {
     ctx->f[i] = xe::load_and_swap<double>(p + kContextFpr + i * 8);
   }

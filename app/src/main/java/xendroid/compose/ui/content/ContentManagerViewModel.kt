@@ -5,12 +5,15 @@ import android.os.Environment
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import xendroid.compose.Emulator
 import xendroid.compose.core.ContentPaths
@@ -21,6 +24,8 @@ import xendroid.compose.core.StorageAccess
 import xendroid.compose.saves.ContentTrash
 import xendroid.compose.saves.TrashFullException
 import xendroid.compose.saves.TrashedContent
+import xendroid.compose.settings.ConfigHandle
+import xendroid.compose.settings.ConfigStore
 import java.io.File
 
 /**
@@ -35,6 +40,7 @@ class ContentManagerViewModel(
     private val inbox: () -> File? = { Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS) },
     /** Round 2: the player's content folders, searched with their subfolders. */
     private val folders: () -> List<String> = { ContentFolders.read(appContext) },
+    private val config: ConfigStore = ConfigStore(appContext),
 ) : ViewModel() {
 
     data class ContentEntry(
@@ -81,6 +87,21 @@ class ContentManagerViewModel(
 
     private val _folderCounts = MutableStateFlow<List<FolderCount>>(emptyList())
     val folderCounts: StateFlow<List<FolderCount>> = _folderCounts.asStateFlow()
+
+    /** "Use directly from here": the folders switched on, what to say of each found package (by
+     *  path) and whether this game's own settings replace the list the switches write. */
+    data class DirectView(
+        val folders: Set<String> = emptySet(),
+        val states: Map<String, DirectState> = emptyMap(),
+        val ownList: Boolean = false,
+    )
+
+    private val _direct = MutableStateFlow(DirectView())
+    val direct: StateFlow<DirectView> = _direct.asStateFlow()
+
+    /** Writing the list and publishing what was read of it happen in the same order. */
+    private val directLock = Mutex()
+    private var lookJob: Job? = null
 
     private val _freeBytes = MutableStateFlow<Long?>(null)
     /** Free space where packages are installed. */
@@ -150,20 +171,28 @@ class ContentManagerViewModel(
             }
         }
         _freeBytes.value = withContext(Dispatchers.IO) { ContentCatalog.freeBytes() }
+        // What is installed changed (removed, restored): the found packages say whether they are.
+        if (_found.value != null) lookForPackages()
     }
 
     /** Looks for packages: in Downloads (a few header bytes of its newest files) and, round 2,
      *  in the content folders and every folder inside them. The core reads the header of those
      *  that look like one; each says whether it is installed already and a title update's version. */
-    fun lookForPackages() = viewModelScope.launch {
+    fun lookForPackages(): Job {
+        lookJob?.cancel()
+        return viewModelScope.launch { look() }.also { lookJob = it }
+    }
+
+    private suspend fun look() {
         val (found, counts) = withContext(Dispatchers.IO) {
             EmulatorRuntime.ensureLoaded()
             fun describe(file: File, folder: String?): FoundPackage? {
                 val meta = metadata.readContentHeader(file.absolutePath) ?: return null
-                val installed = meta.titleId?.let { File(ContentPaths.contentDir(it, meta.contentType), meta.packageName).exists() } == true
+                val copy = meta.titleId?.let { File(ContentPaths.contentDir(it, meta.contentType), meta.packageName) }?.takeIf { it.exists() }
+                val installedBytes = copy?.walkTopDown()?.filter { it.isFile }?.sumOf { it.length() } ?: 0L
                 val version = if (meta.contentType == ContentPaths.TU_CONTENT_TYPE) ContentVersion.ofPackage(file) else null
                 return FoundPackage(file.absolutePath, file.name, meta.titleId, meta.contentType, meta.displayName.ifBlank { file.name },
-                    file.length(), file.lastModified(), folder, installed, version)
+                    file.length(), file.lastModified(), folder, copy != null, version, installedBytes)
             }
             val mine = { p: FoundPackage -> titleId == null || p.titleId.equals(titleId, ignoreCase = true) }
             val fromDownloads = ContentCatalog.packagesIn(runCatching { inbox() }.getOrNull()).mapNotNull { describe(it, null) }
@@ -171,13 +200,68 @@ class ContentManagerViewModel(
             val fromFolders = runCatching { folders() }.getOrDefault(emptyList()).flatMap { path ->
                 val dir = File(path)
                 val packages = ContentCatalog.packagesUnder(dir).mapNotNull { describe(it, path) }.filter(mine)
-                counts += FolderCount(path, packages.size, dir.canRead())
+                // list() is null for a card taken out or a folder the app may no longer read.
+                counts += FolderCount(path, packages.size, dir.canRead() && dir.list() != null)
                 packages
             }
             (fromDownloads.filter(mine) + fromFolders).distinctBy { it.path } to counts.toList()
         }
         _folderCounts.value = counts
+        publishDirect { found }
+    }
+
+    /** Reads the list again, as the settings screens can change it too. */
+    fun refreshDirect() = viewModelScope.launch { publishDirect { _found.value } }
+
+    /** Switches "use directly from here" for [path]; it counts the next time a game starts. */
+    fun setDirect(path: String, on: Boolean) = viewModelScope.launch {
+        val saved = directLock.withLock { withContext(Dispatchers.IO) { writeDirect(path, on) } }
+        if (!saved) _state.value = ContentInstallState.Failed(appContext.getString(xendroid.compose.R.string.loose_save_failed))
+        publishDirect { _found.value }
+    }
+
+    private fun writeDirect(path: String, on: Boolean): Boolean = runCatching {
+        EmulatorRuntime.ensureLoaded()
+        config.editLiveConfig { handle ->
+            val list = handle.getString(LooseContent.SECTION, LooseContent.NAME)
+            if (LooseContent.contains(list, path) != on && (!on || LooseContent.canStore(path)))
+                handle.putString(LooseContent.SECTION, LooseContent.NAME, LooseContent.with(list, path, on))
+        }
+    }.isSuccess
+
+    /** [packages] is read under the lock, so an older look never overwrites a newer one. */
+    private suspend fun publishDirect(packages: () -> List<FoundPackage>?) = directLock.withLock {
+        val found = packages()
+        _direct.value = withContext(Dispatchers.IO) { readDirect(found.orEmpty()) }
         _found.value = found
+    }
+
+    private class LooseSettings(val list: String?, val applyUpdates: String?)
+
+    private fun ConfigHandle.looseSettings(): LooseSettings = try {
+        LooseSettings(getString(LooseContent.SECTION, LooseContent.NAME), getString("Kernel", "apply_title_update"))
+    } finally {
+        closeDiscard()
+    }
+
+    private fun readDirect(found: List<FoundPackage>): DirectView {
+        EmulatorRuntime.ensureLoaded()
+        val global = runCatching { config.openLiveSnapshot().looseSettings() }.getOrNull()
+        val games = HashMap<String, LooseSettings?>()
+        // A game's own settings win over the global ones, as when it starts.
+        fun own(title: String) = games.getOrPut(title.uppercase()) {
+            runCatching { config.openGameConfig(title).looseSettings() }.getOrNull()
+        }
+        val states = LooseContent.states(
+            found.map { LooseContent.Candidate(it.path, it.titleId, it.contentType, it.installed) },
+            listFor = { own(it)?.list ?: global?.list },
+            updatesOn = { (own(it)?.applyUpdates ?: global?.applyUpdates) != "false" },
+            installedUpdates = { title ->
+                ContentPaths.contentDir(title, ContentPaths.TU_CONTENT_TYPE).list().orEmpty().filterNot { it.startsWith(".") }
+            },
+        )
+        val on = runCatching { folders() }.getOrDefault(emptyList()).filter { LooseContent.contains(global?.list, it) }
+        return DirectView(on.toSet(), states, ownList = titleId?.let { own(it)?.list } != null)
     }
 
     /** Round 2: a folder of title updates and DLC to look in, with its subfolders. */
@@ -186,8 +270,11 @@ class ContentManagerViewModel(
         lookForPackages()
     }
 
-    fun removeFolder(path: String) {
-        ContentFolders.remove(appContext, path)
+    /** A removed folder also leaves the core's list; it stays here if that could not be saved. */
+    fun removeFolder(path: String) = viewModelScope.launch {
+        val saved = directLock.withLock { withContext(Dispatchers.IO) { writeDirect(path, false) } }
+        if (saved || path !in _direct.value.folders) ContentFolders.remove(appContext, path)
+        else _state.value = ContentInstallState.Failed(appContext.getString(xendroid.compose.R.string.loose_save_failed))
         lookForPackages()
     }
 

@@ -30,11 +30,9 @@
     <string name="xd_set_src_global_changed">Global (alterado)</string>
     <string name="xd_set_src_default">Padrão</string>
     <string name="xd_set_src_changed">Alterado</string>
-    <string name="xd_set_src_app">App</string>
     <string name="xd_set_live">Ao vivo</string>
     <string name="xd_set_next_launch">Próxima abertura</string>
     <string name="xd_set_action">Ação</string>
-    <string name="xd_set_live_note">Também muda com o jogo aberto, pelo menu do jogo</string>
     <string name="xd_set_reset_default">Voltar ao padrão</string>
     <string name="xd_set_reset_global">Voltar ao global: %1$s</string>
     <string name="xd_set_badge_new">NOVO</string>
@@ -44,7 +42,6 @@
     <string name="xd_set_unpinned">Tirado dos ajustes rápidos</string>
     <string name="xd_set_depends">Só vale com “%1$s” em %2$s.</string>
     <string name="xd_set_warn_barycentrics">Precisa de baricêntricas no driver (VK_KHR_fragment_shader_barycentric).</string>
-    <string name="xd_set_warn_turnip">No Turnip não muda nada: falta VK_EXT_external_memory_host.</string>
     <string name="xd_set_warn_max_clocks">Só vale com “Forçar clocks máximos da GPU” ligado.</string>
     <string name="xd_set_on">Ligado</string>
     <string name="xd_set_off">Desligado</string>
@@ -56,7 +53,6 @@
     <string name="xd_set_c_live_global">Ao vivo · global</string>
     <string name="xd_set_c_live">%1$s · ao vivo</string>
     <string name="xd_set_export">Exportar</string>
-    <string name="xd_set_choose_driver">Escolher…</string>
     <string name="xd_set_value_none">(nenhum)</string>
     <string name="xd_group_image">Imagem</string>
     <string name="xd_group_performance">Desempenho</string>
@@ -204,7 +200,7 @@
     <string name="st_t_gpu_readback_resolve">Leitura de resolves pela CPU</string>
     <string name="st_d_gpu_readback_resolve">UMA lê direto da memória compartilhada; é o único modo que funciona em Adreno.</string>
     <string name="st_t_gpu_memexport_enable">Memexport visível para a CPU</string>
-    <string name="st_d_gpu_memexport_enable">Para jogos que leem na CPU o que a GPU exportou.</string>
+    <string name="st_d_gpu_memexport_enable">Para jogos que leem na CPU o que a GPU exportou (ex.: Battlefield 3 preso). Pode custar FPS.</string>
     <string name="st_t_vulkan_vulkan_allow_reverse_z">Profundidade invertida direto no driver</string>
     <string name="st_d_vulkan_vulkan_allow_reverse_z">Passa ao driver as faixas de profundidade invertidas (inverse-Z). Desligue se o driver errar o desenho.</string>
     <string name="st_t_kernel_stack_size_multiplier_hack">Multiplicador da pilha (hack)</string>
@@ -231,10 +227,10 @@
     <string name="st_d_kernel_cl">Argumentos repassados ao jogo na abertura.</string>
     <string name="st_t_general_guest_crash_is_fatal">Encerrar quando uma thread do jogo falhar</string>
     <string name="st_d_general_guest_crash_is_fatal">Grava um relatório completo e encerra, em vez de deixar a thread parada (o que parece um travamento). Desligue só para inspecionar.</string>
-    <string name="st_t_kernel_apply_title_update">Aplicar title updates</string>
-    <string name="st_d_kernel_apply_title_update">Aplica as title updates instaladas quando o jogo abre.</string>
-    <string name="st_t_kernel_allow_incompatible_title_update">Permitir title updates incompatíveis</string>
-    <string name="st_d_kernel_allow_incompatible_title_update">Aplica title updates mesmo quando a assinatura não bate com o jogo.</string>
+    <string name="st_t_kernel_apply_title_update">Aplicar atualizações de título</string>
+    <string name="st_d_kernel_apply_title_update">Aplica as atualizações de título instaladas quando o jogo abre.</string>
+    <string name="st_t_kernel_allow_incompatible_title_update">Permitir atualizações de título incompatíveis</string>
+    <string name="st_d_kernel_allow_incompatible_title_update">Aplica atualizações de título mesmo quando a assinatura não bate com o jogo.</string>
     <string name="st_t_kernel_network_enabled">Rede</string>
     <string name="st_d_kernel_network_enabled">Deixa os jogos verem uma conexão de rede.</string>
     <string name="st_t_network_systemlink">System link (LAN)</string>
@@ -284,6 +280,8 @@
     <string name="st_d_vulkan_vulkan_msaa_4x_as_2x2">Mapeia alvos MSAA 4x do Xbox 360 em arranjo 2x2 para economizar banda e memória de tiles nas GPUs móveis com diferença visual mínima.</string>
     <string name="st_t_vulkan_vulkan_adreno_bcenabler">Ativar BCn nativo na Adreno</string>
     <string name="st_d_vulkan_vulkan_adreno_bcenabler">Habilita formatos comprimidos BCn por hardware em drivers proprietários Qualcomm Adreno que ocultam o suporte nas consultas Vulkan.</string>
+    <string name="st_t_vulkan_vulkan_mali_direct_icd">Driver Mesa direto (Mali, experimental)</string>
+    <string name="st_d_vulkan_vulkan_mali_direct_icd">Abre o driver PanVK sem o carregador Vulkan do Android quando ele recusa o arquivo. Antes, verifique o driver na tela Drivers. Ainda não testado em aparelho. Se nenhum quadro aparecer, o jogo usa o driver do sistema.</string>
     <string name="st_t_vulkan_vulkan_memexport_batch">Agrupar exportações de memória da GPU</string>
     <string name="st_d_vulkan_vulkan_memexport_batch">Agrupa escritas consecutivas de memexport do Xenos em menos barreiras e sincronizações com a CPU.</string>
     <string name="st_t_gpu_spirv_forward_jump_segments">Segmentar saltos à frente em SPIR-V</string>
@@ -298,6 +296,8 @@
     <string name="st_d_vulkan_vulkan_shader_object">Usa VK_EXT_shader_object quando suportado pelo driver para vincular shaders compilados diretamente sem pipelines monolíticos.</string>
     <string name="st_t_vulkan_vulkan_graphics_pipeline_library">Biblioteca de pipelines gráficos (GPL)</string>
     <string name="st_d_vulkan_vulkan_graphics_pipeline_library">Usa VK_EXT_graphics_pipeline_library quando suportado para ligar subconjuntos pré-compilados de shaders e estados quase sem engasgos.</string>
+    <string name="st_t_gpu_vulkan_pipeline_binary">Cache por pipeline (experimental)</string>
+    <string name="st_d_gpu_vulkan_pipeline_binary">Guarda cada pipeline compilado à parte, sem usar GPL. A primeira abertura recompila tudo.</string>
     <string name="st_t_gpu_vulkan_fable2_float24_depth">Precisão de profundidade float24 (Fable II)</string>
     <string name="st_d_gpu_vulkan_fable2_float24_depth">Aplica o arredondamento exato float24 20e4 necessário para evitar cintilação de profundidade e sombras quebradas em Fable II e jogos Unreal Engine 3.</string>
     <string name="st_t_vulkan_vulkan_tight_render_area">Área justa de renderização</string>
@@ -324,4 +324,56 @@
     <string name="st_d_cpu_adpf_cpu_performance_hint">Registra threads ativas de CPU guest em uma sessão ADPF do Android para estabilizar clocks sob carga pesada de CPU.</string>
     <string name="st_t_cpu_jit_warmup_jprof">Perfil de aquecimento JIT (.jprof)</string>
     <string name="st_d_cpu_jit_warmup_jprof">Salva por jogo os endereços de funções PowerPC descobertas (.jprof) e as pré-traduz em segundo plano na próxima abertura para reduzir engasgos do JIT.</string>
+    <string name="st_t_cpu_spin_park_mode">Economia de bateria nas esperas da CPU</string>
+    <string name="st_d_cpu_spin_park_mode" formatted="false">Deixa a CPU descansar nas esperas longas do jogo, como as da GPU. Em três jogos num POCO F7, gastou de 15 a 22% menos corrente e perdeu até 3% de FPS e até 6% nos momentos mais lentos. Alguns jogos não ganham nada. Vale a partir da próxima abertura.</string>
+    <string name="st_t_vulkan_zerofg_mode">Geração de quadros (ZeroFG)</string>
+    <string name="st_d_vulkan_zerofg_mode">Cria quadros entre os do jogo. Use limite de 30 ou 60 FPS. Exige Vulkan 1.3.</string>
+    <string name="st_t_vulkan_zerofg_multiplier">Multiplicador de quadros</string>
+    <string name="st_d_vulkan_zerofg_multiplier">Quadros mostrados por quadro do jogo. A taxa da tela limita o resultado.</string>
+    <string name="st_t_storage_auto_disc_swap">Troca automática de disco</string>
+    <string name="st_d_storage_auto_disc_swap">Procura o próximo disco na pasta do jogo. Se nenhum servir, você escolhe.</string>
+    <string name="st_t_storage_content_loose_dirs">Pastas de conteúdo solto (TU/DLC)</string>
+    <string name="st_d_storage_content_loose_dirs">Pastas com atualizações e DLC, separadas por ponto e vírgula. Só são lidas.</string>
+    <string name="st_t_storage_content_root_secondary">Pasta de conteúdo secundária</string>
+    <string name="st_d_storage_content_root_secondary">Outro local de conteúdo, como um cartão SD. A pasta principal vem primeiro.</string>
+    <string name="st_o_jit_always">Sempre ligado</string>
+    <string name="st_o_jit_auto">Automático (-20 ms de latência)</string>
+    <string name="st_o_license_first">Primeira</string>
+    <string name="st_o_license_all">Todas</string>
+    <string name="st_o_auto">Automático</string>
+    <string name="st_o_p2p_norelay">P2P (sem relay)</string>
+    <string name="st_o_custom_relay">Relay próprio</string>
+    <string name="st_o_offline">Desconectado</string>
+
+    <!-- Títulos e descrições das CVars de Rede e Live v0.5.2 -->
+    <string name="st_t_network_systemlink_mode">Modo de transporte do System Link</string>
+    <string name="st_d_network_systemlink_mode">Auto escolhe P2P ou LAN/relay automaticamente; LAN usa Wi-Fi/Hotspot/VPN; P2P usa hole punching ICE direto; Relay força servidor XDR1.</string>
+    <string name="st_t_network_systemlink_upnp">Mapeamento de portas UPnP (System Link)</string>
+    <string name="st_d_network_systemlink_upnp">Tenta abrir portas automaticamente via UPnP IGD no roteador ao iniciar System Link P2P.</string>
+    <string name="st_t_network_systemlink_port_offset">Deslocamento de porta (mesmo NAT)</string>
+    <string name="st_d_network_systemlink_port_offset">Desloca portas UDP/TCP do host (0–2000) para dois aparelhos atrás do mesmo roteador não colidirem.</string>
+    <string name="st_t_network_systemlink_signaling_url">URL do servidor de sinalização P2P</string>
+    <string name="st_d_network_systemlink_signaling_url">URL HTTPS opcional do Cloudflare Worker para trocar convites P2P via código de sala de 6 caracteres.</string>
+    <string name="st_t_network_systemlink_stun_server">Servidor STUN (teste NAT P2P)</string>
+    <string name="st_d_network_systemlink_stun_server">Servidor STUN (host:porta) usado para coletar candidatos ICE e detectar o tipo de NAT.</string>
+    <string name="st_t_live_network_mode">Modo de rede online</string>
+    <string name="st_d_live_network_mode">0 = Offline, 1 = System Link, 2 = Xbox Live (Netplay via Xenia-WebServices).</string>
+    <string name="st_t_live_api_address">Servidor da API Xbox Live</string>
+    <string name="st_d_live_api_address">URL do backend REST Xbox Live (Netplay). O padrão usa o servidor público Xenia-WebServices via HTTPS.</string>
+    <string name="st_t_live_api_list">Lista de servidores API salvos</string>
+    <string name="st_d_live_api_list">Lista separada por vírgulas com URLs de servidores Xbox Live para seleção rápida.</string>
+    <string name="st_t_live_upnp">Redirecionamento UPnP (Xbox Live)</string>
+    <string name="st_d_live_upnp">Tenta abrir portas automaticamente via UPnP IGD nas sessões Xbox Live (Netplay).</string>
+    <string name="st_t_live_log_mask_ips">Ocultar IPs nos logs</string>
+    <string name="st_d_live_log_mask_ips">Oculta endereços IP de outros jogadores nos arquivos de log do emulador.</string>
+    <string name="st_t_live_bind_interface">Vincular interface de túnel/VPN</string>
+    <string name="st_d_live_bind_interface">Vincula sockets Xbox Live a uma interface específica de túnel ou VPN (ex.: XLink Kai).</string>
+    <string name="st_t_live_xstorage_backend">Conteúdo XStorage no servidor</string>
+    <string name="st_d_live_xstorage_backend">Busca conteúdo XStorage do jogo no backend Netplay com fallback local.</string>
+    <string name="st_t_live_xstorage_user_data_backend">Dados do usuário XStorage no servidor</string>
+    <string name="st_d_live_xstorage_user_data_backend">Armazena dados XStorage do usuário no backend Netplay em vez de apenas localmente.</string>
+    <string name="set_smart_30fps_lock">Trava inteligente de 30 FPS (sem slowdown)</string>
+    <string name="set_smart_30fps_lock_desc">Mostra 30 FPS pulando quadros; a velocidade do jogo e o áudio não mudam.</string>
+    <string name="st_t_hid_input_press_latch">Reter toques rápidos</string>
+    <string name="st_d_hid_input_press_latch">Mantém toques rápidos nos botões retidos por até 100 ms até a leitura do controle pelo jogo, evitando comandos perdidos a 20-30 FPS.</string>
 </resources>

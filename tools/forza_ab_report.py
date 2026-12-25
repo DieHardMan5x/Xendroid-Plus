@@ -11,7 +11,7 @@ vk_re = re.compile(
     r"VkFrameSync: (\d+) frames .*?submissions=" + num + r" resolves=" + num +
     r".*?gpu exec avg=" + num + r"ms max=" + num + r"ms gap avg=" + num +
     r"ms .*?draws=" + num + r" rp_begins=" + num + r" splits=" + num +
-    r" replay=" + num + r"ms \| resolve_clears=" + num + r" in_guest_pass=" + num)
+    r"(?: early_submits=[-\d.]+)? replay=" + num + r"ms \| resolve_clears=" + num + r" in_guest_pass=" + num)
 gf_re = re.compile(
     r"GpuFrame: (\d+) frames, interval avg=" + num + r"ms max=" + num +
     r"ms \| per frame: exec=" + num + r"ms draws=" + num + r" draw=" + num +

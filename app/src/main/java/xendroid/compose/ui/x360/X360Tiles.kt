@@ -53,7 +53,6 @@ import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -427,8 +426,8 @@ private fun SearchBody(look: X360Look.Search, m: X360Metrics, width: Dp, height:
 @Composable
 private fun NoteBody(look: X360Look.Note, m: X360Metrics) {
     // A dark pane, readable on the light floor and on a picture alike.
-    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.38f)), contentAlignment = Alignment.Center) {
-        Text(look.text, style = x360Style(m.labelSize * 1.15f, FontWeight.Light), color = X360Colors.textSoft,
+    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.6f)), contentAlignment = Alignment.Center) {
+        Text(look.text, style = x360Style(m.labelSize * 1.15f, FontWeight.Light), color = X360Colors.text,
             maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(m.pad))
     }
 }
@@ -436,7 +435,7 @@ private fun NoteBody(look: X360Look.Note, m: X360Metrics) {
 // ---------------------------------------------------------------- header
 
 /**
- * The channel names across the top, lowercase: the current one in white, the others in grey, and
+ * The channel names across the top, lowercase: the current one in white and heavier, the others in light grey, and
  * any one white while it is hovered, whether the selection (the pad) is on it or a pointer is. The
  * row follows the current one when it does not fit (portrait). [idle] is the grey of the others, and [shadow] goes under the
  * words where they sit on a picture instead of the dark floor.
@@ -466,7 +465,7 @@ internal fun X360Tabs(
             )
             Text(
                 label,
-                style = x360Style(m.tabSize).let { if (shadow != null) it.copy(shadow = shadow) else it },
+                style = x360Style(m.tabSize, if (i == current) FontWeight.SemiBold else FontWeight.Normal).let { if (shadow != null) it.copy(shadow = shadow) else it },
                 color = color,
                 maxLines = 1,
                 modifier = Modifier
@@ -476,6 +475,7 @@ internal fun X360Tabs(
                     .semantics {
                         role = Role.Tab
                         selected = i == current
+                        onClick { onTab(i); true }
                     },
             )
         }
@@ -502,8 +502,7 @@ internal fun X360Gamerpic(picture: Any?, modifier: Modifier = Modifier) {
 internal fun X360Profile(m: X360Metrics, name: String, line: String, onClick: () -> Unit, modifier: Modifier = Modifier, picture: Any? = null) {
     Row(
         modifier
-            .pointerInput(onClick) { detectTapGestures { onClick() } }
-            .semantics(mergeDescendants = true) { role = Role.Button },
+            .x360Tap(tap = onClick),
         horizontalArrangement = Arrangement.spacedBy(m.px(12f)),
     ) {
         Column(horizontalAlignment = Alignment.End) {
@@ -522,9 +521,14 @@ internal fun X360Legend(m: X360Metrics, hints: List<Triple<String, String, () ->
         horizontalArrangement = Arrangement.spacedBy(m.px(28f)),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        for ((button, label, onClick) in hints) {
+        for ((button, label, act) in hints) {
             Row(
-                Modifier.weight(1f, fill = false).pointerInput(button, onClick) { detectTapGestures { onClick() } },
+                Modifier.weight(1f, fill = false)
+                    .semantics(mergeDescendants = true) {
+                        role = Role.Button
+                        onClick { act(); true }
+                    }
+                    .pointerInput(button, act) { detectTapGestures { act() } },
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(m.px(8f)),
             ) {

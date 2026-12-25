@@ -23,6 +23,7 @@ import xendroid.compose.ui.design.Xd
 import xendroid.compose.ui.design.XdHint
 import xendroid.compose.ui.design.XdIcons
 import xendroid.compose.ui.design.XdText
+import xendroid.compose.ui.design.statePlate
 import xendroid.compose.ui.design.verticalScrollFade
 import xendroid.compose.ui.panel.GuestPanelFrame
 import xendroid.compose.ui.panel.GuestPanelOption
@@ -63,8 +64,8 @@ fun DiscSwapPanel(
             Text(if (request.discNumber > 0) stringResource(R.string.disc_insert_n, request.discNumber) else stringResource(R.string.disc_insert),
                 style = XdText.sheetTitle, color = c.fg)
             val message = request.message.orEmpty().trim()
-            if (message.isNotEmpty()) Text(message, style = XdText.body, color = if (request.isError) c.errText else c.fg2,
-                maxLines = if (compact) 2 else 5, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = if (compact) 4.dp else 8.dp))
+            if (message.isNotEmpty()) Text(message, style = XdText.body, color = if (request.isError) c.errorTone.word else c.fg2,
+                maxLines = if (compact) 2 else 5, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = if (compact) 4.dp else 8.dp).then(if (request.isError) Modifier.statePlate(c, c.errorTone) else Modifier))
             if (count == 0) Text(stringResource(R.string.disc_none), style = XdText.body, color = c.fg2,
                 modifier = Modifier.padding(top = if (compact) 6.dp else 10.dp))
         }

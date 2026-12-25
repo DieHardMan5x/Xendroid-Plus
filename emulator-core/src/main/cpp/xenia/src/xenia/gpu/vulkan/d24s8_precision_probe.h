@@ -22,13 +22,16 @@ class VulkanDevice;
 }  // namespace ui
 
 namespace gpu {
+class SpirvBuilder;
+
 namespace vulkan {
 
-// Clean-room shader-less Vulkan 1.0 startup precision probe for
-// VK_FORMAT_D24_UNORM_S8_UINT. Clears 8 critical 24-bit UNORM values across an
-// 8x1 depth image via vkCmdClearAttachments, copies VK_IMAGE_ASPECT_DEPTH_BIT
-// to a host-visible buffer via vkCmdCopyImageToBuffer, and checks exact 24-bit
-// round-trip preservation in bits [23:0].
+// Startup probe of VK_FORMAT_D24_UNORM_S8_UINT as the host format of the guest
+// kD24S8. Reads bits 23:0 of the depth aspect back after:
+// - Clears to 8 critical values, telling a real 24-bit depth from D16 and from
+//   20-bit and 23-bit formats.
+// - Draws writing gl_FragDepth like the ownership transfers do, finding out how
+//   to write any 24-bit value exactly (see GetUnorm24FragmentDepth).
 
 inline constexpr size_t kD24S8ProbeValueCount = 8;
 inline constexpr size_t kD24S8ProbeBitExactAliasingIndex = 5;
@@ -65,10 +68,8 @@ inline constexpr bool IsD24S8ProbeValueUnambiguous(uint32_t value) {
 // Index 5 (0x800000) enforces Xenia's stricter bit-exact EDRAM aliasing
 // contract (kD24FS8 <-> kD24S8 round-trip): its IEEE-754 float32 quotient
 // float(0x800000) / float(0xFFFFFF) is strictly < 0.5 ULP from 0x800000
-// (0.49999994 ULP), so bit-exact round-to-nearest hardware preserves 0x800000,
-// whereas 4-bit fractional UNORM24 converters (e.g. Adreno 825) round all
-// 1,048,575 values in [0x800000, 0x8FFFFE] up by +1 (returning 0x800001) and
-// must fall back cleanly to VK_FORMAT_D32_SFLOAT_S8_UINT.
+// (0.49999994 ULP). It's informative only: drivers may convert the clear value
+// on the CPU, so the fragment depth samples are what decides.
 inline constexpr uint32_t kD24S8ProbeValues[kD24S8ProbeValueCount] = {
     0x000001u, 0x000002u, 0x000101u, 0x3FFFFFu,
     0x7FFFFFu, 0x800000u, 0xFFFFFDu, 0xFFFFFEu,
@@ -119,6 +120,81 @@ inline bool EvaluateD24S8ProbeReadback(const uint32_t* words, size_t count,
   return true;
 }
 
+// The fragment depth that VK_FORMAT_D24_UNORM_S8_UINT stores as exactly n24.
+//
+// From 0x800000, n / 0xFFFFFF is between the float32 values n / 2^24 and
+// (n + 1) / 2^24. The latter is closer, and exact conversion needs it. But the
+// Adreno 8xx scales the depth to 0xFFFFFF as depth * 2^24 - depth with only 4
+// fractional bits of the subtracted depth, which gives n + 1 for the latter and
+// n for the former until 0x8FFFFF. In general, with `bits` fractional bits, the
+// latter becomes the right one at 0x800000 + (2^24 >> bits).
+//
+// Measured with all the 2^24 values on Adreno 825, both on the Qualcomm driver
+// and on Turnip: 1,048,575 values are wrong with the exact start, and none with
+// the one for 4 bits.
+inline constexpr uint32_t kUnorm24ExactRoundUpStart = 0x800000u;
+inline constexpr uint32_t kUnorm24MinFractionalBits = 2;
+inline constexpr uint32_t kUnorm24MaxFractionalBits = 24;
+
+inline constexpr uint32_t GetUnorm24RoundUpStart(uint32_t fractional_bits) {
+  return kUnorm24ExactRoundUpStart + ((UINT32_C(1) << 24) >> fractional_bits);
+}
+
+inline constexpr float GetUnorm24FragmentDepth(uint32_t n24,
+                                               uint32_t round_up_start) {
+  return float(n24 + uint32_t(n24 >= round_up_start)) *
+         (1.0f / float(UINT32_C(1) << 24));
+}
+
+// Builds GetUnorm24FragmentDepth in a shader. Takes ids of 32-bit unsigned
+// integers and returns the id of a 32-bit float.
+unsigned int EmitUnorm24FragmentDepth(SpirvBuilder& builder, unsigned int n24,
+                                      unsigned int round_up_start);
+
+// Two values on each side of every possible start, and the ends of the range.
+inline constexpr size_t kUnorm24FragmentDepthStartSampleCount =
+    4 * (kUnorm24MaxFractionalBits - kUnorm24MinFractionalBits + 1);
+inline constexpr size_t kUnorm24FragmentDepthSampleCount =
+    kUnorm24FragmentDepthStartSampleCount + 4;
+
+inline constexpr uint32_t GetUnorm24FragmentDepthSample(size_t i) {
+  constexpr uint32_t kEnds[] = {0x000001u, 0x7FFFFEu, 0xFFFFFEu, 0xFFFFFFu};
+  return i < kUnorm24FragmentDepthStartSampleCount
+             ? GetUnorm24RoundUpStart(kUnorm24MinFractionalBits +
+                                      uint32_t(i >> 2)) -
+                   2 + uint32_t(i & 3)
+             : kEnds[i - kUnorm24FragmentDepthStartSampleCount];
+}
+
+// `words` has what was stored for n / 2^24 and for (n + 1) / 2^24, in this
+// order, for each sample. Returns the start for which all of them are exact, or
+// 0 if there's none.
+inline constexpr uint32_t FindUnorm24RoundUpStart(const uint32_t* words,
+                                                  size_t count) {
+  if (!words || count < 2 * kUnorm24FragmentDepthSampleCount) {
+    return 0;
+  }
+  // From the exact conversion to the one with the fewest fractional bits.
+  for (uint32_t bits = kUnorm24MaxFractionalBits + 1;
+       bits >= kUnorm24MinFractionalBits; --bits) {
+    const uint32_t start = bits > kUnorm24MaxFractionalBits
+                               ? kUnorm24ExactRoundUpStart
+                               : GetUnorm24RoundUpStart(bits);
+    bool all_exact = true;
+    for (size_t i = 0; i < kUnorm24FragmentDepthSampleCount; ++i) {
+      const uint32_t n24 = GetUnorm24FragmentDepthSample(i);
+      if ((words[2 * i + size_t(n24 >= start)] & 0x00FFFFFFu) != n24) {
+        all_exact = false;
+        break;
+      }
+    }
+    if (all_exact) {
+      return start;
+    }
+  }
+  return 0;
+}
+
 enum class D24S8ProbeStatus : uint8_t {
   kPassed = 0,
   kPrecisionMismatch = 1,
@@ -132,11 +208,13 @@ struct D24S8PrecisionProbeResult {
   // - passed_unorm24_24bit: indices {0..4, 6..7} (< 0.4 ULP under Vulkan
   //   §3.9.1.4) round-trip bit-exactly (proves genuine 24-bit UNORM, rejects
   //   D16 / FP20 / 23-bit).
-  // - passed_bit_exact_aliasing: index 5 (0x800000, < 0.5 ULP) also
-  //   round-trips bit-exactly (required for bit-exact kD24FS8 <-> kD24S8 EDRAM
-  //   tile aliasing, e.g. Fable II).
+  // - passed_bit_exact_aliasing: any 24-bit value can be written exactly by an
+  //   ownership transfer (required for kD24S8 sharing EDRAM tiles with color or
+  //   kD24FS8, e.g. in Fable II).
   bool passed_unorm24_24bit = false;
   bool passed_bit_exact_aliasing = false;
+  // round_up_start for GetUnorm24FragmentDepth, 0 if no value of it is exact.
+  uint32_t fragment_depth_round_up_start = 0;
   size_t first_mismatch_index = 0;
   uint32_t expected_word = 0;
   uint32_t actual_word = 0;
@@ -238,13 +316,14 @@ inline constexpr bool IsDepthUnorm24AliasingTransfer(
   return src_is_d24s8 != dst_is_d24s8;
 }
 
-// BUG-13 / P1-6: Lock-free one-shot session latch unifying locked state and
-// kD24S8 Vulkan format selection into a single std::atomic<int8_t>
-// (-1 = unlocked, 0 = VK_FORMAT_D32_SFLOAT_S8_UINT,
-//  1 = VK_FORMAT_D24_UNORM_S8_UINT). Eliminates non-atomic bool data races and
-// ARM64 store reordering between the GPU thread and async pipeline compilation
-// workers, and commits on the very first format query (preventing VUID format
-// drift between prewarmed pipelines, render passes, and RT images).
+// BUG-13 / P1-6: Lock-free session latch unifying the locked state and the
+// kD24S8 Vulkan format selection in a single std::atomic<int8_t>:
+//   -1 = unlocked
+//    0 = VK_FORMAT_D32_SFLOAT_S8_UINT
+//    1 = VK_FORMAT_D24_UNORM_S8_UINT
+// Eliminates non-atomic bool data races and ARM64 store reordering between the
+// GPU thread and async pipeline compilation workers, and commits on the very
+// first format query.
 class D24S8FormatLatch {
  public:
   static constexpr int8_t kUnlocked = -1;
@@ -282,17 +361,11 @@ class D24S8FormatLatch {
   mutable std::atomic<int8_t> state_{kUnlocked};
 };
 
-// Executes the one-shot shader-less Vulkan 1.0 precision probe on the graphics
-// queue. Returns true iff all 8 24-bit UNORM values round-trip bit-exactly.
-// Populates |out_result| to distinguish Vulkan API/OOM/timeout errors from
-// actual 24-bit precision mismatches (P2-1b).
+// Runs the probe on the graphics queue. Returns whether all the values are
+// exact. |out_result| tells errors of the Vulkan API, running out of memory and
+// timeouts from actual precision mismatches (P2-1b).
 bool RunD24S8PrecisionProbe(const ui::vulkan::VulkanDevice* vulkan_device,
                             D24S8PrecisionProbeResult* out_result);
-
-// Legacy convenience overload preserving call-site compatibility.
-bool RunD24S8PrecisionProbe(const ui::vulkan::VulkanDevice* vulkan_device,
-                            size_t* out_first_mismatch = nullptr,
-                            uint32_t* out_actual_word = nullptr);
 
 }  // namespace vulkan
 }  // namespace gpu

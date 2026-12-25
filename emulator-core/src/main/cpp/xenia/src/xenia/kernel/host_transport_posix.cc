@@ -590,8 +590,10 @@ int HostTransport::Select(bool write, long timeout_us) {
   int s = static_cast<int>(native_handle_);
   FD_SET(s, &fds);
 
+  // Bionic refuses a tv_usec of a second or more (EINVAL), which glibc takes.
   timeval tv = {};
-  tv.tv_usec = timeout_us;
+  tv.tv_sec = timeout_us / 1000000;
+  tv.tv_usec = timeout_us % 1000000;
 
   return ReportHostError(select(s + 1, write ? nullptr : &fds,
                                 write ? &fds : nullptr, nullptr, &tv));

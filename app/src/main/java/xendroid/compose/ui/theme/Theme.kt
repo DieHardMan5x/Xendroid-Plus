@@ -26,14 +26,21 @@ fun xendroidTheme(
     content: @Composable () -> Unit,
 ) {
     XdTheme(mode) {
-        if (scale == UiScale.DEFAULT) content()
-        else {
-            val natural = LocalNaturalDensity.current ?: LocalDensity.current
-            val configuration = LocalConfiguration.current
-            val shortSide = minOf(configuration.screenWidthDp, configuration.screenHeightDp).toFloat()
-            val scaled = remember(natural, scale, shortSide) { UiScaling.density(natural, scale, shortSide) }
-            CompositionLocalProvider(LocalDensity provides scaled, LocalNaturalDensity provides natural, content = content)
+        // One call site for [content] at any scale: with two, picking a scale rebuilt the screen it is
+        // picked on, and a controller lost its focus there.
+        val outer = LocalDensity.current
+        val outerNatural = LocalNaturalDensity.current
+        val natural = outerNatural ?: outer
+        val configuration = LocalConfiguration.current
+        val shortSide = minOf(configuration.screenWidthDp, configuration.screenHeightDp).toFloat()
+        val scaled = remember(outer, natural, scale, shortSide) {
+            if (scale == UiScale.DEFAULT) outer else UiScaling.density(natural, scale, shortSide)
         }
+        CompositionLocalProvider(
+            LocalDensity provides scaled,
+            LocalNaturalDensity provides if (scale == UiScale.DEFAULT) outerNatural else natural,
+            content = content,
+        )
     }
 }
 

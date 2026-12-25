@@ -775,8 +775,21 @@ TEST_CASE("FPCR_PRESERVED_ACROSS_HOST_CALLBACK", "[backend]") {
 // POSIX: we call backtrace() from inside a JIT callback and verify we get
 // enough frames to have unwound through the JIT thunks.  This exercises the
 // DWARF .eh_frame data registered via __register_frame.
+// Android: the same with _Unwind_Backtrace(), as bionic has backtrace() only
+// from API level 33.
 
-#if !XE_PLATFORM_WIN32
+#if defined(__ANDROID__)
+#include <unwind.h>
+static int jit_backtrace_depth = 0;
+static void CaptureJITBacktrace(ppc::PPCContext* ctx, void* arg0, void* arg1) {
+  _Unwind_Backtrace(
+      [](_Unwind_Context* context, void* depth) {
+        return ++*static_cast<int*>(depth) < 64 ? _URC_NO_REASON
+                                                : _URC_END_OF_STACK;
+      },
+      &jit_backtrace_depth);
+}
+#elif !XE_PLATFORM_WIN32
 #include <execinfo.h>
 static int jit_backtrace_depth = 0;
 static void CaptureJITBacktrace(ppc::PPCContext* ctx, void* arg0, void* arg1) {

@@ -24,6 +24,8 @@ class InGameChanges(private val store: Store) {
 
     private val before = LinkedHashMap<String, String?>()
     private val now = LinkedHashMap<String, String?>()
+    /** Keys that belong to this game alone (its recommended profile): undone with the rest, never made every game's. */
+    private val gameOnly = HashSet<String>()
 
     /** The keys this session changed, with their values now (null: back to inheriting). */
     val changed: Map<String, String?> get() = now.filter { (key, value) -> before[key] != value }
@@ -31,11 +33,15 @@ class InGameChanges(private val store: Store) {
     /** How many settings this session changed (one changed and changed back does not count). */
     val count: Int get() = changed.size
 
+    /** How many of them "Use in every game" would move. */
+    val globalCount: Int get() = changed.keys.count { it !in gameOnly }
+
     /** What [key] held for the game when this session first changed it; [key] untouched: its value now. */
     fun original(key: String): String? = if (key in before) before[key] else store.gameValue(key)
 
     /** [key] is now [raw] (null: inherit); written for the game at once when [keep]. */
-    fun change(key: String, raw: String?, keep: Boolean) {
+    fun change(key: String, raw: String?, keep: Boolean, forThisGameOnly: Boolean = false) {
+        if (forThisGameOnly) gameOnly += key else gameOnly -= key
         if (key !in before) before[key] = store.gameValue(key)
         now[key] = raw
         if (keep) store.writeGame(mapOf(key to raw))
@@ -52,17 +58,19 @@ class InGameChanges(private val store: Store) {
         if (restored.isNotEmpty()) store.writeGame(restored)
         before.clear()
         now.clear()
+        gameOnly.clear()
         return restored
     }
 
-    /** This session's values become every game's, and this game stops keeping its own copy of them. */
+    /** This session's values become every game's, and this game stops keeping its own copy of them.
+     *  What belongs to this game alone stays its own, and can still be undone. */
     fun makeGlobal(): Map<String, String?> {
-        val values = changed
+        val values = changed.filterKeys { it !in gameOnly }
         val global = values.filterValues { it != null }.mapValues { it.value!! }
         if (global.isNotEmpty()) store.writeGlobal(global)
         if (values.isNotEmpty()) store.writeGame(values.keys.associateWith { null })
-        before.clear()
-        now.clear()
+        before.keys.retainAll(gameOnly)
+        now.keys.retainAll(gameOnly)
         return values
     }
 
@@ -138,7 +146,8 @@ class InGameChangesStore(private val config: ConfigStore, private val prefs: InG
         if (cvars.isNotEmpty()) config.editGameConfig(titleId) { handle ->
             cvars.forEach { (key, raw) ->
                 val (section, name) = key.split('|', limit = 2)
-                if (raw == null) handle.remove(section, name) else handle.putSetting(SettingsSchema.byKey.getValue(key), raw)
+                if (raw == null) handle.remove(section, name)
+                else writeInGameCvar(key, raw, handle::putSetting, handle::putRaw)
             }
         }
     }
@@ -147,7 +156,21 @@ class InGameChangesStore(private val config: ConfigStore, private val prefs: InG
         val (app, cvars) = values.entries.partition { it.key.startsWith(InGameChanges.APP) }
         if (app.isNotEmpty()) prefs.writeGlobal(app.associate { it.key to it.value })
         if (cvars.isNotEmpty()) config.editLiveConfig { handle ->
-            cvars.forEach { (key, raw) -> handle.putSetting(SettingsSchema.byKey.getValue(key), raw) }
+            cvars.forEach { (key, raw) -> writeInGameCvar(key, raw, handle::putSetting, handle::putRaw) }
         }
     }
+}
+
+/** In-game menu keys can be core cvars with no SettingsSchema entry (the GPU live options:
+ *  shading rate, 4x MSAA as 2x, cut-out transparency); those are written raw. */
+internal fun writeInGameCvar(
+    key: String,
+    raw: String,
+    typed: (Setting, String) -> Unit,
+    verbatim: (section: String, name: String, raw: String) -> Unit,
+) {
+    val setting = SettingsSchema.byKey[key]
+    if (setting != null) return typed(setting, raw)
+    val (section, name) = key.split('|', limit = 2)
+    verbatim(section, name, raw)
 }

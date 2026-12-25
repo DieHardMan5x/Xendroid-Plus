@@ -19,6 +19,9 @@ struct StandaloneProfile {
   uint32_t language;
   uint32_t country;
   bool has_avatar;
+  // What XamUserGetXUID gives a title for this profile while signed in to Xbox
+  // Live: the account's own online XUID, or the one derived when it has none.
+  uint64_t online_xuid;
 };
 
 std::string CreateStandaloneProfile(const std::filesystem::path& content_root,

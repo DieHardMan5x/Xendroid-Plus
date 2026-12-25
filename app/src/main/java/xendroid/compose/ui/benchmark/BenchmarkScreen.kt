@@ -66,6 +66,7 @@ import xendroid.compose.ui.design.XdSheet
 import xendroid.compose.ui.design.XdSingleScreen
 import xendroid.compose.ui.design.XdText
 import xendroid.compose.ui.design.XdTwoColumns
+import xendroid.compose.ui.design.statePlate
 import xendroid.compose.ui.design.xdRound
 import xendroid.compose.ui.design.xdRoundCorners
 
@@ -248,7 +249,7 @@ private fun ResultCard(result: Benchmark.Result, runs: List<BenchCandidate>, lab
         if (result.notes.isNotEmpty()) Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             result.notes.forEach { note ->
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Icon(XdIcons.warn, null, Modifier.padding(top = 2.dp).size(14.dp), tint = c.warn)
+                    Icon(XdIcons.warn, null, Modifier.padding(top = 2.dp).statePlate(c, c.warnTone).size(14.dp), tint = c.warnTone.word)
                     Text(warningText(note), style = XdText.bodySm, color = c.fg2)
                 }
             }

@@ -316,7 +316,7 @@ void TestSourceWiring(const std::string& cpp_root) {
 
   const std::string select_mode =
       extract_between(xlive, "bool XLiveAPI::SelectNetworkMode(",
-                      "void XLiveAPI::SetXHttp(");
+                      "void XLiveAPI::SetBindInterface(");
   const auto prev_live_pos = select_mode.find("prev_live");
   const auto stop_init_pos = select_mode.find("StopInitThread(false)");
   assert(prev_live_pos != std::string::npos &&

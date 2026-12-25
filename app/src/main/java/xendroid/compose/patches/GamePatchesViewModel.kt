@@ -54,7 +54,7 @@ class GamePatchesViewModel(
                 val name = context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
                     ?.use { if (it.moveToFirst()) it.getString(0) else null } ?: "patch"
                 val bytes = context.contentResolver.openInputStream(uri)?.use {
-                    xendroid.compose.archive.ArchiveFiles.readBounded(it, MAX_IMPORT_BYTES)
+                    xendroid.compose.archive.ArchiveFiles.readBounded(it, MAX_PATCH_IMPORT_BYTES)
                 } ?: error(context.getString(R.string.pt_cannot_read))
                 val text = Charsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(bytes)).toString()
                 val stored = store.importUserPatch(titleId, name, text)
@@ -143,8 +143,4 @@ class GamePatchesViewModel(
         val adaptable = AspectRatioPatchHelper.hasAdaptableTemplate(texts.map { it.second })
         if (files.isEmpty()) UiState.Empty else UiState.Loaded(files, conflicts, versions, gameHashes.isNotEmpty(), adaptable)
     }.getOrElse { UiState.Error(it.message ?: appContext.getString(R.string.pt_load_failed)) }
-
-    private companion object {
-        const val MAX_IMPORT_BYTES = 1024L * 1024
-    }
 }

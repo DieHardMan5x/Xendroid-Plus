@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <cstring>
 #include <mutex>
 #include <random>
 #include <regex>
@@ -25,6 +26,7 @@
 #include "xenia/kernel/guest_scheduler.h"
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/net/nat_traversal.h"
+#include "xenia/kernel/net/netplay_session_routing.h"
 #include "xenia/kernel/systemlink.h"
 #include "xenia/kernel/util/net_utils.h"
 #include "xenia/kernel/util/network_adapter_manager_interface.h"
@@ -57,8 +59,6 @@ DEFINE_bool(
     "Let titles open host sockets. Without system link (systemlink) "
     "or online netplay, they see no peers anyway.",
     "Kernel");
-
-DECLARE_bool(xhttp);
 
 DECLARE_bool(log_mask_ips);
 
@@ -94,6 +94,15 @@ uint16_t systemlink_port = 3074;
 
 std::mutex qos_mutex;
 std::set<uint32_t> qos_lookups;
+
+std::mutex xauth_mutex_;
+uint32_t xauth_ref_count_ = 0;
+uint32_t xauth_title_buffer_ptr_ = 0;
+
+bool XAuthStarted() {
+  std::lock_guard<std::mutex> lock(xauth_mutex_);
+  return xauth_ref_count_ != 0;
+}
 
 bool IsSystemLinkLanMode() {
   return cvars::network_enabled && systemlink::Enabled() &&
@@ -240,44 +249,109 @@ dword_result_t NetDll_XnpLogonGetStatus_entry(
 }
 DECLARE_XAM_EXPORT1(NetDll_XnpLogonGetStatus, kNetworking, kStub);
 
-// Alias XAuthGetToken
-dword_result_t XamGetToken_entry(dword_t user_index, lpstring_t url_ptr,
-                                 dword_t url_size, lpdword_t token_out_ptr,
-                                 pointer_t<XAM_OVERLAPPED> overlapped_ptr) {
-  if (user_index >= XUserMaxUserCount) {
+// The console's code never gets past these without XAuth (has207/xenia-edge
+// 033d896b3).
+constexpr uint32_t kXamTokenMaxAppliesToLength = 0x400;
+constexpr X_RESULT kErrorNotReady = 0x15;
+constexpr X_RESULT kErrorBufferOverflow = 0x6F;
+
+// No service issues tokens, so every request gets this one.
+constexpr std::string_view kPlaceholderToken = "MOCK_XBOX_STS_TOKEN";
+
+// Alias XAuthGetAppliesTo
+dword_result_t XamGetAppliesTo_entry(lpvoid_t url_ptr, dword_t url_length,
+                                     lpdword_t applies_to_ptr) {
+  if (!url_ptr || !applies_to_ptr) {
     return X_ERROR_INVALID_PARAMETER;
   }
+  if (url_length < 4 || url_length > kXamTokenMaxAppliesToLength) {
+    return kErrorBufferOverflow;
+  }
+  // The URL needs a scheme followed by "//" at its first slash.
+  const std::string_view url(url_ptr.as<const char*>(), url_length);
+  const size_t slash = url.find('/');
+  if (slash == std::string_view::npos || !slash || url[slash - 1] != ':' ||
+      url.substr(slash, 2) != "//") {
+    return kErrorBufferOverflow;
+  }
+  if (!XAuthStarted()) {
+    return kErrorNotReady;
+  }
+  // The title's relying parties aren't read, so no URL maps to one.
+  *applies_to_ptr = 0;
+  return X_ERROR_FUNCTION_FAILED;
+}
+DECLARE_XAM_EXPORT1(XamGetAppliesTo, kNetworking, kStub);
 
-  auto run = [=](uint32_t& extended_error, uint32_t& length) {
+// Alias XAuthGetToken
+dword_result_t XamGetToken_entry(dword_t user_index, lpvoid_t applies_to_ptr,
+                                 dword_t applies_to_length,
+                                 lpdword_t token_out_ptr,
+                                 pointer_t<XAM_OVERLAPPED> overlapped_ptr) {
+  // User index 4 gets past this and fails later, after XAuth's check.
+  if ((user_index > XUserMaxUserCount && user_index != XUserIndexAny) ||
+      !applies_to_ptr || !token_out_ptr) {
+    return X_ERROR_INVALID_PARAMETER;
+  }
+  *token_out_ptr = 0;
+  if (applies_to_length > kXamTokenMaxAppliesToLength) {
+    return kErrorBufferOverflow;
+  }
+  // This fails before anything is queued and leaves the overlapped alone.
+  if (!XAuthStarted()) {
+    return kErrorNotReady;
+  }
+  // A token goes to a user signed in to Live, or to no user at all.
+  if (user_index != XUserIndexAny) {
+    if (user_index >= XUserMaxUserCount) {
+      return X_ERROR_INVALID_PARAMETER;
+    }
+    const auto* profile = kernel_state()->xam_state()->GetUserProfile(
+        static_cast<uint32_t>(user_index));
+    if (!profile ||
+        profile->signin_state() != X_USER_SIGNIN_STATE::SignedInToLive) {
+      return X_ERROR_NO_SUCH_USER;
+    }
+  }
+
+  // Now, as the title's buffer may be gone once this runs overlapped.
+  const char* const applies_to = applies_to_ptr.as<const char*>();
+  XELOGI("XamGetToken: user {:X} asks for a token for {}",
+         static_cast<uint32_t>(user_index),
+         std::string_view(applies_to, strnlen(applies_to, applies_to_length)));
+
+  auto run = [token_out_ptr](uint32_t& extended_error, uint32_t& length) {
     extended_error = X_ERROR_SUCCESS;
     length = 0;
 
-    const std::string url(url_ptr.value(), url_size);
-
-    XELOGI("XamGetToken: URL - {}", url);
-
-    const uint32_t token_address =
-        kernel_memory()->SystemHeapAlloc(sizeof(XAM_RELYING_PARTY_TOKEN));
+    // The token and its data share one allocation.
+    const uint32_t data_length =
+        static_cast<uint32_t>(kPlaceholderToken.size());
+    const uint32_t token_address = kernel_memory()->SystemHeapAlloc(
+        sizeof(XAM_RELYING_PARTY_TOKEN) + data_length + 1);
+    if (!token_address) {
+      extended_error = X_HRESULT_FROM_WIN32(X_ERROR_NOT_ENOUGH_MEMORY);
+      return X_ERROR_NOT_ENOUGH_MEMORY;
+    }
 
     auto token_ptr =
         kernel_memory()->TranslateVirtual<XAM_RELYING_PARTY_TOKEN*>(
             token_address);
+    token_ptr->reserved = 0;
+    token_ptr->length = data_length;
+    token_ptr->token_data_ptr = token_address + sizeof(XAM_RELYING_PARTY_TOKEN);
+
+    auto token_data = kernel_memory()->TranslateVirtual<char*>(
+        token_ptr->token_data_ptr);
+    std::memcpy(token_data, kPlaceholderToken.data(), data_length);
+    token_data[data_length] = '\0';
+
+    if (auto xam = kernel_state()->GetKernelModule<XamModule>("xam.xex")) {
+      xam->TrackXNetBlock(token_address, XamModule::XNetBlockKind::kToken);
+    }
 
     *token_out_ptr = token_address;
-
-    const std::string mock_token = "MOCK_XBOX_STS_TOKEN";
-    const uint32_t mock_token_len = static_cast<uint32_t>(mock_token.size());
-
-    const uint32_t token_data_addrress =
-        kernel_memory()->SystemHeapAlloc(mock_token.size());
-
-    uint8_t* token_data =
-        kernel_memory()->TranslateVirtual<uint8_t*>(token_data_addrress);
-
-    std::memcpy(token_data, mock_token.data(), mock_token_len);
-
-    token_ptr->token_data_ptr = token_data_addrress;
-    token_ptr->length = mock_token_len;
+    length = data_length;
 
     return X_ERROR_SUCCESS;
   };
@@ -293,13 +367,18 @@ dword_result_t XamGetToken_entry(dword_t user_index, lpstring_t url_ptr,
 DECLARE_XAM_EXPORT1(XamGetToken, kNetworking, kStub);
 
 void XamFreeToken_entry(pointer_t<XAM_RELYING_PARTY_TOKEN> token_ptr) {
-  if (token_ptr) {
-    if (token_ptr->token_data_ptr) {
-      kernel_memory()->SystemHeapFree(token_ptr->token_data_ptr);
-    }
-
-    kernel_memory()->SystemHeapFree(token_ptr.guest_address());
+  if (!token_ptr) {
+    return;
   }
+  const uint32_t token_addr = token_ptr.guest_address();
+  if (auto xam = kernel_state()->GetKernelModule<XamModule>("xam.xex")) {
+    if (!xam->UntrackXNetBlock(token_addr, XamModule::XNetBlockKind::kToken)) {
+      XELOGW("XamFreeToken: ignoring untracked/already-freed token {:08X}",
+             token_addr);
+      return;
+    }
+  }
+  kernel_memory()->SystemHeapFree(token_addr);
 }
 DECLARE_XAM_EXPORT1(XamFreeToken, kNetworking, kImplemented);
 
@@ -907,7 +986,38 @@ dword_result_t NetDll_XNetXnAddrToInAddr_entry(dword_t caller,
   }
 
   if (mode == NETWORK_MODE::XBOXLIVE) {
-    in_addr->s_addr = xn_addr->inaOnline.s_addr;
+    uint32_t self_pub_net = 0;
+    uint32_t self_lan_net = 0;
+    if (kernel_state() && kernel_state()->GetXboxLiveAPI()) {
+      self_pub_net =
+          kernel_state()->GetXboxLiveAPI()->OnlineIP().sin_addr.s_addr;
+      if (self_pub_net == 0) {
+        const std::string resolved_pub =
+            kernel_state()->GetXboxLiveAPI()->ResolvePublicIpString();
+        ::in_addr parsed = {};
+        if (inet_pton(AF_INET, resolved_pub.c_str(), &parsed) == 1) {
+          self_pub_net = parsed.s_addr;
+        }
+      }
+    }
+    if (const std::optional<::in_addr> iface = GetBoundInterfaceAddress()) {
+      self_lan_net = iface->s_addr;
+    }
+
+    if (net::ShouldPreferLanHairpinIp(ntohl(self_pub_net),
+                                      ntohl(xn_addr->inaOnline.s_addr),
+                                      ntohl(self_lan_net),
+                                      ntohl(xn_addr->ina.s_addr))) {
+      in_addr->s_addr = xn_addr->ina.s_addr;
+    } else {
+      in_addr->s_addr = xn_addr->inaOnline.s_addr;
+    }
+  }
+
+  if (in_addr->s_addr != 0) {
+    XLiveAPI::CachePeerXnAddr(in_addr->s_addr,
+                              MacAddress(xn_addr->abEnet).to_uint64(),
+                              xid ? XNKIDtoUint64(xid) : 0);
   }
 
   return X_ERROR_SUCCESS;
@@ -1124,6 +1234,10 @@ dword_result_t NetDll_XNetDnsLookup_entry(dword_t caller, lpstring_t host,
     *dns_ptr = 0;
     return X_WSA_ERROR::X_WSAENOBUFS;
   }
+  kernel_memory()->Zero(dns_address, sizeof(XNDNS));
+  if (auto xam = kernel_state()->GetKernelModule<XamModule>("xam.xex")) {
+    xam->TrackXNetBlock(dns_address, XamModule::XNetBlockKind::kDns);
+  }
   XNDNS* dns = kernel_memory()->TranslateVirtual<XNDNS*>(dns_address);
 
   *dns_ptr = dns_address;
@@ -1229,22 +1343,23 @@ dword_result_t NetDll_XNetDnsRelease_entry(dword_t caller,
     return X_WSA_ERROR::X_WSAEINVAL;
   }
 
-  const uint32_t dns_address =
-      kernel_state()->memory()->HostToGuestVirtual(std::to_address(dns_ptr));
+  const uint32_t dns_address = dns_ptr.guest_address();
+  auto xam = kernel_state()->GetKernelModule<XamModule>("xam.xex");
+  const bool tracked =
+      xam && xam->UntrackXNetBlock(dns_address, XamModule::XNetBlockKind::kDns);
 
   std::unique_lock lock(dns_lookup_mutex);
-
-  if (!dns_lookup_threads.contains(dns_address)) {
-    XELOGI("XNetDnsRelease: DNS already released {:08X}",
-           dns_ptr.guest_address());
+  const auto thread_it = dns_lookup_threads.find(dns_address);
+  if (thread_it != dns_lookup_threads.end()) {
+    thread_it->second.request_stop();
+    dns_lookup_threads.erase(thread_it);
+  } else if (!tracked) {
+    XELOGI("XNetDnsRelease: ignoring untracked/already-released DNS {:08X}",
+           dns_address);
     return X_ERROR_SUCCESS;
   }
 
-  dns_lookup_threads.at(dns_address).request_stop();
-
-  kernel_memory()->SystemHeapFree(dns_ptr.guest_address());
-
-  dns_lookup_threads.erase(dns_address);
+  kernel_memory()->SystemHeapFree(dns_address);
 
   return X_ERROR_SUCCESS;
 }
@@ -1261,6 +1376,14 @@ dword_result_t NetDll_XNetQosServiceLookup_entry(dword_t caller, dword_t flags,
   }
 
   const uint32_t qos_address = kernel_memory()->SystemHeapAlloc(sizeof(XNQOS));
+  if (!qos_address) {
+    *qos_ptr = 0;
+    return X_WSA_ERROR::X_WSAENOBUFS;
+  }
+  kernel_memory()->Zero(qos_address, sizeof(XNQOS));
+  if (auto xam = kernel_state()->GetKernelModule<XamModule>("xam.xex")) {
+    xam->TrackXNetBlock(qos_address, XamModule::XNetBlockKind::kQos);
+  }
   XNQOS* qos = kernel_memory()->TranslateVirtual<XNQOS*>(qos_address);
 
   *qos_ptr = qos_address;
@@ -1321,26 +1444,34 @@ dword_result_t NetDll_XNetQosRelease_entry(dword_t caller,
     return X_WSA_ERROR::X_WSAEINVAL;
   }
 
+  const uint32_t qos_address = qos_ptr.guest_address();
+  auto xam = kernel_state()->GetKernelModule<XamModule>("xam.xex");
+  const bool tracked =
+      xam && xam->UntrackXNetBlock(qos_address, XamModule::XNetBlockKind::kQos);
+  if (xam && !tracked) {
+    XELOGI("XNetQosRelease: ignoring untracked/already-released QoS {:08X}",
+           qos_address);
+    return X_ERROR_SUCCESS;
+  }
+
   {
     std::lock_guard<std::mutex> sl_lock(qos_mutex);
-    if (qos_lookups.erase(qos_ptr.guest_address()) > 0) {
-      kernel_memory()->SystemHeapFree(qos_ptr.guest_address());
+    if (qos_lookups.erase(qos_address) > 0) {
+      kernel_memory()->SystemHeapFree(qos_address);
       return X_ERROR_SUCCESS;
     }
   }
 
-  const uint32_t qos_address =
-      kernel_state()->memory()->HostToGuestVirtual(std::to_address(qos_ptr));
-
   std::unique_lock lock(qos_lookup_mutex);
 
-  if (!qos_lookup_threads.contains(qos_address)) {
-    XELOGI("XNetQosRelease: QoS already released {:08X}",
-           qos_ptr.guest_address());
+  const auto thread_it = qos_lookup_threads.find(qos_address);
+  if (thread_it != qos_lookup_threads.end()) {
+    thread_it->second.request_stop();
+    qos_lookup_threads.erase(thread_it);
+  } else if (!tracked) {
+    XELOGI("XNetQosRelease: QoS already released {:08X}", qos_address);
     return X_ERROR_SUCCESS;
   }
-
-  qos_lookup_threads.at(qos_address).request_stop();
 
   for (uint32_t i = 0; i < qos_ptr->count; i++) {
     const XNQOSINFO& qos_info = qos_ptr->info[i];
@@ -1350,9 +1481,7 @@ dword_result_t NetDll_XNetQosRelease_entry(dword_t caller,
     }
   }
 
-  kernel_memory()->SystemHeapFree(qos_ptr.guest_address());
-
-  qos_lookup_threads.erase(qos_address);
+  kernel_memory()->SystemHeapFree(qos_address);
 
   return X_ERROR_SUCCESS;
 }
@@ -1477,6 +1606,9 @@ dword_result_t NetDll_XNetQosLookup_entry(
       return X_WSA_ERROR::X_WSAEFAULT;
     }
     kernel_memory()->Zero(qos_guest, size);
+    if (auto xam = kernel_state()->GetKernelModule<XamModule>("xam.xex")) {
+      xam->TrackXNetBlock(qos_guest, XamModule::XNetBlockKind::kQos);
+    }
     auto qos = kernel_memory()->TranslateVirtual<XNQOS*>(qos_guest);
     qos->count = count;
     qos->count_pending = consoles;
@@ -1647,6 +1779,14 @@ dword_result_t NetDll_XNetQosLookup_entry(
 
   const uint32_t size = sizeof(XNQOS) + (sizeof(XNQOSINFO) * count);
   const uint32_t qos_address = kernel_memory()->SystemHeapAlloc(size);
+  if (!qos_address) {
+    *qos_ptr = 0;
+    return X_WSA_ERROR::X_WSAENOBUFS;
+  }
+  kernel_memory()->Zero(qos_address, size);
+  if (auto xam = kernel_state()->GetKernelModule<XamModule>("xam.xex")) {
+    xam->TrackXNetBlock(qos_address, XamModule::XNetBlockKind::kQos);
+  }
   XNQOS* qos = kernel_memory()->TranslateVirtual<XNQOS*>(qos_address);
 
   *qos_ptr = qos_address;
@@ -1716,7 +1856,7 @@ dword_result_t NetDll_XNetQosLookup_entry(
     }
 
     // If COMPLETE or TARGET_CONTACTED flag is then set event.
-    if (qos->count > 0) {
+    if (qos->count > 0 && event_handle) {
       xboxkrnl::xeNtSetEvent(event_handle, nullptr);
     }
   };
@@ -1817,12 +1957,8 @@ dword_result_t XamGetServiceEndpoint_entry(
 }
 DECLARE_XAM_EXPORT1(XamGetServiceEndpoint, kNetworking, kSketchy);
 
-static std::mutex xauth_mutex_;
-static uint32_t xauth_ref_count_ = 0;
-static uint32_t xauth_title_buffer_ptr_ = 0;
-
 dword_result_t XampXAuthStartup_entry(pointer_t<XAMP_XAUTH_SETTINGS> settings) {
-  if (settings->SizeOfStruct != kXAuthSettingsSize) {
+  if (!settings || settings->SizeOfStruct != kXAuthSettingsSize) {
     return 0x80158401;
   }
 
@@ -1880,20 +2016,18 @@ DECLARE_XAM_EXPORT1(XampXAuthGetTitleBuffer, kNetworking, kStub);
 
 dword_result_t NetDll_XHttpStartup_entry(dword_t caller, dword_t reserved,
                                          dword_t reserved_ptr) {
-  // Console returns 1 even without network access
-
-  if (kernel_state()->emulator()->title_id() == kDashboardID ||
-      kernel_state()->emulator()->title_id() == kAvatarEditorID) {
-    return 1;
-  }
-
-  // We're suppose to set error code if we fail function
-  // XThread::SetLastError(XHTTP_ERROR_CONNECTION_ERROR);
-  return cvars::xhttp;
+  // The console starts XHttp without a network too. A title may treat a failure
+  // here as fatal: EA's DirtySock tears its network down and FIFA 17-19 then
+  // crash on purpose (#242). Offline shows later, when XHttpConnect fails.
+  XThread::SetLastError(X_ERROR_SUCCESS);
+  return 1;
 }
 DECLARE_XAM_EXPORT1(NetDll_XHttpStartup, kNetworking, kStub);
 
-void NetDll_XHttpShutdown_entry(dword_t caller) {}
+dword_result_t NetDll_XHttpShutdown_entry(dword_t caller) {
+  XThread::SetLastError(X_ERROR_SUCCESS);
+  return 1;
+}
 DECLARE_XAM_EXPORT1(NetDll_XHttpShutdown, kNetworking, kStub);
 
 dword_result_t NetDll_XHttpCrackUrl_entry(
@@ -2385,12 +2519,6 @@ dword_result_t NetDll_bind_entry(dword_t caller, dword_t socket_handle,
     return -1;
   }
 
-  const auto network_adapter =
-      kernel_state()->emulator()->GetNetworkAdapterManager();
-
-  const std::string local_ip =
-      network_adapter->GetSelectedAdapterLocalIPString();
-
   int status = socket->Bind(name, namelen);
   if (status == X_SOCKET_ERROR) {
     XThread::SetLastError(socket->XWSAGetLastError());
@@ -2399,18 +2527,7 @@ dword_result_t NetDll_bind_entry(dword_t caller, dword_t socket_handle,
     return -1;
   }
 
-  uint16_t upnp_internal_port = socket->host_bound_port();
-  if (cvars::upnp && name) {
-    const uint16_t mapped_internal_port =
-        kernel_state()->GetXboxLiveAPI()->GetMappedBindPort(name->address_port);
-    if (mapped_internal_port) {
-      upnp_internal_port = mapped_internal_port;
-      net::NatTraversalService::Instance().EnsureUpnpMappingAsync(
-          upnp_internal_port, local_ip, "", socket->GetUPnPProtocol());
-    }
-  }
-
-  XELOGNET("Bind port {}", upnp_internal_port);
+  XELOGNET("Bind port {}", socket->host_bound_port());
 
   return 0;
 }

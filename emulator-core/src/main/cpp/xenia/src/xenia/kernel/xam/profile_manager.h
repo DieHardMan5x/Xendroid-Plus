@@ -120,11 +120,15 @@ class ProfileManager {
   bool DismountProfile(const uint64_t xuid);
   bool DismountProfile(const std::string_view mount_path);
 
+  // Without |persist| it's only for this session: a relaunch of the title in
+  // this process keeps it, and the config file isn't written.
   void Login(const uint64_t xuid, const uint8_t user_index = XUserIndexAny,
-             bool notify = true);
+             bool notify = true, bool persist = true);
   void LogoutMultiple(const std::map<uint8_t, uint64_t>& profiles);
-  void Logout(const uint8_t user_index, bool notify = true);
-  void LoginMultiple(const std::map<uint8_t, uint64_t>& profiles);
+  void Logout(const uint8_t user_index, bool notify = true,
+              bool persist = true);
+  void LoginMultiple(const std::map<uint8_t, uint64_t>& profiles,
+                     bool persist = true);
 
   bool LoadAccount(const uint64_t xuid);
 
@@ -179,7 +183,7 @@ class ProfileManager {
   uint64_t GenerateXuidOnline() const { return GenerateOnlineXuid(); }
 
  private:
-  void UpdateConfig(const uint64_t xuid, const uint8_t slot);
+  void UpdateConfig(const uint64_t xuid, const uint8_t slot, bool persist);
   bool CreateAccount(const uint64_t xuid, const std::string gamertag,
                      uint32_t reserved_flags = 0);
   bool CreateAccount(const uint64_t xuid, const X_XAMACCOUNTINFO* account);

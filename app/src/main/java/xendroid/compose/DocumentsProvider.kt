@@ -71,9 +71,11 @@ class DocumentsProvider : android.provider.DocumentsProvider() {
                 parentDocumentId.startsWith(GAME) -> games.entries(titleOf(parentDocumentId)).forEach { entry ->
                     when (entry.kind) {
                         GameDataView.Kind.PROFILE_DATA ->
-                            include(cursor, entry.file, readOnly, context!!.getString(R.string.ud_profile_data, entry.owner), gathering = true)
+                            include(cursor, entry.file, readOnly, context!!.getString(
+                                if (entry.memoryUnit) R.string.ud_mu_profile_data else R.string.ud_profile_data, entry.owner), gathering = true)
                         GameDataView.Kind.CONSOLE_DATA ->
-                            include(cursor, entry.file, readOnly, context!!.getString(R.string.ud_console_data), gathering = true)
+                            include(cursor, entry.file, readOnly, context!!.getString(
+                                if (entry.memoryUnit) R.string.ud_mu_console_data else R.string.ud_console_data), gathering = true)
                         else -> include(cursor, entry.file, readOnly)
                     }
                 }

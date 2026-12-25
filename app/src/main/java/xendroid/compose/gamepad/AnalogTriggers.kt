@@ -94,18 +94,16 @@ object AnalogTriggers {
 
     /** Reads normalized [PadAxes] from a joystick [MotionEvent], inspecting its [InputDevice] ranges when available. */
     fun readPadAxes(event: MotionEvent): PadAxes {
-        val device = event.device
-        val ranges = if (device == null) {
-            emptyMap()
-        } else {
-            buildMap(INSPECTED_AXES.size) {
-                for (a in INSPECTED_AXES) {
-                    val r = device.getMotionRange(a, event.source) ?: device.getMotionRange(a)
-                    if (r != null) put(a, AxisRange(r.min, r.max))
-                }
-            }
-        }
+        val ranges = event.device?.let { rangesOf(it, event.source) }.orEmpty()
         return resolvePadAxes(ranges) { event.getAxisValue(it) }
+    }
+
+    /** The bounds of the stick and trigger axes [device] has. */
+    fun rangesOf(device: InputDevice, source: Int): Map<Int, AxisRange> = buildMap(INSPECTED_AXES.size) {
+        for (a in INSPECTED_AXES) {
+            val r = device.getMotionRange(a, source) ?: device.getMotionRange(a)
+            if (r != null) put(a, AxisRange(r.min, r.max))
+        }
     }
 
     /** A trigger's travel, 0..1, as the guest's trigger byte. */

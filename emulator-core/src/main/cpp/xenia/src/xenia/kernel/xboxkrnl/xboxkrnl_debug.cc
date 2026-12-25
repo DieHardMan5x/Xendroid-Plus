@@ -978,8 +978,9 @@ namespace {
           "The guest has crashed.\n\nPC: 0x{:08X}\n{}\n\n"
           "The faulting thread has been suspended.",
           pc, fault);
-      display_window->app_context().CallInUIThreadSynchronous(
-          [imgui_drawer, &dlg_msg]() {
+      // Not waited for: the UI may be waiting for this thread (plugin launch).
+      display_window->app_context().CallInUIThread(
+          [imgui_drawer, dlg_msg = std::move(dlg_msg)]() {
             xe::ui::ImGuiDialog::ShowMessageBox(imgui_drawer, "Uh-oh!",
                                                 dlg_msg);
           });
@@ -2025,8 +2026,8 @@ void KeBugCheckEx_entry(dword_t code, dword_t param1, dword_t param2,
         "The guest kernel has crashed (KeBugCheck).\n\n{}\n\n"
         "The faulting thread has been suspended.",
         msg);
-    display_window->app_context().CallInUIThreadSynchronous(
-        [imgui_drawer, &dlg_msg]() {
+    display_window->app_context().CallInUIThread(
+        [imgui_drawer, dlg_msg = std::move(dlg_msg)]() {
           xe::ui::ImGuiDialog::ShowMessageBox(imgui_drawer,
                                               "Guest Kernel Crash", dlg_msg);
         });

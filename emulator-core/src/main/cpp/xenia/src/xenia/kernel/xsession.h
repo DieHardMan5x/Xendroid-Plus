@@ -10,6 +10,11 @@
 #ifndef XENIA_KERNEL_XSESSION_H_
 #define XENIA_KERNEL_XSESSION_H_
 
+#include <mutex>
+#include <optional>
+#include <span>
+#include <vector>
+
 #include "xenia/base/byte_order.h"
 #include "xenia/kernel/json/session_object_json.h"
 #include "xenia/kernel/util/xlast.h"
@@ -139,11 +144,11 @@ class XSession : public XObject {
                                  XGI_SESSION_SEARCH_BYID* search_data);
   static X_RESULT GetSessionByIDs(KernelState* kernel_state,
                                   XGI_SESSION_SEARCH_BYIDS* search_data);
-  static X_RESULT GetSessionByIDs(KernelState* kernel_state,
-                                  XNKID* session_ids_ptr,
-                                  uint32_t num_session_ids,
-                                  uint32_t search_results_ptr,
-                                  uint32_t results_buffer_size);
+  static X_RESULT GetSessionByIDs(
+      KernelState* kernel_state, XNKID* session_ids_ptr,
+      uint32_t num_session_ids, uint32_t search_results_ptr,
+      uint32_t results_buffer_size,
+      std::optional<uint32_t> proc_index = std::nullopt);
 
   bool IsOfflineSession() const {
     return kernel::IsOfflineSession(
@@ -231,12 +236,14 @@ class XSession : public XObject {
 
   // Cache latest properties sent to backend
   void CacheLiveProperties(std::vector<xam::Property> properties) {
-    live_properties_ = properties;
-  };
+    std::lock_guard<std::mutex> lock(live_properties_mutex_);
+    live_properties_ = std::move(properties);
+  }
 
   std::vector<xam::Property> GetCachedLiveProperties() {
+    std::lock_guard<std::mutex> lock(live_properties_mutex_);
     return live_properties_;
-  };
+  }
 
  private:
   void PrintSessionDetails();
@@ -261,6 +268,11 @@ class XSession : public XObject {
 
   void UpdateGameMode();
 
+  // False if |free_space| can't hold what |result| would point at.
+  static bool WriteSearchResultProperties(
+      KernelState* kernel_state, const std::vector<xam::Property>& properties,
+      std::span<uint8_t>* free_space, XSESSION_SEARCHRESULT* result);
+
   static void FillSessionSearchResult(const SessionObjectJSON session_info,
                                       XSESSION_SEARCHRESULT* result);
 
@@ -268,6 +280,7 @@ class XSession : public XObject {
 
   uint64_t owner_xuid_ = 0;
 
+  mutable std::mutex live_properties_mutex_;
   std::vector<xam::Property> live_properties_;
 
   // uint64_t migrated_session_id_;

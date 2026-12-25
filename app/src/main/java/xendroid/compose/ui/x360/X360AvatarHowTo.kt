@@ -54,6 +54,11 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -206,7 +211,7 @@ private fun HowToPage(onClose: () -> Unit) {
                                     )
                                 }
                                 Text(
-                                    step, style = x360Style(m.px(17f).coerceAtLeast(11.dp)), color = X360Colors.ink,
+                                    step, style = x360Style(m.px(17f).coerceAtLeast(11.dp), maxScale = X360_LIST_FONT_SCALE), color = X360Colors.ink,
                                     modifier = Modifier.weight(1f),
                                 )
                             }
@@ -215,7 +220,7 @@ private fun HowToPage(onClose: () -> Unit) {
                         Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).background(Color.White)) {
                             Box(Modifier.width(m.px(5f).coerceAtLeast(3.dp)).fillMaxHeight().background(X360Colors.green))
                             Text(
-                                stringResource(R.string.x360_howto_note), style = x360Style(m.px(15f).coerceAtLeast(10.dp)),
+                                stringResource(R.string.x360_howto_note), style = x360Style(m.px(15f).coerceAtLeast(10.dp), maxScale = X360_LIST_FONT_SCALE),
                                 color = X360Colors.inkSoft, modifier = Modifier.padding(m.px(12f)),
                             )
                         }
@@ -277,7 +282,7 @@ internal fun X360PageButton(m: X360Metrics, label: String, focused: Boolean, ena
                 if (focused) m.px(3f).coerceAtLeast(2.dp) else 1.dp,
                 if (focused) Color.White else Color(0x40000000),
             )
-            .x360Tap { if (enabled) onClick() }
+            .x360Tap(enabled) { if (enabled) onClick() }
             .padding(horizontal = m.px(24f)),
         contentAlignment = Alignment.Center,
     ) {
@@ -288,7 +293,11 @@ internal fun X360PageButton(m: X360Metrics, label: String, focused: Boolean, ena
     }
 }
 
-internal fun Modifier.x360Tap(onClick: () -> Unit): Modifier = pointerInput(onClick) { detectTapGestures { onClick() } }
+/** A tap with no ripple, as the console had none, and a button by name for a screen reader. */
+internal fun Modifier.x360Tap(enabled: Boolean = true, tap: () -> Unit): Modifier = semantics(mergeDescendants = true) {
+    role = Role.Button
+    if (enabled) onClick { tap(); true } else disabled()
+}.pointerInput(tap) { detectTapGestures { tap() } }
 
 /** A slim bar down the right edge: a grey track and a green thumb, where the page runs on past what is in sight. */
 private fun Modifier.greenScrollbar(state: ScrollState, width: Dp): Modifier = drawWithContent {

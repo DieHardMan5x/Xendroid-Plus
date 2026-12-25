@@ -117,18 +117,18 @@ internal object X360SignInTimeline {
  * The console placed its notice at the bottom centre; none of its art is used. [onDone] when it has gone. Takes no input.
  */
 @Composable
-internal fun X360SignIn(name: String, onDone: () -> Unit) {
+internal fun X360SignIn(name: String, onDone: () -> Unit, liveReady: Boolean? = rememberX360LiveReady()) {
     BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.displayCutout)) {
         val m = remember(maxWidth, maxHeight) { X360Metrics.of(maxWidth, maxHeight) }
-        SignInPill(m, name, onDone)
+        SignInPill(m, name, liveReady, onDone)
     }
 }
 
 @Composable
-private fun BoxScope.SignInPill(m: X360Metrics, name: String, onDone: () -> Unit) {
+private fun BoxScope.SignInPill(m: X360Metrics, name: String, liveReady: Boolean?, onDone: () -> Unit) {
     val clock = remember { Animatable(0f) }
     val sound = LocalX360Sound.current
-    val text = stringResource(R.string.x360_signed_in, name)
+    val text = stringResource(if (liveReady == true) R.string.live_profile_signed_in else R.string.x360_signed_in, name)
     LaunchedEffect(Unit) {
         clock.animateTo(X360SignInTimeline.TOTAL_MS, tween(X360SignInTimeline.TOTAL_MS.toInt(), easing = LinearEasing))
         onDone()
@@ -163,7 +163,8 @@ private fun BoxScope.SignInPill(m: X360Metrics, name: String, onDone: () -> Unit
             }
             .semantics {
                 liveRegion = LiveRegionMode.Polite
-                contentDescription = text
+                // Said once: not before it is known which of the two notices this is.
+                if (liveReady != null) contentDescription = text
             },
     ) {
         // The pill is as wide as the ring when closed and opens out from the middle, its contents kept to the left and

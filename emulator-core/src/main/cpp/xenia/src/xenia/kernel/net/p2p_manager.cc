@@ -19,6 +19,7 @@
 
 #include "xenia/base/logging.h"
 #include "xenia/kernel/net/nat_traversal.h"
+#include "xenia/kernel/net/p2p_round_trip.h"
 #include "xenia/kernel/net/stun_probe.h"
 
 #ifdef _WIN32
@@ -208,6 +209,13 @@ std::string FormatVirtualIp(uint32_t ip) {
          std::to_string((ip >> 8) & 0xFF) + "." + std::to_string(ip & 0xFF);
 }
 
+uint64_t NowMicroseconds() {
+  return static_cast<uint64_t>(
+      std::chrono::duration_cast<std::chrono::microseconds>(
+          std::chrono::steady_clock::now().time_since_epoch())
+          .count());
+}
+
 P2pPeerState MapJuiceState(juice_state_t st) {
   switch (st) {
     case JUICE_STATE_GATHERING:
@@ -277,6 +285,7 @@ struct P2pManager::PeerSession
   bool answer_applied = false;
   std::string selected_local;
   std::string selected_remote;
+  P2pRoundTrip round_trip;
   std::atomic<uint64_t> bytes_sent{0};
   std::atomic<uint64_t> bytes_recv{0};
 };
@@ -1008,6 +1017,56 @@ void P2pManager::InjectLoopback(uint8_t flags, uint32_t src_ipv4,
          reinterpret_cast<const sockaddr*>(&dst), sizeof(dst));
 }
 
+void P2pManager::PingPeers() const {
+  if (!active_.load()) {
+    return;
+  }
+  std::vector<std::shared_ptr<PeerSession>> snapshot;
+  {
+    std::lock_guard<std::mutex> lock(peers_mutex_);
+    snapshot = peers_;
+  }
+  for (const auto& p : snapshot) {
+    const uint64_t now = NowMicroseconds();
+    {
+      std::lock_guard<std::mutex> sl(p->mutex);
+      if (p->state != P2pPeerState::Connected || !p->round_trip.TakeTurn(now)) {
+        continue;
+      }
+    }
+    uint8_t stamp[systemlink::p2p::kPingPayloadSize];
+    std::memcpy(stamp, &now, sizeof(stamp));
+    SendPing(*p, systemlink::p2p::kKindPing, stamp);
+  }
+}
+
+void P2pManager::SendPing(PeerSession& peer, uint8_t kind,
+                          const uint8_t* payload) {
+  const std::vector<uint8_t> pkt = systemlink::p2p::EncodeWirePacket(
+      kind, 0, 0, 0, payload, systemlink::p2p::kPingPayloadSize);
+  auto agent = peer.GetAgent();
+  if (agent && juice_send(agent.get(), reinterpret_cast<const char*>(pkt.data()),
+                          pkt.size()) == JUICE_ERR_SUCCESS) {
+    peer.bytes_sent.fetch_add(pkt.size(), std::memory_order_relaxed);
+  }
+}
+
+void P2pManager::HandlePing(PeerSession& peer,
+                            const systemlink::p2p::WirePacket& pkt) {
+  if (pkt.payload_len != systemlink::p2p::kPingPayloadSize) {
+    return;
+  }
+  if (pkt.kind == systemlink::p2p::kKindPing) {
+    SendPing(peer, systemlink::p2p::kKindPong, pkt.payload);
+    return;
+  }
+  uint64_t stamp;
+  std::memcpy(&stamp, pkt.payload, sizeof(stamp));
+  const uint64_t now = NowMicroseconds();
+  std::lock_guard<std::mutex> lk(peer.mutex);
+  peer.round_trip.OnPong(stamp, now);
+}
+
 void P2pManager::HandleReceivedWire(PeerSession* source_peer,
                                     const uint8_t* data, size_t size) {
   if (!source_peer || !active_.load()) {
@@ -1020,6 +1079,11 @@ void P2pManager::HandleReceivedWire(PeerSession* source_peer,
     return;
   }
   if (pkt.kind == systemlink::p2p::kKindHello) {
+    return;
+  }
+  if (pkt.kind == systemlink::p2p::kKindPing ||
+      pkt.kind == systemlink::p2p::kKindPong) {
+    HandlePing(*source_peer, pkt);
     return;
   }
 
@@ -1197,12 +1261,16 @@ std::vector<P2pPeerInfo> P2pManager::GetPeers() const {
     info.state = p->state;
     info.selected_local = p->selected_local;
     info.selected_remote = p->selected_remote;
+    if (p->state == P2pPeerState::Connected) {
+      info.rtt_ms = p->round_trip.Milliseconds(NowMicroseconds());
+    }
     out.push_back(std::move(info));
   }
   return out;
 }
 
 std::string P2pManager::GetStatusJson() const {
+  PingPeers();
   const auto peers = GetPeers();
   const std::string last_invite = LastGeneratedInvite();
   std::ostringstream ss;
@@ -1225,6 +1293,9 @@ std::string P2pManager::GetStatusJson() const {
     ss << "\"remote\":\"" << p.selected_remote << "\",";
     ss << "\"bytes_sent\":" << p.bytes_sent << ",";
     ss << "\"bytes_recv\":" << p.bytes_recv;
+    if (p.rtt_ms) {
+      ss << ",\"rtt_ms\":" << *p.rtt_ms;
+    }
     ss << "}";
   }
   ss << "]}";

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- #281: the game asked for a sign-in and a controller has no profile. pt-BR in values-pt-rBR. -->
+    <string name="signin_title">Who plays on controller %1$d?</string>
+    <string name="signin_text">The game asked for a profile. Your choice lasts until you close the game.</string>
+    <string name="signin_held">On controller %1$d now. Choosing it brings it here.</string>
+    <string name="signin_new_profile">New profile</string>
+    <string name="signin_name">Name of the new profile: 1–15 letters or digits, starting with a letter.</string>
+</resources>

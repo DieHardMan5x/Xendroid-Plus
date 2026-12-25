@@ -19,6 +19,7 @@
 #include "xenia/base/assert.h"
 #include "xenia/gpu/primitive_processor.h"
 #include "xenia/gpu/register_file.h"
+#include "xenia/gpu/resolve_accuracy_policy.h"
 #include "xenia/gpu/shader.h"
 #include "xenia/gpu/trace_writer.h"
 #include "xenia/gpu/xenos.h"
@@ -302,6 +303,10 @@ struct ViewportInfo {
   // Extent can be zero for an empty viewport - host APIs not supporting empty
   // viewports need to use an empty scissor rectangle.
   uint32_t xy_extent[2];
+  // Sub-pixel fractional origin offset in host pixels [0, scale) applied
+  // post-clip in VkViewport when viewportSubPixelBits >= 4 (has207/xenia-edge
+  // 96ae4318c); zero when disabled or when clipping is off.
+  float xy_offset_fraction[2];
   float z_min;
   float z_max;
   // The scale is applied before the offset (like using multiply-add).
@@ -329,6 +334,12 @@ struct GetViewportInfoArgs {
           // and a cached viewport has to match it. 3 bits fit max 7 scale.
           uint32_t draw_resolution_scale_x : 3;
           uint32_t draw_resolution_scale_y : 3;
+          // Apply fractional viewport origin in VkViewport (post-clip) when
+          // host viewportSubPixelBits >= 4 (has207/xenia-edge 96ae4318c).
+          uint32_t fractional_viewport_origin : 1;
+          xenos::MsaaSamples msaa_samples : xenos::kMsaaSamplesBits;
+          // The host rasterizes this draw at the Xenos sample positions.
+          uint32_t xenos_sample_positions : 1;
         };
         uint32_t packed_portions;
       };
@@ -374,7 +385,9 @@ struct GetViewportInfoArgs {
              bool _allow_reverse_z,
              reg::RB_DEPTHCONTROL _normalized_depth_control,
              bool _convert_z_to_float24, bool _full_float24_in_0_to_1,
-             bool _pixel_shader_writes_depth) {
+             bool _pixel_shader_writes_depth,
+             bool _fractional_viewport_origin = false,
+             bool _xenos_sample_positions = false) {
     packed_portions = 0;
     padding_set_to_0 = 0;  // important to zero this
     draw_resolution_scale_x = _draw_resolution_scale_x;
@@ -389,6 +402,8 @@ struct GetViewportInfoArgs {
     convert_z_to_float24 = _convert_z_to_float24;
     full_float24_in_0_to_1 = _full_float24_in_0_to_1;
     pixel_shader_writes_depth = _pixel_shader_writes_depth;
+    fractional_viewport_origin = _fractional_viewport_origin;
+    xenos_sample_positions = _xenos_sample_positions;
   }
 
   void SetupRegisterValues(const RegisterFile& regs) {
@@ -404,6 +419,7 @@ struct GetViewportInfoArgs {
     PA_CL_VPORT_ZOFFSET = regs.Get<float>(XE_GPU_REG_PA_CL_VPORT_ZOFFSET);
     pa_sc_window_offset = regs.Get<reg::PA_SC_WINDOW_OFFSET>();
     depth_format = regs.Get<reg::RB_DEPTH_INFO>().depth_format;
+    msaa_samples = regs.Get<reg::RB_SURFACE_INFO>().msaa_samples;
   }
   XE_FORCEINLINE
   bool operator==(const GetViewportInfoArgs& prev) const {
@@ -478,6 +494,21 @@ void GetScissor(const RegisterFile& XE_RESTRICT regs,
 // components even if they don't actually exist).
 uint32_t GetNormalizedColorMask(const RegisterFile& regs,
                                 uint32_t pixel_shader_writes_color_targets);
+
+// has207/xenia-edge cbefe2b6e: sound forward must-write analysis over pixel
+// shader microcode returning the 4-bit mask of color render targets guaranteed
+// to be written on every execution path.
+uint32_t ComputeColorTargetsWrittenOnEveryPath(const uint32_t* ucode_dwords,
+                                               size_t ucode_dword_count);
+
+// has207/xenia-edge cbefe2b6e: when two or more active color render targets
+// share the same EDRAM base address, keeps the latest (highest-index) target
+// guaranteed to be written on every pixel shader path, falling back to the
+// lowest-index target when none is unconditionally written (preserving 4D5307E6
+// conditional-MRT lighting draws).
+uint32_t ResolveAliasedColorRenderTargetsMask(
+    const RegisterFile& regs, uint32_t normalized_color_mask,
+    uint32_t writes_color_targets_on_every_path);
 
 // Never an identity conversion - can always write conditional move instructions
 // to shaders that will be no-ops for conversion from guest to host samples.
@@ -837,6 +868,26 @@ inline const char* GetMsaaSamplesString(xenos::MsaaSamples msaa_samples) {
     default:
       return "1x";
   }
+}
+
+// Determines whether a full EDRAM resolve needs the ACCURATE compute shader
+// variant (supporting signed/integer destination number formats and PWL gamma
+// decode) rather than the lean fast-format variant.
+inline constexpr bool DoesResolveNeedAccurateNumberFormatShader(
+    bool is_depth, xenos::ColorRenderTargetFormat source_format,
+    bool decode_pwl_gamma, xenos::SurfaceNumberFormat copy_dest_number,
+    int32_t exp_bias, bool force_accurate, bool auto_accurate) {
+  static_assert(uint32_t(xenos::ColorRenderTargetFormat::k_8_8_8_8_GAMMA) ==
+                kResolveAccuracyColorFormat8888Gamma);
+  static_assert(
+      uint32_t(xenos::SurfaceNumberFormat::kUnsignedRepeatingFraction) ==
+      kResolveAccuracyNumberUnsignedRepeatingFraction);
+  static_assert(uint32_t(xenos::SurfaceNumberFormat::kFloat) ==
+                kResolveAccuracyNumberFloat);
+  return DoesResolveNeedAccurateNumberFormatShaderRaw(
+      is_depth, static_cast<uint32_t>(source_format), decode_pwl_gamma,
+      static_cast<uint32_t>(copy_dest_number), exp_bias, force_accurate,
+      auto_accurate);
 }
 
 // Formats a debug marker string for resolve copy operations (EDRAM reads).

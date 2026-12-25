@@ -2,6 +2,7 @@
 
 package xendroid.compose.ui.ingame
 
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -42,7 +43,10 @@ import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.AlignmentLine
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.HorizontalAlignmentLine
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -57,6 +61,7 @@ import coil.request.CachePolicy
 import coil.request.ImageRequest
 import java.text.DateFormat
 import java.util.Date
+import kotlin.math.max
 import xendroid.compose.R
 import xendroid.compose.savestate.SaveStateBanner
 import xendroid.compose.savestate.SaveStateBusyKind
@@ -103,6 +108,8 @@ fun SaveStatesOverlay(
     onConfirm: () -> Unit,
     onClose: () -> Unit,
     onColumnsChanged: (Int) -> Unit,
+    /** Puts the game back as it was before the last load. */
+    onUndo: () -> Unit,
     modifier: Modifier = Modifier,
     /** The Xbox 360 Experience's Guide layout is up (the menu was opened as the Guide, not the side bar). */
     guide: Boolean = false,
@@ -118,10 +125,10 @@ fun SaveStatesOverlay(
     if (XdSkin.x360) {
         if (guide) SaveStatesGuide(
             state, controller, player, onSelectSlot, onSection, onSave, onLoad, onAskDelete, onCancelConfirm, onConfirm, onClose,
-            onColumnsChanged,
+            onColumnsChanged, onUndo,
         ) else SaveStatesMetro(
             state, menu, controller, onSelectSlot, onSection, onSave, onLoad, onAskDelete, onCancelConfirm, onConfirm, onClose,
-            onColumnsChanged,
+            onColumnsChanged, onUndo,
         )
         return
     }
@@ -208,7 +215,7 @@ fun SaveStatesOverlay(
                             .weight(1f)
                             .fillMaxWidth()
                             .verticalScrollFade(scrollState)
-                            .verticalScroll(scrollState),
+                            .verticalScrollAtChosenSlot(scrollState),
                         verticalArrangement = Arrangement.spacedBy(if (short) 8.dp else 10.dp),
                     ) {
                         val rows = state.slots.chunked(columns)
@@ -230,7 +237,7 @@ fun SaveStatesOverlay(
                                         modifier = Modifier
                                             .weight(1f)
                                             .then(
-                                                if (isSelected) Modifier.bringIntoViewRequester(selectedCardRequester)
+                                                if (isSelected) Modifier.chosenSlot().bringIntoViewRequester(selectedCardRequester)
                                                 else Modifier,
                                             ),
                                     )
@@ -251,6 +258,7 @@ fun SaveStatesOverlay(
                     onLoad = onLoad,
                     onSection = onSection,
                     onAskDelete = onAskDelete,
+                    onUndo = onUndo,
                     onClose = onClose,
                 )
             }
@@ -269,6 +277,36 @@ fun SaveStatesOverlay(
                 SaveStateBusyOverlay(busy = busy)
             }
         }
+    }
+}
+
+/** Where the chosen slot ends inside the scrolled list. */
+private val ChosenSlotBottom = HorizontalAlignmentLine(::max)
+
+/** Marks the chosen slot for [verticalScrollAtChosenSlot]. */
+internal fun Modifier.chosenSlot(): Modifier = layout { measurable, constraints ->
+    val placeable = measurable.measure(constraints)
+    layout(placeable.width, placeable.height, mapOf(ChosenSlotBottom to placeable.height)) { placeable.place(0, 0) }
+}
+
+/** A [verticalScroll] that is already at the [chosenSlot] when first drawn, with no scroll run after that frame. */
+@Composable
+internal fun Modifier.verticalScrollAtChosenSlot(scroll: ScrollState): Modifier {
+    val viewport = remember(scroll) { IntArray(1) }
+    val opened = remember(scroll) { BooleanArray(1) }
+    return layout { measurable, constraints ->
+        viewport[0] = constraints.maxHeight
+        val placeable = measurable.measure(constraints)
+        layout(placeable.width, placeable.height) { placeable.place(0, 0) }
+    }.verticalScroll(scroll).layout { measurable, constraints ->
+        val placeable = measurable.measure(constraints)
+        val bottom = placeable[ChosenSlotBottom]
+        if (!opened[0] && bottom != AlignmentLine.Unspecified) {
+            opened[0] = true
+            // The list is measured before it is placed, so the first placement already uses this offset.
+            scroll.dispatchRawDelta((bottom - viewport[0] - scroll.value).toFloat())
+        }
+        layout(placeable.width, placeable.height) { placeable.place(0, 0) }
     }
 }
 
@@ -351,17 +389,17 @@ private fun SaveStatesGuardBanner(status: SaveStateOpStatus) {
         Modifier
             .fillMaxWidth()
             .clip(shape)
-            .background(c.warn.copy(alpha = 0.14f))
+            .background(c.warnTone.ground)
             .border(1.dp, c.warn.copy(alpha = 0.6f), shape)
             .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Icon(XdIcons.warn, null, Modifier.size(16.dp), tint = c.warn)
+        Icon(XdIcons.warn, null, Modifier.size(16.dp), tint = c.warnTone.ink)
         Text(
             text = stringResource(SaveStateStatusMapper.errorMessageRes(status)),
             style = XdText.note,
-            color = c.warn,
+            color = c.warnTone.ink,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
@@ -372,9 +410,9 @@ private fun SaveStatesGuardBanner(status: SaveStateOpStatus) {
 private fun SaveStatesFeedbackBanner(banner: SaveStateBanner) {
     val c = Xd.colors
     val shape = RoundedCornerShape(12.dp)
-    val bg = if (banner.isError) c.nothing.copy(alpha = 0.16f) else c.ok.copy(alpha = 0.14f)
+    val tone = if (banner.isError) c.errorTone else c.okTone
     val border = if (banner.isError) c.nothing.copy(alpha = 0.55f) else c.ok.copy(alpha = 0.55f)
-    val fg = if (banner.isError) c.errText else c.ok
+    val fg = tone.ink
     val icon = if (banner.isError) XdIcons.alert else XdIcons.checkCircle
     val message = if (banner.arg != null) {
         stringResource(banner.messageRes, banner.arg)
@@ -385,7 +423,7 @@ private fun SaveStatesFeedbackBanner(banner: SaveStateBanner) {
         Modifier
             .fillMaxWidth()
             .clip(shape)
-            .background(bg)
+            .background(tone.ground)
             .border(1.dp, border, shape)
             .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -421,9 +459,11 @@ private fun SaveStateSlotCard(
     Column(
         modifier
             .semantics(mergeDescendants = true) { this.selected = selected }
-            .clip(shape)
-            .background(bg)
+            // Fill and edge stay outside the clip's layer: a phone has shown these cards without both, and then a
+            // controller player cannot tell where they are.
+            .background(bg, shape)
             .border(borderWidth, borderColor, shape)
+            .clip(shape)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .alpha(if (dim) 0.5f else if (enabled) 1f else 0.7f)
             .padding(if (compact) 6.dp else 8.dp),
@@ -595,6 +635,7 @@ private fun SaveStatesActionBar(
     onLoad: () -> Unit,
     onSection: (SaveStatesSection) -> Unit,
     onAskDelete: () -> Unit,
+    onUndo: () -> Unit,
     onClose: () -> Unit,
 ) {
     val buttonSize = if (short) XdButtonSize.SM else XdButtonSize.MD
@@ -614,6 +655,14 @@ private fun SaveStatesActionBar(
                     icon = XdIcons.play,
                     enabled = state.canLoadSelected,
                     modifier = Modifier.weight(1f),
+                )
+                if (state.hasUndo) XdButton(
+                    text = stringResource(R.string.savestate_action_undo),
+                    onClick = onUndo,
+                    kind = XdButtonKind.SECONDARY,
+                    size = buttonSize,
+                    icon = XdIcons.reset,
+                    enabled = state.canUndoLoad,
                 )
             } else {
                 XdButton(
@@ -647,6 +696,7 @@ private fun SaveStatesActionBar(
                 } else {
                     if (loading) {
                         if (state.canLoadSelected) add(XdHint(confirmGlyph, stringResource(R.string.savestate_hint_load), onLoad))
+                        if (state.canUndoLoad) add(XdHint("Y", stringResource(R.string.savestate_action_undo), onUndo))
                     } else {
                         if (state.canSaveSelected) add(XdHint(confirmGlyph, stringResource(R.string.savestate_hint_save), onSave))
                         if (state.canDeleteSelected) add(XdHint("X", stringResource(R.string.savestate_hint_delete), onAskDelete))

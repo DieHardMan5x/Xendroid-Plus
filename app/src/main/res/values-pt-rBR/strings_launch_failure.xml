@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Why a game did not open: one sentence and one fix per known cause (LaunchFailureScreen). -->
+    <string name="launch_fail_stock_adreno">O driver de GPU do próprio aparelho pode ser o problema.</string>
+    <string name="launch_fail_custom_driver">O driver de GPU instalado pode ser o problema.</string>
+    <string name="launch_fail_high_resolution">A resolução maior pode pedir mais memória do que o aparelho tem.</string>
+    <string name="launch_fail_shader_cache">O cache de shaders salvo pode estar danificado ou ser de outro driver.</string>
+    <string name="launch_fail_patches">Um patch ativo pode estar impedindo o jogo de abrir.</string>
+    <string name="launch_fail_overrides">Os ajustes deste jogo são diferentes do perfil recomendado.</string>
+    <string name="launch_fail_use_turnip">Usar o Turnip instalado</string>
+    <string name="launch_fail_open_drivers">Abrir Drivers</string>
+    <string name="launch_fail_one_x">Tentar em 1x</string>
+    <string name="launch_fail_restore">Restaurar ajustes recomendados</string>
+    <string name="launch_fail_no_patches">Tentar sem patches</string>
+    <string name="launch_fail_once_note">Estas correções valem só na próxima abertura. Seus ajustes não mudam.</string>
+    <string name="launch_fail_restore_note">A restauração guarda uma cópia; dá para desfazer nos ajustes do jogo.</string>
+    <string name="launch_fail_show_log">Ver as últimas linhas</string>
+    <string name="launch_fail_hide_log">Ocultar as últimas linhas</string>
+
+    <string name="xd_fail_clear_shader_cache">Limpar shader cache (%1$s) e tentar</string>
+</resources>

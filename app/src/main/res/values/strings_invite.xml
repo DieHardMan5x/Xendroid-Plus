@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The sheet for a xendroid://join invite. pt-BR in values-pt-rBR. -->
+    <string name="invite_title">Multiplayer invite</string>
+    <string name="invite_connect_current">Connect in current match</string>
+    <string name="invite_join_play">Join and play</string>
+    <string name="invite_open_hub">Open in Multiplayer hub</string>
+    <string name="invite_configure">Set up in hub</string>
+    <string name="invite_row_invite">Invite</string>
+    <string name="invite_row_server">Server</string>
+    <string name="invite_kind_offer">P2P invite</string>
+    <string name="invite_kind_answer">P2P answer</string>
+    <string name="invite_kind_room">Room %1$s</string>
+    <string name="invite_kind_relay">Relay room %1$s</string>
+    <string name="invite_checking">Checking your library and the open game…</string>
+    <string name="invite_same_game">This game is already open. It stays open.</string>
+    <string name="invite_replaces">The match open now will be closed.</string>
+    <string name="invite_relay_restart">A relay room only applies when the game starts.</string>
+    <string name="invite_patches_off">Turn off patches for this session</string>
+    <string name="invite_patches_why">These may cause desync: %1$s</string>
+    <string name="invite_running_patches">Patches on in this match may cause desync: %1$s</string>
+    <string name="invite_not_installed">The game with Title ID %1$s is not in your library.</string>
+    <string name="invite_no_title">This invite does not name a game. Pick it in the hub.</string>
+    <string name="invite_working">Joining…</string>
+    <string name="invite_changed">The open game changed. Check and tap again.</string>
+    <string name="invite_no_server">No invite server set. Add one in the hub.</string>
+    <string name="invite_join_failed">Could not join the room. Check the code and the server, then retry.</string>
+    <string name="invite_launch_failed">Could not open the game.</string>
+</resources>

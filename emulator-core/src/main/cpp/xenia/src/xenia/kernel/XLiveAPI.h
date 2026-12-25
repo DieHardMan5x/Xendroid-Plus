@@ -88,13 +88,9 @@ class XLiveAPI {
 
   void BroadcastNetworkStatus() const;
 
-  void SetNetworkMode(uint32_t mode);
-
   bool SelectNetworkMode(uint32_t mode, bool update_desired = true);
 
   int32_t GetDesiredNetworkMode() const;
-
-  void SetXHttp(bool state) const;
 
   void SetBindInterface(bool state) const;
 
@@ -130,6 +126,12 @@ class XLiveAPI {
 
   uint16_t GetMappedConnectPort(uint16_t external_port) const;
   uint16_t GetMappedBindPort(uint16_t guest_port) const;
+  uint16_t GetReverseMappedConnectPort(uint16_t host_port) const;
+  uint16_t GetReverseMappedBindPort(uint16_t host_port) const;
+
+  std::string ResolvePublicIpString() const;
+  static void CachePeerXnAddr(uint32_t ip_net_order, uint64_t mac_u64,
+                              uint64_t session_id);
 
   void clearXnaddrCache();
 
@@ -153,9 +155,6 @@ class XLiveAPI {
   response_data QoSGet(uint64_t sessionId);
 
   void SessionModify(uint64_t sessionId, const XGI_SESSION_MODIFY& data);
-
-  std::vector<std::unique_ptr<SessionObjectJSON>> GetTitleSessions(
-      uint32_t title_id = 0);
 
   const std::vector<std::unique_ptr<SessionObjectJSON>> SessionSearch(
       XGI_SESSION_SEARCH* data, uint32_t num_users);
@@ -187,7 +186,11 @@ class XLiveAPI {
 
   void DeleteSession(uint64_t sessionId);
 
-  void SessionHeartbeat(uint64_t session_id, uint64_t xuid);
+  // Bounded 3-second session heartbeat POST (AdrianCassar/xenia-canary
+  // af2b62c23 hardened for mobile networks: returns true on HTTP 200/201,
+  // false on timeout/error/already-in-flight).
+  static constexpr uint32_t kSessionHeartbeatTimeoutSeconds = 3;
+  bool SessionHeartbeat(uint64_t session_id, uint64_t xuid);
 
   void DeleteAllSessionsByMac();
 
@@ -329,6 +332,10 @@ class XLiveAPI {
   std::atomic<InitState> initialized_{InitState::Pending};
   std::atomic<int32_t> desired_network_mode_{NETWORK_MODE::OFFLINE};
   std::atomic<uint64_t> mode_epoch_{0};
+  // Shared single-flight guard for bounded-timeout SessionHeartbeat calls so
+  // detached requests never reference |this| after shutdown or pile up.
+  std::shared_ptr<std::atomic<bool>> session_heartbeat_in_flight_ =
+      std::make_shared<std::atomic<bool>>(false);
   net::XLiveInitController init_controller_;
   std::mutex network_state_mutex_;
 

@@ -92,4 +92,22 @@ class LaunchOptionsTest {
         assertFalse(LaunchOptions.isInstalledDriver(File(root, "p").absolutePath, root))
         assertFalse(LaunchOptions.isInstalledDriver(lib.absolutePath, null))
     }
+
+    @Test fun onceOptionsStandInForTheLaunchsOwn() {
+        val own = listOf("--draw_resolution_scale_x=2", "--mute=true")
+        assertEquals(listOf("--mute=true", "--draw_resolution_scale_x=1"), LaunchOptions.withOnce(own, listOf("--draw_resolution_scale_x=1")))
+        assertEquals(own, LaunchOptions.withOnce(own, emptyList()))
+    }
+
+    /** The patches panel's restart, for a game opened "without patches" by the launch's options or by a once. */
+    @Test fun the_restart_for_patches_turns_them_on_over_the_launch() {
+        val own = listOf("--widescreen=true", "--apply_patches=false")
+        val once = LaunchOptions.onceWithPatches(listOf("--draw_resolution_scale_x=1", "--apply_patches=false"))
+        assertEquals(listOf("--draw_resolution_scale_x=1", "--apply_patches=true"), once)
+        val next = LaunchOptions.withOnce(own, once)
+        assertEquals(listOf("--widescreen=true", "--draw_resolution_scale_x=1", "--apply_patches=true"), next)
+        assertEquals(next, LaunchOptions.sanitize(next.toTypedArray(), null))
+        // Nothing of its own: the settings may still turn patches off.
+        assertEquals(listOf("--apply_patches=true"), LaunchOptions.onceWithPatches(emptyList()))
+    }
 }

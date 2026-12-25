@@ -11,6 +11,7 @@
 
 #include "xenia/base/logging.h"
 #include "xenia/base/platform.h"
+#include "xenia/ui/host_notification.h"
 #include "xenia/ui/imgui_guest_notification.h"
 #include "xenia/ui/imgui_notification.h"
 
@@ -244,6 +245,35 @@ void XNotifyWindow::OnDraw(ImGuiIO& io) {
   ImGui::PopStyleColor(3);
 
   ImGui::End();
+}
+
+void ShowAchievementNotification(ImGuiDrawer* imgui_drawer,
+                                 const std::string& description,
+                                 uint8_t user_index, uint8_t position_id) {
+  HostNotification notification;
+  notification.kind = HostNotificationKind::kAchievement;
+  notification.title = "Achievement unlocked";
+  notification.text = description;
+  notification.user_index = user_index;
+  notification.position = position_id;
+  if (PostHostNotification(notification) || !imgui_drawer) {
+    return;
+  }
+  new AchievementNotificationWindow(imgui_drawer, notification.title,
+                                    description, user_index, position_id);
+}
+
+void ShowGuestNotification(ImGuiDrawer* imgui_drawer, const std::string& text,
+                           uint8_t user_index, uint8_t position_id) {
+  HostNotification notification;
+  notification.kind = HostNotificationKind::kGuest;
+  notification.text = text;
+  notification.user_index = user_index;
+  notification.position = position_id;
+  if (PostHostNotification(notification) || !imgui_drawer) {
+    return;
+  }
+  new XNotifyWindow(imgui_drawer, "", text, user_index, position_id);
 }
 
 }  // namespace ui

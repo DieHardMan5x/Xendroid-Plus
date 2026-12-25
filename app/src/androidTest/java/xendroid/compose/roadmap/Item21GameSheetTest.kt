@@ -1,6 +1,7 @@
 package xendroid.compose.roadmap
 
 import android.net.Uri
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithText
@@ -33,8 +34,8 @@ import xendroid.compose.patches.PatchStore
 /**
  * Roadmap item 21 (L06), with the phone's `gameDir`: the game sheet (long press) says "N of M
  * enabled" for the game's patches and the number follows a patch turned on; collections: "RPGs"
- * with a game, "rpgs" again refused in the shown language, another game added, the "All
- * collections" filter showing "RPGs (2)" and only those games, delete keeps the games; the
+ * with a game, "rpgs" again refused in the shown language, another game added, the "RPGs"
+ * chip with its count showing only those games, delete keeps the games; the
  * collection travels in the data bundle ("Collections: 1 new…") and comes back.
  *
  * Left for the phone: installed TU/DLC in "Manage content" (item 23 installs one), "Last played
@@ -70,7 +71,7 @@ class Item21GameSheetTest {
                     ActivityScenario.launch(MainActivity::class.java).use {
                         waitFor(patched.name)
                         compose.onAllNodesWithText(patched.name).onFirst().performTouchInput { longClick() }
-                        waitFor(Device.string(R.string.lib_patches_enabled, before + 1, total))
+                        waitFor(Device.string(R.string.xd_game_patches_on, before + 1, total))
                     }
                 } else {
                     GameRun.note(21, "no game in the folder has bundled patches: the sheet's patch count was not checked")
@@ -92,8 +93,8 @@ class Item21GameSheetTest {
                 val outside = games.firstOrNull { it.identityKey !in rpgs.members }
                 ActivityScenario.launch(MainActivity::class.java).use {
                     waitFor(first.name)
-                    compose.onNodeWithText(Device.string(R.string.lib_all_collections)).performClick()
-                    compose.onNodeWithText("RPGs (${members.size})").performClick()
+                    // The collection is a chip of its own, with the number of games beside the name.
+                    compose.onNodeWithText("RPGs").assertTextContains("${members.size}").performClick()
                     members.forEach { waitFor(it.name) }
                     outside?.let { other ->
                         compose.waitUntil(10_000) { compose.onAllNodesWithText(other.name).fetchSemanticsNodes().isEmpty() }

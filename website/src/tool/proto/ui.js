@@ -10,27 +10,32 @@ const isFav = g => FAVS.has(g.id);
 /* ---------- capas, selos ---------- */
 function coverHTML(g, cls = '', named = false) {
   const vt = named ? ' style="view-transition-name:hero-cover"' : '';
-  const badges = (isFav(g) ? `<span class="cv-fav">${ic('starF', 14)}</span>` : '') + (g.discs > 1 ? `<span class="cv-disc">Disco 1/${g.discs}</span>` : '');
+  const badges = (isFav(g) ? `<span class="cv-fav">${ic('starF', 14)}</span>` : '') + (g.discs > 1 ? `<span class="cv-disc">Disco 1/${g.discs}</span>` : '') + (roomCount(g) ? `<span class="cv-live" title="${roomCount(g)} salas abertas"><i></i>${roomCount(g)}</span>` : '');
   if (g.cover) return `<span class="cover ${cls}" data-gid="${g.id}"${vt}><img class="art" src="${g.cover}" alt="" draggable="false">${badges}</span>`;
   return `<span class="cover smart ${cls}" data-gid="${g.id}"${vt}><img class="bg" src="${g.icon || ''}" alt="" draggable="false"><img class="ico" src="${g.icon || ''}" alt="" draggable="false"><span class="nm">${esc(g.name)}</span>${badges}</span>`;
 }
 const pill = (g, short) => `<span class="pill st-${stOf(g)}">${CS[stOf(g)][short ? 1 : 0]}</span>`;
 const dot = g => `<i class="dot st-${stOf(g)}"></i>`;
 const recents = () => GAMES.filter(g => g.runs).sort((a, b) => a.last - b.last);
-function sortList(l, s) { const by = (a, b) => a.name.localeCompare(b.name, LANG); if (s === 'az') return l.sort(by); if (s === 'za') return l.sort((a, b) => by(b, a)); if (s === 'fmt') return l.sort((a, b) => FMT_ORDER.indexOf(a.fmt) - FMT_ORDER.indexOf(b.fmt) || by(a, b)); return l.sort((a, b) => (a.last || 99) - (b.last || 99) || by(a, b)); }
+function sortList(l, s) { const by = (a, b) => a.name.localeCompare(b.name, LANG); if (s === 'az') return l.sort(by); if (s === 'za') return l.sort((a, b) => by(b, a)); if (s === 'fmt') return l.sort((a, b) => FMT_ORDER.indexOf(a.fmt) - FMT_ORDER.indexOf(b.fmt) || by(a, b)); if (s === 'most') return l.sort((a, b) => b.playMin - a.playMin || by(a, b)); if (s === 'online') return l.sort((a, b) => roomCount(b) - roomCount(a) || by(a, b)); if (s === 'compat') return l.sort((a, b) => compatRank(b) - compatRank(a) || by(a, b)); return l.sort((a, b) => (a.last || 99) - (b.last || 99) || by(a, b)); }
+const COMPAT = ['nothing', 'boots', 'intro', 'ingame', 'playable'];
+/* um jogo sem avaliação vem depois de todos os avaliados (LibraryModel.sorted) */
+const compatRank = g => COMPAT.indexOf(g.compat && g.compat.s);
 function libList() {
   let l = GAMES.slice(); const f = S.lf;
-  if (f === 'fav') l = l.filter(isFav); else if (f.startsWith('col:')) l = l.filter(g => g.cols.includes(f.slice(4))); else if (f.startsWith('fmt:')) l = l.filter(g => g.fmt === f.slice(4));
+  if (f === 'fav') l = l.filter(isFav); else if (f === 'online') l = l.filter(roomCount); else if (f.startsWith('compat:')) l = l.filter(g => g.compat && g.compat.s === f.slice(7)); else if (f.startsWith('col:')) l = l.filter(g => g.cols.includes(f.slice(4))); else if (f.startsWith('fmt:')) l = l.filter(g => g.fmt === f.slice(4));
   if (S.q.trim()) { const q = norm(S.q.trim()); l = l.filter(g => norm(g.name).includes(q) || g.id.toLowerCase().includes(q)); }
   return sortList(l, S.sort);
 }
-const SORTS = [['az', 'Nome A–Z'], ['za', 'Nome Z–A'], ['fmt', 'Formato'], ['recent', 'Jogados recentemente']];
+const SORTS = [['az', 'Nome A–Z'], ['za', 'Nome Z–A'], ['fmt', 'Formato'], ['recent', 'Jogados recentemente'], ['most', 'Mais jogados'], ['online', 'Salas online'], ['compat', 'Compatibilidade']];
 const FMT_ORDER = ['ISO', 'ZAR', 'GOD', 'XEX', 'STFS'];
 function filterChips(pfx) {
-  const n = f => f === 'all' ? GAMES.length : f === 'fav' ? GAMES.filter(isFav).length : f.startsWith('col:') ? GAMES.filter(g => g.cols.includes(f.slice(4))).length : GAMES.filter(g => g.fmt === f.slice(4)).length;
+  const n = f => f === 'all' ? GAMES.length : f === 'fav' ? GAMES.filter(isFav).length : f === 'online' ? GAMES.filter(roomCount).length : f.startsWith('col:') ? GAMES.filter(g => g.cols.includes(f.slice(4))).length : GAMES.filter(g => g.fmt === f.slice(4)).length;
   const chip = (f, t) => `<button class="chip" data-act="lf" data-v="${esc(f)}" aria-pressed="${S.lf === f}" data-k="${pfx}-${esc(f)}">${t}<span class="n">${n(f)}</span></button>`;
   const fmts = FMT_ORDER.filter(f => GAMES.some(g => g.fmt === f));
-  return chip('all', 'Todos') + chip('fav', `${ic('star', 14)} Favoritos`) + COLS.map(c => chip('col:' + c, esc(c))).join('') + (fmts.length > 1 ? '<span class="sepr" aria-hidden="true"></span>' + fmts.map(f => chip('fmt:' + f, FMT[f])).join('') : '');
+  const rated = GAMES.some(g => g.compat) || S.lf.startsWith('compat:');
+  const compat = rated ? `<span class="sepr" aria-hidden="true"></span><select class="sel" aria-label="Compatibilidade" data-act-change="compat" data-k="${pfx}-compat"><option value="all">Qualquer compatibilidade</option>${COMPAT.map(v => `<option value="compat:${v}"${S.lf === 'compat:' + v ? ' selected' : ''}>${CS[v][1]}</option>`).join('')}</select>` : '';
+  return chip('all', 'Todos') + chip('fav', `${ic('star', 14)} Favoritos`) + (roomTotal() ? chip('online', `${ic('wifi', 14)} Online`) : '') + COLS.map(c => chip('col:' + c, esc(c))).join('') + (fmts.length > 1 ? '<span class="sepr" aria-hidden="true"></span>' + fmts.map(f => chip('fmt:' + f, FMT[f])).join('') : '') + compat;
 }
 const profileOf = xuid => PROFILES.find(p => p.xuid === xuid) || PROFILE_TRASH.find(p => p.xuid === xuid);
 const activeProfile = () => PROFILES.find(p => p.active) || PROFILES[0];
@@ -280,21 +285,47 @@ function patchesHTML(g, limit) {
 }
 const patchTrail = g => g.patches.length ? `${PON[g.id].size} de ${g.patches.length} ativados` : '';
 function contentFacts(g, withCache) {
-  return `<dl class="kv"><dt>Title update</dt><dd>${g.tu ? `Title Update ${g.tu}` : 'nenhum'}</dd><dt>DLC</dt><dd>${g.dlc.length || 'nenhum'}</dd>${withCache ? `<dt>Cache de shaders</dt><dd>${g.cache[0] ? `${g.cache[1]} MB` : 'nenhum'}</dd>` : ''}</dl>`;
+  return `<dl class="kv"><dt>Atualização de título</dt><dd>${g.tu ? `Title Update ${g.tu}` : 'nenhum'}</dd><dt>DLC</dt><dd>${g.dlc.length || 'nenhum'}</dd>${withCache ? `<dt>Cache de shaders</dt><dd>${g.cache[0] ? `${g.cache[1]} MB` : 'nenhum'}</dd>` : ''}</dl>`;
 }
 function contentHTML(g) {
   return `<div class="grid2">
     <section class="card span2" data-note="patches"><h3>${ic('patch', 15)} Patches do jogo<span class="r">${patchTrail(g)}</span></h3>
       ${g.patches.length ? '<p class="note">Conferidos contra a versão do jogo que você joga. Só valem com “Aplicar patches” ligado.</p>' : ''}${patchesHTML(g)}
       ${g.patches.length ? `<div class="row"><button class="btn sm ghost" data-act="toast" data-msg="No app, abre os arquivos de patch deste jogo: importar, atualizar e ver as versões. Essa tela não está no simulador." data-k="pt-manage">${ic('patch', 15)} Importar, atualizações e versões</button></div>` : ''}</section>
-    <section class="card"><h3>${ic('box', 15)} Title update e DLC</h3>${contentFacts(g, false)}
+    <section class="card"><h3>${ic('box', 15)} Atualização de título e DLC</h3>${contentFacts(g, false)}
       <div class="row"><button class="btn sm" data-act="go" data-v="content" data-p="${g.id}" data-k="cont-manage">Gerenciar conteúdo</button></div></section>
     <section class="card"><h3>${ic('disc', 15)} Arquivo</h3><p class="path">${esc(g.path)}</p><dl class="kv"><dt>Formato</dt><dd>${fmtLabel(g)}</dd>${g.discs > 1 ? `<dt>Discos</dt><dd>Disco 1 de ${g.discs}</dd>` : ''}</dl></section>
   </div>`;
 }
+/* Backup completo do jogo (GameBackupUi.kt) */
+const GB = { undo: {} };
+function backupParts(g) {
+  const saves = (SAVES[g.id] || []).length, patches = g.pfiles.length, parts = [];
+  if (saves) parts.push(`saves de ${saves} ${saves === 1 ? 'perfil' : 'perfis'}`);
+  if (ovCount(g)) parts.push('ajustes do jogo');
+  if (patches) parts.push(`${patches} ${patches === 1 ? 'arquivo de patch' : 'arquivos de patch'}`);
+  parts.push('layout de toque');
+  return parts;
+}
+function backupCard(g) {
+  return `<div class="card" data-note="gbackup"><h3>${ic('zip', 15)} Backup completo do jogo</h3><p class="note">Saves, ajustes, seus patches e o layout de toque deste jogo num só arquivo.</p>
+    <p class="note">Entra no backup: ${backupParts(g).join(', ')}</p>
+    <div class="row"><button class="btn sm primary" data-act="gb-make" data-k="gb-make">${ic('upload', 15)} Fazer backup</button><button class="btn sm ghost" data-act="modal" data-v="gb-review" data-k="gb-restore">Restaurar…</button>${GB.undo[g.id] ? '<button class="btn sm ghost" data-act="gb-undo" data-k="gb-undo">Desfazer restauração</button>' : ''}</div></div>`;
+}
+action('gb-make', () => toast('Backup salvo'));
+action('gb-apply', () => { GB.undo[curGame().id] = true; S.modal = 'gb-done'; render(); });
+action('gb-undo', () => { GB.undo[curGame().id] = false; S.modal = null; toast('Restauração desfeita'); });
+modal('gb-review', () => {
+  const g = curGame();
+  const part = (t, sub, k) => `<div class="opt"><div><b>${t}</b><small>${sub}</small></div><button class="tg" role="switch" aria-checked="true" data-act="tg-local" data-k="gbp-${k}" aria-label="${t}"></button></div>`;
+  return { html: sheetHead('Restaurar backup', 'Total: 3,4 MB') + part('Saves', 'substitui o que está aqui', 'saves') + part('Ajustes do jogo', ovCount(g) ? 'substitui o que está aqui' : 'novo neste aparelho', 'config') + part('Layout de toque', 'novo neste aparelho', 'touch')
+    + `<div class="opt"><div><b>Substituir também os perfis existentes</b></div><button class="tg" role="switch" aria-checked="false" data-act="tg-local" data-k="gbp-prof" aria-label="Substituir também os perfis existentes"></button></div>
+    <div class="acts"><button class="btn ghost" data-act="close" data-k="m-cancel">Cancelar</button><button class="btn primary" data-act="gb-apply" data-k="gb-apply" data-autofocus>Restaurar</button></div>` };
+});
+modal('gb-done', () => ({ html: sheetHead('Backup restaurado') + `<p class="note">Dá para desfazer enquanto você não jogar nem alterar esses arquivos.</p><div class="acts"><button class="btn ghost" data-act="gb-undo" data-k="gb-undo2">Desfazer restauração</button><button class="btn primary" data-act="close" data-k="m-ok" data-autofocus>OK</button></div>` }));
 function dataHTML(g) {
   const cache = g.cache[0] ? `${g.cache[0]} ${g.cache[0] === 1 ? 'arquivo' : 'arquivos'} · ${g.cache[1]} MB` : 'Nada em cache para este jogo ainda';
-  return `<div class="card">
+  return `${backupCard(g)}<div class="card">
     ${drow({ icon: 'save', t: 'Saves · backup e restauração', s: 'Backup, restauração e sincronização dos saves deste jogo', note: 'saves', acts: `<button class="btn sm" data-act="go" data-v="saves" data-p="${g.id}" data-k="d-saves">Abrir saves</button>` })}
     ${drow({ icon: 'layers', t: 'Cache de shaders', s: cache, acts: `<button class="btn sm ghost" data-act="modal" data-v="cache" data-k="d-cache"${g.cache[0] ? '' : ' disabled'}>${ic('trash', 15)} Limpar…</button>` })}
     ${drow({ icon: 'image', t: 'Capa', s: 'Ícone do próprio jogo (64×64)', note: 'cover', acts: `<button class="btn sm ghost" data-act="toast" data-msg="No app, abre o seletor de imagens do Android." data-k="d-cover">Trocar capa</button>` })}
@@ -333,6 +364,7 @@ function perfTabHTML(g) {
 const RAIL = [['library', 'Jogos', 'grid'], ['collections', 'Coleções', 'layers', 'opt'], ['content', 'Conteúdo', 'box'], ['profiles', 'Perfis', 'user'], ['controls', 'Controles', 'gamepad'], ['drivers', 'Drivers', 'chip', 'opt']];
 function railActive() { const r = S.route.name; const map = { game: 'library', saves: 'library', keymap: 'controls', touchedit: 'controls', padtest: 'controls', phonepad: 'controls', compare: 'settings', diagnostics: 'settings', about: 'settings', folders: 'settings', missing: 'settings', update: 'settings' }; if (r === 'library') return S.lf.startsWith('col:') ? 'collections' : 'library'; return map[r] || r; }
 function rail() {
+  const areas = SCREENS.multiplayer ? RAIL.flatMap(a => (a[0] === 'controls' ? [a, ['multiplayer', 'Multiplayer', 'wifi']] : [a])) : RAIL;
   const a = railActive();
   return `<nav class="b-rail" aria-label="Navegação" data-note="rail"><span class="logo" aria-hidden="true"></span>${RAIL.map(([v, t, i, o]) => `<button class="${o || ''}" data-act="rail" data-v="${v}" data-k="rail-${v}"${a === v ? ' aria-current="page"' : ''}>${ic(i, 21)}${t}</button>`).join('')}<span class="sp"></span><button data-act="rail" data-v="settings" data-k="rail-settings"${a === 'settings' ? ' aria-current="page"' : ''}>${ic('gear', 21)}Ajustes</button></nav>`;
 }

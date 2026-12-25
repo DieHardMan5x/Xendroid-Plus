@@ -3,6 +3,7 @@ package xendroid.compose.companion
 import java.net.ConnectException
 import java.net.InetAddress
 import java.net.Socket
+import java.net.SocketException
 import java.util.Collections
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
@@ -131,7 +132,8 @@ class CompanionHostControlTest {
         eventually("host created") { hosts.isNotEmpty() }
         val port = hosts.single().port
         eventually("closed again") {
-            try { Socket("127.0.0.1", port).close(); false } catch (e: ConnectException) { true }
+            // A reset is the socket closing under the connection: only a refusal says that nothing listens.
+            try { Socket("127.0.0.1", port).close(); false } catch (e: ConnectException) { true } catch (e: SocketException) { false }
         }
         assertEquals(Status.Off, control.status)
         control.toggle()                                          // closed for good

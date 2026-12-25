@@ -40,6 +40,9 @@
 #include "xenia/config.h"
 #include "xenia/emulator.h"
 #include "third_party/xxhash/xxhash.h"
+#include "xenia/cpu/processor.h"
+#include "xenia/cpu/xex_module.h"
+#include "xenia/patcher/live_patch_controller.h"
 #include "xenia/patcher/patcher.h"
 #include "xenia/gpu/command_processor.h"
 #include "xenia/gpu/graphics_system.h"
@@ -47,8 +50,15 @@
 #include "xenia/gpu/trace_writer.h"
 #include "xenia/gpu/null/null_graphics_system.h"
 #include "xenia/gpu/vulkan/vulkan_graphics_system.h"
+#include "xenia/ui/vulkan/vulkan_instance.h"
+#include "xenia/ui/vulkan/vulkan_provider.h"
 #include "xenia/hid/nop/nop_hid.h"
+#include "xenia/kernel/XLiveAPI.h"
+#include "xenia/kernel/kernel_state.h"
+#include "xenia/kernel/net/p2p_manager.h"
+#include "xenia/kernel/systemlink.h"
 #include "xenia/kernel/util/http_client_android.h"
+#include "xenia/kernel/xam/user_signin_util.h"
 #include "xenia/kernel/xam/xam_module.h"
 #include "xenia/vfs/devices/host_path_device.h"
 #include "xenia/vfs/saf_tree_device.h"
@@ -60,7 +70,9 @@
 #include "xe_android_input_driver.h"
 #include "xe_android_disc_swap.h"
 #include "xe_android_message_box.h"
+#include "xe_android_notification.h"
 #include "xe_android_text_input.h"
+#include "xenia/ui/host_signin.h"
 #include "xe_opensles_audio_system.h"
 #include "xe_aaudio_audio_system.h"
 
@@ -144,6 +156,7 @@ DECLARE_bool(debug);
 DECLARE_bool(host_present_from_non_ui_thread);
 DECLARE_string(vulkan_lib_path);
 DECLARE_bool(gpu_headless);
+DECLARE_bool(network_enabled);
 
 DEFINE_bool(discord, false, "Enable Discord rich presence", "General");
 
@@ -160,6 +173,18 @@ namespace ae{
     // command processor: pause() and resume() wait for it.
     static std::atomic<bool> subsystems_ready{false};
     static std::atomic<bool> shutting_down{false};
+    extern AndroidWindowedAppContext* g_app_context;
+    static void set_subsystems_ready(bool ready) {
+        subsystems_ready.store(ready, std::memory_order_release);
+        // On false, waits for what main_thr is doing with them.
+        if (g_app_context) g_app_context->set_subsystems_usable(ready);
+        // And for the title's sign-in prompt, open or about to sign someone in.
+        if (ready) {
+            xe::ui::HostSigninPrompt::Allow();
+        } else {
+            xe::ui::HostSigninPrompt::End();
+        }
+    }
     // Serializes lifecycle Pause/Resume, XSAV file/undo JNI ops, and ae::shutdown()
     // strictly before Emulator::state_transition_mutex_ to prevent P0-2 races.
     static std::mutex xsav_op_mutex;
@@ -184,30 +209,83 @@ namespace ae{
         return boot_failure_reason;
     }
 
+    // Kept apart from the device, which may be gone when the app asks.
+    static std::atomic<xe::ui::vulkan::VulkanCapabilityTier> device_tier{
+        xe::ui::vulkan::VulkanCapabilityTier::kTier13Modern};
+    // For the threads that have just set the graphics system up.
+    static void publish_vulkan_tier(const xe::Emulator* e) {
+        const xe::gpu::GraphicsSystem* graphics = e ? e->graphics_system() : nullptr;
+        // Both graphics systems of this build have this one, or none.
+        const auto* provider = graphics
+            ? static_cast<const xe::ui::vulkan::VulkanProvider*>(graphics->provider())
+            : nullptr;
+        if (!provider) return;
+        device_tier.store(provider->vulkan_device()->capability_tier(),
+                          std::memory_order_release);
+    }
+    xe::ui::vulkan::VulkanCapabilityTier vulkan_tier() {
+        return device_tier.load(std::memory_order_acquire);
+    }
+
     // UI-thread ANR timeout budgets (well below Android's 5 s ANR window).
     constexpr int64_t kSurfaceDetachTimeoutMs = 2500;
     constexpr int64_t kLifecyclePauseTimeoutMs = 2000;
 
-    static std::atomic<clockid_t> g_ui_cond_clock_id{CLOCK_REALTIME};
-
-    thread_local int64_t g_ui_notify_timeout_ms = 0;
-    thread_local bool g_ui_notify_timed_out = false;
-
-    struct ScopedUiNotifyTimeout {
-        int64_t prev_timeout_ms;
-        bool prev_timed_out;
-        explicit ScopedUiNotifyTimeout(int64_t timeout_ms)
-            : prev_timeout_ms(g_ui_notify_timeout_ms),
-              prev_timed_out(g_ui_notify_timed_out) {
-            g_ui_notify_timeout_ms = timeout_ms;
-            g_ui_notify_timed_out = false;
+    // A call from the app's UI thread to main_thr, waited for up to the timeout.
+    // False when the time is up: the function runs later all the same, so it
+    // must own what it uses.
+    static bool CallInUIThreadFor(AndroidWindowedAppContext& context,
+                                  std::function<void()> function,
+                                  int64_t timeout_ms) {
+        struct Call {
+            pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
+            pthread_cond_t cond;
+            clockid_t clock = CLOCK_REALTIME;
+            bool done = false;
+            Call() {
+                pthread_condattr_t cond_attr;
+                pthread_condattr_init(&cond_attr);
+                // std::condition_variable only has the wall clock before API
+                // 30, and setting the time of the device moves that one.
+                if (pthread_condattr_setclock(&cond_attr, CLOCK_MONOTONIC) == 0) {
+                    clock = CLOCK_MONOTONIC;
+                }
+                pthread_cond_init(&cond, &cond_attr);
+                pthread_condattr_destroy(&cond_attr);
+            }
+            ~Call() {
+                pthread_cond_destroy(&cond);
+                pthread_mutex_destroy(&mutex);
+            }
+        };
+        auto call = std::make_shared<Call>();
+        if (!context.CallInUIThread([call, function = std::move(function)]() {
+                function();
+                pthread_mutex_lock(&call->mutex);
+                call->done = true;
+                pthread_cond_broadcast(&call->cond);
+                pthread_mutex_unlock(&call->mutex);
+            })) {
+            // The loop has ended, as after a boot that failed: nothing to wait
+            // for.
+            return true;
         }
-        ~ScopedUiNotifyTimeout() {
-            g_ui_notify_timeout_ms = prev_timeout_ms;
-            g_ui_notify_timed_out = prev_timed_out;
+        struct timespec deadline = {};
+        clock_gettime(call->clock, &deadline);
+        deadline.tv_sec += timeout_ms / 1000;
+        deadline.tv_nsec += (timeout_ms % 1000) * 1000000L;
+        if (deadline.tv_nsec >= 1000000000L) {
+            deadline.tv_sec += 1;
+            deadline.tv_nsec -= 1000000000L;
         }
-        bool timed_out() const { return g_ui_notify_timed_out; }
-    };
+        pthread_mutex_lock(&call->mutex);
+        while (!call->done &&
+               pthread_cond_timedwait(&call->cond, &call->mutex, &deadline) == 0) {
+        }
+        const bool done = call->done;
+        pthread_mutex_unlock(&call->mutex);
+        return done;
+    }
 
     // Serializes Emulator::Pause()/Resume() off the Android UI thread so a
     // slow audio/GPU fence can never trigger a 5 s UI-thread ANR while
@@ -262,12 +340,6 @@ namespace ae{
                     "avoid Android UI-thread ANR",
                     pause ? "pause" : "resume", timeout_ms,
                     pause ? "Pause" : "Resume", ticket, completed_seq_);
-                __android_log_print(
-                    ANDROID_LOG_WARN, "XendroidLifecycle",
-                    "ae::%s timed out after %lld ms (ticket=%llu completed=%llu)",
-                    pause ? "pause" : "resume", static_cast<long long>(timeout_ms),
-                    static_cast<unsigned long long>(ticket),
-                    static_cast<unsigned long long>(completed_seq_));
             }
             return done;
         }
@@ -321,182 +393,6 @@ namespace ae{
         uint64_t completed_seq_ = 0;
         bool last_enqueued_paused_ = false;
     };
-}
-void AndroidWindowedAppContext::NotifyUILoopOfPendingFunctions() {
-    // Only ever called from non-UI threads (emu_thr at boot, binder/UI thread
-    // for surface ops) -- NEVER the GPU present thread -- so blocking here
-    // cannot recreate the request_paint() AB-BA deadlock. Preserves the fork's
-    // synchronous CallInUIThread contract that boot relies on, while bounding
-    // wait duration when the caller sets ScopedUiNotifyTimeout (surface
-    // lifecycle paths on the Android UI thread) so main_thr stalls never cause
-    // a 5 s Android ANR.
-    assert(WindowedAppContext::ui_thread_id_!=std::this_thread::get_id());
-    const int64_t timeout_ms = ae::g_ui_notify_timeout_ms;
-    pthread_mutex_lock(&mutex);
-    uint64_t ticket = ++exec_requested;
-    pending_events |= EVENT_EXECUTE_PENDING_FUNCTIONS;
-    if (timeout_ms <= 0) {
-        while(exec_completed < ticket && !ui_loop_exited){
-            pthread_cond_wait(&cond, &mutex);
-        }
-    } else {
-        const auto start = std::chrono::steady_clock::now();
-        while(exec_completed < ticket && !ui_loop_exited){
-            const int64_t elapsed_ms =
-                std::chrono::duration_cast<std::chrono::milliseconds>(
-                    std::chrono::steady_clock::now() - start)
-                    .count();
-            if (elapsed_ms >= timeout_ms) {
-                ae::g_ui_notify_timed_out = true;
-                XELOGW(
-                    "AndroidWindowedAppContext::NotifyUILoopOfPendingFunctions: "
-                    "timed out after {} ms (budget={} ms, ticket={}, "
-                    "exec_completed={})",
-                    elapsed_ms, timeout_ms, ticket, exec_completed);
-                __android_log_print(
-                    ANDROID_LOG_WARN, "XendroidLifecycle",
-                    "NotifyUILoopOfPendingFunctions timed out after %lld ms "
-                    "(ticket=%llu exec_completed=%llu)",
-                    static_cast<long long>(elapsed_ms),
-                    static_cast<unsigned long long>(ticket),
-                    static_cast<unsigned long long>(exec_completed));
-                break;
-            }
-            const int64_t remaining_ms = timeout_ms - elapsed_ms;
-            struct timespec ts = {};
-            clock_gettime(ae::g_ui_cond_clock_id.load(std::memory_order_acquire),
-                          &ts);
-            ts.tv_sec += remaining_ms / 1000;
-            ts.tv_nsec += (remaining_ms % 1000) * 1000000L;
-            if (ts.tv_nsec >= 1000000000L) {
-                ts.tv_sec += ts.tv_nsec / 1000000000L;
-                ts.tv_nsec %= 1000000000L;
-            }
-            int rc = pthread_cond_timedwait(&cond, &mutex, &ts);
-            if (rc != 0 && rc != ETIMEDOUT && rc != EINTR) {
-                ae::g_ui_notify_timed_out = true;
-                XELOGW(
-                    "AndroidWindowedAppContext::NotifyUILoopOfPendingFunctions: "
-                    "pthread_cond_timedwait failed with rc={}",
-                    rc);
-                break;
-            }
-        }
-    }
-    pthread_mutex_unlock(&mutex);
-}
-
-void AndroidWindowedAppContext::PlatformQuitFromUIThread() {
-    if(WindowedAppContext::ui_thread_id_==std::this_thread::get_id()){
-        pthread_mutex_lock(&mutex);
-        pending_events |= EVENT_QUIT;
-        pthread_mutex_unlock(&mutex);
-        return;
-    }
-    pthread_mutex_lock(&mutex);
-    pending_events |= EVENT_QUIT;
-    while((pending_events & EVENT_QUIT) && !ui_loop_exited){
-        pthread_cond_wait(&cond, &mutex);
-    }
-    pthread_mutex_unlock(&mutex);
-}
-
-void AndroidWindowedAppContext::request_paint(bool force) {
-    // FIRE-AND-FORGET. Must NEVER block: the GPU present thread calls this from
-    // Presenter::PaintAndPresent while holding paint_mode_mutex_. Blocking here
-    // (the old behavior) is the AB-BA deadlock -- main_thr would wait on the
-    // pump while the GPU thread waits on main_thr holding paint_mode_mutex_.
-    pthread_mutex_lock(&mutex);
-    pending_events |= EVENT_PAINT;
-    if (force) pending_events |= EVENT_FORCE_PAINT;
-    pthread_mutex_unlock(&mutex);
-}
-
-void AndroidWindowedAppContext::setup_ui_thr_id(std::thread::id id){
-    WindowedAppContext::ui_thread_id_=id;
-}
-
-void AndroidWindowedAppContext::main_loop(){
-    assert(WindowedAppContext::ui_thread_id_==std::this_thread::get_id());
-    while(!WindowedAppContext::HasQuitFromUIThread()){
-        // Snapshot the pending bits, then run all work UNLOCKED. Holding `mutex`
-        // across ExecutePendingFunctions / Paint would self-deadlock: those can
-        // call request_paint() -> pthread_mutex_lock(&mutex) on this same thread.
-        pthread_mutex_lock(&mutex);
-        uint32_t ev = pending_events;
-        // PAINT is fire-and-forget; consume it now. EXECUTE is consumed here too
-        // but its waiters block on exec_completed, signalled AFTER the run below.
-        pending_events &= ~(EVENT_PAINT | EVENT_FORCE_PAINT | EVENT_EXECUTE_PENDING_FUNCTIONS);
-        uint64_t exec_to = exec_requested;
-        pthread_mutex_unlock(&mutex);
-
-        if(ev == 0){
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
-            continue;
-        }
-
-        if(ev & EVENT_EXECUTE_PENDING_FUNCTIONS){
-            WindowedAppContext::ExecutePendingFunctionsFromUIThread();
-            // Release every producer whose ticket was taken before this drain.
-            pthread_mutex_lock(&mutex);
-            exec_completed = exec_to;
-            pthread_cond_broadcast(&cond);
-            pthread_mutex_unlock(&mutex);
-        }
-
-        if(ev & EVENT_PAINT){
-            EmulatorApp* app=reinterpret_cast<EmulatorApp*>(ae::g_windowed_app.get());
-            // emu_window is an EmulatorWindow, NOT an AndroidWindow -- the real
-            // ui::Window (the AndroidWindow that SetPresenter() was called on) is
-            // emu_window->window(). A reinterpret_cast here would read presenter_ at
-            // the wrong offset (latent UB), so go through emu_window->window().
-            AndroidWindow* win = app->emu_window
-                ? static_cast<AndroidWindow*>(app->emu_window->window()) : nullptr;
-            if(win) win->Paint((ev & EVENT_FORCE_PAINT) != 0);
-        }
-
-        if(ev & EVENT_QUIT){
-            // Drain remaining queued functions, then fall through to the
-            // shutdown epilogue (which releases any stranded synchronous waiter).
-            WindowedAppContext::QuitFromUIThread();
-            break;
-        }
-    }
-
-    // Loop is exiting (quit). Release every producer still blocked in
-    // NotifyUILoopOfPendingFunctions / PlatformQuitFromUIThread so a synchronous
-    // surface_detach (or any CallInUIThread) can't hang forever during teardown --
-    // their closures were already drained by QuitFromUIThread or a prior iteration.
-    // (Guards against a lost wakeup when quit races a synchronous detach.)
-    pthread_mutex_lock(&mutex);
-    ui_loop_exited = true;
-    exec_completed = exec_requested;
-    pthread_cond_broadcast(&cond);
-    pthread_mutex_unlock(&mutex);
-}
-
-AndroidWindowedAppContext::AndroidWindowedAppContext() {
-    pthread_mutex_init(&mutex, nullptr);
-    pthread_condattr_t cond_attr;
-    if (pthread_condattr_init(&cond_attr) == 0) {
-        if (pthread_condattr_setclock(&cond_attr, CLOCK_MONOTONIC) == 0) {
-            ae::g_ui_cond_clock_id.store(CLOCK_MONOTONIC,
-                                         std::memory_order_release);
-        } else {
-            ae::g_ui_cond_clock_id.store(CLOCK_REALTIME,
-                                         std::memory_order_release);
-        }
-        pthread_cond_init(&cond, &cond_attr);
-        pthread_condattr_destroy(&cond_attr);
-    } else {
-        ae::g_ui_cond_clock_id.store(CLOCK_REALTIME, std::memory_order_release);
-        pthread_cond_init(&cond, nullptr);
-    }
-}
-
-AndroidWindowedAppContext::~AndroidWindowedAppContext(){
-    pthread_cond_destroy(&cond);
-    pthread_mutex_destroy(&mutex);
 }
 
 AndroidWindow::AndroidWindow(xe::ui::WindowedAppContext& app_context, const std::string_view title,
@@ -653,6 +549,9 @@ bool EmulatorApp::OnInitialize() {
     if (cvars::android_message_box) {
         xendroid::InstallMessageBoxProvider();
     }
+    // The core draws its notices over the game with ImGui, which has no window
+    // size here, so nothing of them was ever seen (#275).
+    xendroid::InstallNotificationProvider();
 
 #if XE_ARCH_AMD64 == 1
     xe::amd64::InitFeatureFlags();
@@ -792,18 +691,23 @@ void EmulatorApp::emu_thr_main() {
     // at first title launch. Bring the subsystems up here, before wiring the
     // presenter and launching the title -- otherwise graphics_system_ stays null
     // and the first Vd* kernel call (e.g. VdSetGraphicsInterruptCallback) crashes.
-    if (XFAILED(result = emu->SetupSubsystems())) {
+    result = emu->SetupSubsystems();
+    // Before the failures too: the app's failure screen tells the player about it.
+    ae::publish_vulkan_tier(emu.get());
+    if (XFAILED(result)) {
         XELOGE("Failed to setup subsystems: {:08X}", result);
         // A graphics system without a provider: Vulkan didn't start, as with
         // a custom driver that has no device for this GPU. "graphics custom" when
         // the driver it tried is a custom one (from the global or the game's
         // config, or the launch sheet), which the system driver may replace;
-        // VulkanInstance takes the system driver when that file is missing.
+        // VulkanInstance takes the system driver when that file is missing, and
+        // on Mali may have tried it already in place of the selected one.
         xe::gpu::GraphicsSystem* graphics = emu->graphics_system();
         std::error_code exists_error;
         const bool custom_driver =
             !cvars::vulkan_lib_path.empty() &&
-            std::filesystem::exists(cvars::vulkan_lib_path, exists_error);
+            std::filesystem::exists(cvars::vulkan_lib_path, exists_error) &&
+            !xe::ui::vulkan::VulkanInstance::WasSelectedDriverSetAside();
         ae::set_boot_failure(
             graphics && !graphics->provider()
                 ? std::string(custom_driver ? "graphics custom" : "graphics")
@@ -811,9 +715,53 @@ void EmulatorApp::emu_thr_main() {
         app_context().RequestDeferredQuit();
         return;
     }
-    ae::subsystems_ready.store(true, std::memory_order_release);
+    auto attach_live_patch_hooks = [](xe::Emulator* e) {
+        if (!e || !e->patcher() || !e->memory()) return;
+        xe::patcher::Patcher::RuntimeHooks hooks;
+        hooks.is_executable = [e](uint32_t guest_addr, size_t size) -> bool {
+            (void)size;
+            auto* proc = e->processor();
+            if (!proc) return false;
+            auto* mod = proc->LookupModule(guest_addr);
+            if (!mod) return false;
+            if (auto* xex = dynamic_cast<xe::cpu::XexModule*>(mod)) {
+                // A be8/be16 patch may start inside an instruction; IsCodeAddress only takes its first byte.
+                return xex->IsCodeAddress(guest_addr & ~3u);
+            }
+            return mod->is_executable() && mod->ContainsAddress(guest_addr);
+        };
+        hooks.begin_safepoint = []() {
+            xe::global_critical_region::mutex().lock();
+        };
+        hooks.end_safepoint = []() {
+            xe::global_critical_region::mutex().unlock();
+        };
+        hooks.invalidate_code_range = [e](uint32_t guest_addr, size_t size) {
+            if (auto* proc = e->processor()) {
+                proc->InvalidateCodeRange(guest_addr, static_cast<uint32_t>(size));
+            }
+        };
+        hooks.active_multiplayer = []() -> xe::patcher::MultiplayerSessionKind {
+            const int32_t mode = xe::kernel::XLiveAPI::GetCurrentNetworkMode();
+            if (cvars::network_enabled &&
+                mode == xe::kernel::xam::kNetworkModeXboxLive) {
+                return xe::patcher::MultiplayerSessionKind::kXboxLive;
+            }
+            if (xe::kernel::systemlink::P2pActive() ||
+                xe::kernel::net::P2pManager::Instance().IsActive() ||
+                xe::kernel::systemlink::RelayActive() ||
+                (cvars::network_enabled &&
+                 mode == xe::kernel::xam::kNetworkModeLan)) {
+                return xe::patcher::MultiplayerSessionKind::kSystemLinkP2p;
+            }
+            return xe::patcher::MultiplayerSessionKind::kNone;
+        };
+        e->patcher()->AttachLiveRuntime(e->memory(), std::move(hooks));
+    };
+    attach_live_patch_hooks(emu.get());
+    ae::set_subsystems_ready(true);
     if (!cvars::gpu_headless) {
-        app_context().CallInUIThread(
+        app_context().CallInUIThreadSynchronous(
                 [this]() { emu_window->SetupGraphicsSystemPresenterPainting(); });
     }
     if (!cvars::gpu_trace_bench.empty()) {
@@ -1006,18 +954,24 @@ void EmulatorApp::emu_thr_main() {
         // Shutdown() (emulator.cc:212), so the EVENT_PAINT pump cannot paint
         // through a dangling pointer. Must be synchronous: it has to complete
         // before Shutdown() proceeds past on_before_shutdown() (emulator.cc:192).
-        // Mark subsystems unavailable lock-free (Emulator::Shutdown already holds
-        // state_transition_mutex_, so do not acquire xsav_op_mutex here).
-        ae::subsystems_ready.store(false, std::memory_order_release);
+        // Not under xsav_op_mutex: Emulator::Shutdown may already hold
+        // state_transition_mutex_.
+        ae::set_subsystems_ready(false);
+        if (emu && emu->patcher()) {
+            emu->patcher()->RevertAllLivePatches();
+            emu->patcher()->DetachLiveRuntime();
+        }
         XELOGI("on_before_shutdown[android]: tearing down presenter painting");
         app_context().CallInUIThreadSynchronous(
                 [this]() { emu_window->ShutdownGraphicsSystemPresenterPainting(); });
     });
 #if 1
-    emu->on_launch.AddListener([&](auto title_id, const auto& game_title) {
+    emu->on_launch.AddListener([&, attach_live_patch_hooks](auto title_id, const auto& game_title) {
         XELOGI("on_launch {}",
                game_title.empty() ? "Unknown Title" : std::string(game_title));
-        ae::subsystems_ready.store(true, std::memory_order_release);
+        ae::publish_vulkan_tier(emu.get());
+        attach_live_patch_hooks(emu.get());
+        ae::set_subsystems_ready(true);
         // Mirror desktop xenia_main.cc:722-731 — re-bind the presenter to the
         // persistent ANativeWindow after a new graphics system is built (first
         // boot OR in-process relaunch). Async mirrors the boot path (:448-449);
@@ -1049,18 +1003,21 @@ void EmulatorApp::emu_thr_main() {
         emu_thr_event->Set();*/
     });
 #endif
+    // Both come from any thread, "GPU Commands" and a plugin's loader included,
+    // while main_thr may be launching the title and waiting for that very
+    // thread: neither may wait for main_thr. The window reads the subsystems,
+    // which may be gone by the time main_thr gets to it.
+    auto& ui = static_cast<AndroidWindowedAppContext&>(app_context());
     emu->on_shader_storage_initialization.AddListener(
-            [this](bool initializing) {
+            [this, &ui](bool initializing) {
                 XELOGI("Shader storage initialization: {}", initializing);
-                app_context().CallInUIThread([this, initializing]() {
+                ui.CallInUIThreadWithSubsystems([this, initializing]() {
                     emu_window->SetInitializingShaderStorage(initializing);
-
                 });
-
             });
 
-    emu->on_patch_apply.AddListener([this]() {
-        app_context().CallInUIThread([this]() { emu_window->UpdateTitle(); });
+    emu->on_patch_apply.AddListener([this, &ui]() {
+        ui.CallInUIThreadWithSubsystems([this]() { emu_window->UpdateTitle(); });
     });
 
     emu->on_terminate.AddListener([]() {
@@ -1068,7 +1025,7 @@ void EmulatorApp::emu_thr_main() {
     });
 
     // Enable emulator input now that the emulator is properly loaded.
-    app_context().CallInUIThread(
+    app_context().CallInUIThreadSynchronous(
             [this]() { emu_window->OnEmulatorInitialized(); });
 
     // Grab path from the flag or unnamed argument.
@@ -1083,13 +1040,18 @@ void EmulatorApp::emu_thr_main() {
         // Launch* overload by extension, and stashes last_launch_path_ for
         // relaunch.
         std::filesystem::path abs = std::filesystem::u8path(path);
-        result = app_context().CallInUIThread(
-                [this, abs]() { return emu->LaunchPath(abs); });
+        // Waits for the launch: what follows reads what it loaded. The call itself
+        // only says whether the function ran, not what LaunchPath returned.
+        using xe::X_STATUS;  // What the macro expands to.
+        result = X_STATUS_UNSUCCESSFUL;
+        app_context().CallInUIThreadSynchronous(
+                [this, &abs, &result]() { result = emu->LaunchPath(abs); });
 
         if (XFAILED(result)) {
-            xe::FatalError(fmt::format("Failed to launch target: {:08X}", result));
-            app_context().RequestDeferredQuit();
-            return;
+            // The app says so and ends the process. The subsystems are up, and
+            // stay up until then.
+            XELOGE("Failed to launch target: {:08X}", result);
+            ae::set_boot_failure(fmt::format("launch {:08X}", result));
         }
     }
 
@@ -1104,7 +1066,7 @@ void EmulatorApp::emu_thr_main() {
         // directly by the xam content/launch handlers (see xam_content.cc).
         if (xam->loader_data().launch_data_present) {
             const std::filesystem::path host_path = xam->loader_data().host_path;
-            app_context().CallInUIThread([this, host_path]() {
+            app_context().CallInUIThreadSynchronous([this, host_path]() {
                 return emu_window->RunTitle(host_path);
             });
         }
@@ -1201,6 +1163,16 @@ namespace ae{
         // reference) until the process goes.
         AndroidWindowedAppContext& wnd_ctx=*new AndroidWindowedAppContext();
         wnd_ctx.setup_ui_thr_id(std::this_thread::get_id());
+        wnd_ctx.on_paint=[](bool force){
+            EmulatorApp* app=reinterpret_cast<EmulatorApp*>(ae::g_windowed_app.get());
+            // emu_window is an EmulatorWindow, NOT an AndroidWindow -- the real
+            // ui::Window (the AndroidWindow that SetPresenter() was called on) is
+            // emu_window->window(). A reinterpret_cast here would read presenter_ at
+            // the wrong offset (latent UB), so go through emu_window->window().
+            AndroidWindow* win = app->emu_window
+                ? static_cast<AndroidWindow*>(app->emu_window->window()) : nullptr;
+            if(win) win->Paint(force);
+        };
         g_app_context=&wnd_ctx;
         g_presentation_context.store(&wnd_ctx, std::memory_order_release);
         g_windowed_app=xe::ui::GetWindowedAppCreator()(wnd_ctx);
@@ -1221,7 +1193,8 @@ namespace ae{
 
         cvar::ParseLaunchArguments(argc, argv, g_windowed_app->GetPositionalOptionsUsage(),
                                    g_windowed_app->GetPositionalOptions());
-        xe::InitializeLogging(g_windowed_app->GetName());
+        // Its tag in logcat too: the same as that of LOGW here.
+        xe::InitializeLogging(LOG_TAG);
         if(g_windowed_app->OnInitialize()){
             wnd_ctx.main_loop();
         }
@@ -1281,26 +1254,40 @@ namespace ae{
     bool frame_trace_available(){
         return XE_ENABLE_TRACE_WRITER_INSTRUMENTATION == 1;
     }
+    // For the JNI calls that use what a relaunch destroys: false, without calling
+    // fn, when there is nothing to use. See RunWithSubsystems for what fn can't do.
+    template <typename Function>
+    static bool with_emulator(Function&& fn) {
+        if (!g_app_context || !g_windowed_app_ref || !g_windowed_app_ref->emu ||
+            shutting_down.load(std::memory_order_acquire)) {
+            return false;
+        }
+        return g_app_context->RunWithSubsystems(
+            [&] { fn(g_windowed_app_ref->emu.get()); });
+    }
     bool request_frame_trace(){
 #if XE_ENABLE_TRACE_WRITER_INSTRUMENTATION == 1
         if(!g_windowed_app_ref || !g_windowed_app_ref->emu) return false;
-        xe::Emulator* e = g_windowed_app_ref->emu.get();
-        xe::gpu::GraphicsSystem* gs = e->graphics_system();
-        xe::gpu::CommandProcessor* cp = gs ? gs->command_processor() : nullptr;
-        if(!cp) return false;
         // Made here, where a failure is a return value: the trace writer's own
         // create_directories throws on the GPU thread when it fails.
-        std::filesystem::path dir = e->storage_root() / "traces";
+        std::filesystem::path dir = g_windowed_app_ref->emu->storage_root() / "traces";
         std::error_code ec;
         std::filesystem::create_directories(dir, ec);
         if(ec){
             XELOGE("GPU trace: can't create {}: {}", xe::path_to_utf8(dir), ec.message());
             return false;
         }
-        // The request's state belongs to the GPU thread; the trace starts at
-        // its next swap and ends at the one after.
-        cp->CallInThread([cp, dir]() { cp->RequestFrameTrace(dir); });
-        return true;
+        bool requested = false;
+        with_emulator([&](xe::Emulator* e) {
+            xe::gpu::GraphicsSystem* gs = e->graphics_system();
+            xe::gpu::CommandProcessor* cp = gs ? gs->command_processor() : nullptr;
+            if(!cp) return;
+            // The request's state belongs to the GPU thread; the trace starts at
+            // its next swap and ends at the one after.
+            cp->CallInThread([cp, dir]() { cp->RequestFrameTrace(dir); });
+            requested = true;
+        });
+        return requested;
 #else
         return false;
 #endif
@@ -1323,11 +1310,12 @@ namespace ae{
         return emulator->is_title_open() ? emulator->title_id() : 0;
     }
     std::vector<uint64_t> module_hashes() {
-        // Same lifetime rule as active_title_id.
-        if (!g_windowed_app_ref || !g_windowed_app_ref->emu) return {};
-        auto* emulator = g_windowed_app_ref->emu.get();
-        if (!emulator->is_title_open() || !emulator->patcher()) return {};
-        return emulator->patcher()->ModuleHashes(emulator->title_id());
+        std::vector<uint64_t> hashes;
+        with_emulator([&](xe::Emulator* emu) {
+            if (!emu->is_title_open() || !emu->patcher()) return;
+            hashes = emu->patcher()->ModuleHashes(emu->title_id());
+        });
+        return hashes;
     }
     void pause(){
         // Serialized off-UI-thread pause with a bounded ANR-safe timeout
@@ -1352,10 +1340,14 @@ namespace ae{
     }
     void shutdown(){
         const bool already = shutting_down.exchange(true, std::memory_order_acq_rel);
-        subsystems_ready.store(false, std::memory_order_release);
+        set_subsystems_ready(false);
         {
             std::lock_guard<std::mutex> lk(xsav_op_mutex);
             if (!already && g_windowed_app_ref && g_windowed_app_ref->emu) {
+                if (auto* patcher = g_windowed_app_ref->emu->patcher()) {
+                    patcher->RevertAllLivePatches();
+                    patcher->DetachLiveRuntime();
+                }
                 g_windowed_app_ref->emu->Shutdown();
             }
         }
@@ -1405,24 +1397,19 @@ namespace ae{
                 }
                 XELOGI("ae::surface_detach: marshalling DetachSurface to main_thr (timeout={} ms)",
                        kSurfaceDetachTimeoutMs);
-                ScopedUiNotifyTimeout timeout_guard(kSurfaceDetachTimeoutMs);
-                g_app_context->CallInUIThread(
+                const bool detached = CallInUIThreadFor(
+                    *g_app_context,
                     [win, retained = std::move(async_window_ref)]() mutable {
                         win->DetachSurface();
                         retained.reset();
-                    });
-                if (timeout_guard.timed_out()) {
+                    },
+                    kSurfaceDetachTimeoutMs);
+                if (!detached) {
                     XELOGW(
                         "ae::surface_detach: timed out after {} ms waiting for "
                         "main_thr DetachSurface; retaining ANativeWindow {} "
                         "until async completion",
                         kSurfaceDetachTimeoutMs, static_cast<void*>(old));
-                    __android_log_print(
-                        ANDROID_LOG_WARN, "XendroidLifecycle",
-                        "ae::surface_detach timed out after %lld ms; retaining "
-                        "ANativeWindow %p until async detach completes",
-                        static_cast<long long>(kSurfaceDetachTimeoutMs),
-                        static_cast<void*>(old));
                 }
             }
         }
@@ -1460,9 +1447,8 @@ namespace ae{
         if(!win) return;
         XELOGI("ae::surface_attach: marshalling UpdateSurface to main_thr (timeout={} ms)",
                kSurfaceDetachTimeoutMs);
-        ScopedUiNotifyTimeout timeout_guard(kSurfaceDetachTimeoutMs);
-        g_app_context->CallInUIThread([win]{ win->UpdateSurface(); });
-        if (timeout_guard.timed_out()) {
+        if (!CallInUIThreadFor(*g_app_context, [win]{ win->UpdateSurface(); },
+                               kSurfaceDetachTimeoutMs)) {
             XELOGW(
                 "ae::surface_attach: timed out after {} ms waiting for "
                 "main_thr UpdateSurface; continuing asynchronously",
@@ -1620,6 +1606,89 @@ namespace ae{
         }
         xe::Emulator* emu = g_windowed_app_ref->emu.get();
         return emu && emu->is_title_open() && emu->has_undo_save();
+    }
+
+    static xe::patcher::MultiplayerSessionKind current_mp_session_kind() {
+        const int32_t mode = xe::kernel::XLiveAPI::GetCurrentNetworkMode();
+        if (cvars::network_enabled &&
+            mode == xe::kernel::xam::kNetworkModeXboxLive) {
+            return xe::patcher::MultiplayerSessionKind::kXboxLive;
+        }
+        if (xe::kernel::systemlink::P2pActive() ||
+            xe::kernel::net::P2pManager::Instance().IsActive() ||
+            xe::kernel::systemlink::RelayActive() ||
+            (cvars::network_enabled &&
+             mode == xe::kernel::xam::kNetworkModeLan)) {
+            return xe::patcher::MultiplayerSessionKind::kSystemLinkP2p;
+        }
+        return xe::patcher::MultiplayerSessionKind::kNone;
+    }
+
+    void live_patches_notify_mp_state() {
+        with_emulator([](xe::Emulator* emu) {
+            if (!emu->patcher()) return;
+            const auto mp_kind = current_mp_session_kind();
+            const size_t reverted =
+                emu->patcher()->OnMultiplayerSessionStateChanged(mp_kind);
+            if (reverted > 0) {
+                XELOGW("LivePatchController: Auto-reverted {} active cheat(s) on MP state {}",
+                       reverted, xe::patcher::MultiplayerBlockReason(mp_kind));
+            }
+        });
+    }
+
+    std::string live_patches_list_json() {
+        std::string json =
+            "{\"titleId\":\"\",\"multiplayerBlock\":\"\",\"achievementsTainted\":false,\"patches\":[]}";
+        with_emulator([&](xe::Emulator* emu) {
+            if (!emu->is_title_open() || !emu->patcher()) return;
+            json = emu->patcher()->ListLivePatchesJson();
+        });
+        return json;
+    }
+
+    int32_t live_patch_set_enabled(const std::string& patch_id, bool enabled,
+                                   bool persist_to_file) {
+        auto status = xe::patcher::LivePatchStatus::kNotReady;
+        with_emulator([&](xe::Emulator* emu) {
+            if (!emu->is_title_open() || !emu->patcher()) return;
+            status = emu->patcher()
+                         ->SetLivePatchEnabled(patch_id, enabled, persist_to_file)
+                         .status;
+        });
+        return static_cast<int32_t>(status);
+    }
+
+    int32_t live_patches_disable_all_cheats() {
+        int32_t result = static_cast<int32_t>(xe::patcher::LivePatchStatus::kNotReady);
+        with_emulator([&](xe::Emulator* emu) {
+            if (!emu->is_title_open() || !emu->patcher()) return;
+            result = static_cast<int32_t>(emu->patcher()->DisableAllLiveCheats());
+        });
+        return result;
+    }
+
+    int32_t live_patch_import(const std::string& file_name,
+                              const std::string& toml_content) {
+        int32_t result = static_cast<int32_t>(xe::patcher::LivePatchStatus::kNotReady);
+        with_emulator([&](xe::Emulator* emu) {
+            if (!emu->is_title_open() || !emu->patcher()) return;
+            result = emu->patcher()->ImportLivePatch(file_name, toml_content);
+        });
+        return result;
+    }
+
+    // False with no Xbox Live client to ask.
+    bool netplay_status_json(std::string& out) {
+        bool filled = false;
+        with_emulator([&](xe::Emulator* emu) {
+            auto* ks = emu->kernel_state();
+            auto* xbl = ks ? ks->GetXboxLiveAPI() : nullptr;
+            if (!xbl) return;
+            out = xbl->GetStatusJson();
+            filled = true;
+        });
+        return filled;
     }
 
 }

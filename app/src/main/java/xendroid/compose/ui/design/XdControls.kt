@@ -32,7 +32,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.DropdownMenu
@@ -65,6 +64,8 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
@@ -228,10 +229,10 @@ fun XdButton(
     val source = remember { MutableInteractionSource() }
     val pressed by source.collectIsPressedAsState()
     val (bg0, fg0) = when (kind) {
-        XdButtonKind.PRIMARY -> (if (pressed) lerp(c.acc, Color.Black, 0.14f) else c.acc) to c.onAcc
+        XdButtonKind.PRIMARY -> (if (pressed) lerp(c.accFill, Color.Black, 0.14f) else c.accFill) to c.onAcc
         XdButtonKind.SECONDARY -> (if (pressed) c.s4 else c.s3) to c.fg
         XdButtonKind.GHOST -> (if (pressed) c.s2 else Color.Transparent) to c.fg
-        XdButtonKind.DANGER -> c.nothing.copy(alpha = if (pressed) 0.34f else 0.22f) to c.dangerText
+        XdButtonKind.DANGER -> c.dangerTone.let { (if (!pressed) it.ground else if (c.plates) lerp(it.ground, Color.Black, 0.3f) else c.nothing.copy(alpha = 0.34f)) to it.ink }
     }
     // Dimmed by the alpha set on the button below, which covers its fill and its text.
     val bg = bg0
@@ -247,7 +248,7 @@ fun XdButton(
         XdButtonSize.MD -> XdText.button
         XdButtonSize.LG -> XdText.button.copy(fontSize = 15.sp)
     }
-    val shape = RoundedCornerShape(50)
+    val shape = xdPill()
     Row(
         modifier
             // An accent ring would vanish on the accent fill of a primary button.
@@ -311,13 +312,14 @@ fun XdChip(
     icon: ImageVector? = null,
 ) {
     val c = Xd.colors
-    val shape = RoundedCornerShape(50)
+    val shape = xdPill()
+    val mark = if (c.plates) c.fg else c.accTone.ink
     Row(
         modifier
             .focusRing(shape)
             .heightIn(min = if (c.controller) 36.dp else 32.dp)
             .clip(shape)
-            .background(if (selected) c.acc.copy(alpha = 0.2f).compositeOver(c.solid(c.s2)) else c.s2)
+            .background(if (selected) (if (c.plates) c.accFill else c.acc).copy(alpha = 0.2f).compositeOver(c.solid(c.s2)) else c.s2)
             .then(if (selected) Modifier.border(1.dp, c.acc.copy(alpha = 0.55f), shape) else Modifier)
             .clickable(role = Role.Tab, onClick = onClick)
             .semantics { this.selected = selected }
@@ -325,9 +327,9 @@ fun XdChip(
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (icon != null) Icon(icon, null, Modifier.size(15.dp), tint = if (selected) c.acc else c.fg3)
+        if (icon != null) Icon(icon, null, Modifier.size(15.dp), tint = if (selected) mark else c.fg3)
         Text(text, style = XdText.chip, color = if (selected) c.fg else c.fg2, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        if (count != null) Text(count.toString(), style = XdText.monoNum, color = if (selected) c.acc else c.fg3)
+        if (count != null) Text(count.toString(), style = XdText.monoNum, color = if (selected) mark else c.fg3)
     }
 }
 
@@ -363,7 +365,7 @@ fun <T> XdSegmented(
                     .focusRing(shape)
                     .heightIn(min = if (compact) 28.dp else if (c.controller) 36.dp else 32.dp)
                     .clip(shape)
-                    .background(if (on) (if (accent) c.acc else c.s4) else Color.Transparent)
+                    .background(if (on) (if (accent) c.accFill else c.s4) else Color.Transparent)
                     .clickable(enabled = enabled, role = Role.RadioButton) { onSelect(value) }
                     .semantics { this.selected = on }
                     .padding(horizontal = if (compact) 8.dp else 11.dp, vertical = 4.dp),
@@ -376,7 +378,7 @@ fun <T> XdSegmented(
                     )
                     counts?.getOrNull(i)?.let { n ->
                         Text(n.toString(), style = XdText.monoNum, maxLines = 1,
-                            color = if (on) (if (accent) c.onAcc else c.acc) else c.fg3)
+                            color = if (on) (if (accent) c.onAcc else if (XdSkin.x360) c.fg else c.accText) else c.fg3)
                     }
                 }
             }
@@ -397,10 +399,12 @@ fun XdSwitch(
     val reduced = rememberReducedMotion()
     val colorSpec = if (reduced) snap<Color>() else tween(XdMotion.FAST_MS)
     val dpSpec = if (reduced) snap<Dp>() else tween(XdMotion.FAST_MS)
-    val track by animateColorAsState(if (checked) c.acc else c.s4, animationSpec = colorSpec, label = "track")
-    val thumb by animateColorAsState(if (checked) c.onAcc else Color(0xFFCFD8D2), animationSpec = colorSpec, label = "thumb")
+    // On a light panel s4 is as pale as the thumb: there a switch that is off is a white thumb on grey.
+    val light = c.fg.luminance() < 0.5f
+    val track by animateColorAsState(if (checked) c.acc else if (light) c.fg3 else c.s4, animationSpec = colorSpec, label = "track")
+    val thumb by animateColorAsState(if (checked) c.onAcc else if (light) Color.White else Color(0xFFCFD8D2), animationSpec = colorSpec, label = "thumb")
     val x by animateDpAsState(if (checked) 21.dp else 3.dp, animationSpec = dpSpec, label = "x")
-    val shape = RoundedCornerShape(50)
+    val shape = xdPill()
     Box(
         modifier
             .focusRing(shape)
@@ -414,7 +418,7 @@ fun XdSwitch(
             .semantics { if (contentDescription != null) this.contentDescription = contentDescription }
             .alpha(if (enabled) 1f else 0.4f),
     ) {
-        Box(Modifier.offset(x = x, y = 3.dp).size(22.dp).clip(CircleShape).background(thumb))
+        Box(Modifier.offset(x = x, y = 3.dp).size(22.dp).clip(if (XdSkin.x360) RectangleShape else CircleShape).background(thumb))
     }
 }
 
@@ -767,9 +771,9 @@ fun <T> XdSelect(
         DropdownMenu(open, onDismissRequest = { open = false }, modifier = Modifier.background(c.solid(c.sheet))) {
             for ((value, text) in options) {
                 DropdownMenuItem(
-                    text = { Text(text, style = XdText.body, color = if (value == selected) c.acc else c.fg) },
+                    text = { Text(text, style = XdText.body, color = if (value == selected) c.accText else c.fg) },
                     onClick = { open = false; onSelect(value) },
-                    trailingIcon = if (value == selected) ({ Icon(XdIcons.check, null, Modifier.size(16.dp), tint = c.acc) }) else null,
+                    trailingIcon = if (value == selected) ({ Icon(XdIcons.check, null, Modifier.size(16.dp), tint = c.accText) }) else null,
                 )
             }
         }
@@ -882,7 +886,7 @@ fun XdLink(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, sty
     val c = Xd.colors
     val shape = xdRound(6.dp)
     Text(
-        text, style = style, color = c.acc,
+        text, style = style, color = c.accText,
         modifier = modifier.focusRing(shape).clip(shape).clickable(role = Role.Button, onClick = onClick).padding(vertical = 2.dp),
     )
 }

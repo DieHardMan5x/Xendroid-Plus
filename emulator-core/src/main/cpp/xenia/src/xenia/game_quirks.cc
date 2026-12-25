@@ -298,12 +298,10 @@ static const Quirk kQuirks[] = {
      "resolve clears inside the game's render pass"},
     {0x4D530AA4, "spirv_texture_implicit_lod", true,
      "2D texture fetches with the host's LOD"},
-    {0x4D530AA4, "spirv_ps_relaxed_math", int64_t(1),
-     "no SM3 zero-multiply emulation in pixel shaders"},
+    // A6 (v0.6.0): spirv_ps_relaxed_math=1 and host_alpha_to_coverage=true
+    // removed for Forza Horizon 2 (aligned with FH1 #65 / DC-FH2 stability).
     {0x4D530AA4, "spirv_vs_relaxed_math", int64_t(1),
      "no SM3 zero-multiply emulation in vertex shaders"},
-    {0x4D530AA4, "host_alpha_to_coverage", true,
-     "alpha to coverage by the host's fixed function"},
     {0x4D530AA4, "vulkan_depth_4x_as_1x", true,
      "4x depth-only draws into the 1x surface of their samples"},
     {0x4D530AA4, "vulkan_samples_as_pixels_simple_ps", true,
@@ -383,6 +381,11 @@ static const Quirk kQuirks[] = {
     // honoured, the screen went white. Both sides: the lighting of the
     // original, with the direct resolves and the resolves into textures still
     // used for them (frame dump and runtime A/B, 2026-10-06).
+    // Note (v0.6.0 A1): accurate_resolve_number_formats_auto,
+    // resolve_copy_dest_number_packing, and texture_integer_num_format are now
+    // enabled globally on demand so titles like Diablo III (#233), Sleeping
+    // Dogs, Skyrim (#232), BF3 (#214), and MW2 work automatically without
+    // per-title whitelisting; legacy entries below remain explicit no-ops.
     {0x4541098E, "accurate_resolve_number_formats", true,
      "resolve shaders that pack integer destinations"},
     {0x4541098E, "resolve_copy_dest_number_packing", true,
@@ -511,6 +514,13 @@ static const Quirk kQuirks[] = {
      "its CPU reads what the GPU writes with memory export"},
     {0x53510823, "memexport_await_fences", true,
      "the output is in guest memory when the GPU signals"},
+    // Battlefield 3 loads with its CPU waiting for what the GPU exports. The
+    // same Adreno 740 with Turnip: without the output in guest memory its job
+    // threads (JobManager1-4) looped and the loading screen never ended (log
+    // stopped at frame 1083, #214); with it the level loaded and ran (frame
+    // 2394, #268, 2026-12-19).
+    {0x45410950, "memexport_enable", true,
+     "its loading waits for what the GPU writes with memory export"},
     // Forza Motorsport 4 resolves its car shadow's 16-bit fixed depth moments
     // as signed integers with an exponent bias of +10 and samples them as
     // integers times 2^-15 (num_format integer, exponent adjust -15). Packed
@@ -569,20 +579,61 @@ static const Quirk kQuirks[] = {
     // quantization in the pixel shader to avoid transparent/missing ground.
     {0x4D5307F1, "depth_float24_convert_in_pixel_shader", true,
      "float24 depth quantization prevents transparent terrain"},
+    // Converting that depth for each sample holds the frame rate back where the
+    // GPU is the limit: 10.7 to 13.4 FPS without it in one scene (POCO F7, 6
+    // pairs: +25.5%, 95% CI +17% to +34%). All the samples of a pixel then get
+    // the depth of its center, which is less exact on slopes.
+    {0x4D5307F1, "vulkan_float24_ps_sample_shading", false,
+     "float24 depth once per pixel instead of once per sample"},
+    {0x4D5307F1, "vulkan_float24_substitute_sample_shading", false,
+     "float24 depth once per pixel instead of once per sample"},
+    // Fable II's memexport output (terrain tessellation, and the dog's skinned
+    // fur-shell vertices read by VS 7C5710DEF3EE33C4) is consumed only by
+    // later GPU draws, so with memexport_enable off it is never read back into
+    // guest RAM. The export range shares its first and last 4 KB pages with
+    // neighbouring data the game's CPU writes (each frame or two). Without
+    // preservation such a CPU write invalidates the whole page, and the next
+    // vertex-buffer request for the export range re-uploads the stale guest
+    // RAM over the fresh GPU-written output: the fur shells read corrupted
+    // vertices and stretch giant translucent/dark polygons across the screen
+    // for one frame (white bars at the lake, dark overlays in the cave).
+    {0x4D5307F1, "shared_memory_preserve_gpu_writes", true,
+     "CPU writes keep GPU-written memexport pages in guest memory"},
     // Spider-Man titles: screen-space / post-FX quads outside [0, 1] clip Z
-    // require depth clamping rather than near/far clipping.
-    {0x4156081C, "vulkan_depth_clamp_without_depth", true,
+    // require depth clamping rather than near/far clipping. Near plane clipping
+    // drops the alpha some passes of Shattered Dimensions rely on (Xenia Edge
+    // 25597a546). (4156081C is Call of Duty: World at War, which clips as
+    // usual.)
+    {0x41560815, "vulkan_depth_clamp_without_depth", true,
      "Spider-Man: Web of Shadows screen-space draws outside depth range"},
-    {0x4156081C, "force_depth_clamp", true,
+    {0x41560815, "force_depth_clamp", true,
      "Spider-Man: Web of Shadows depth clamp"},
-    {0x41560878, "vulkan_depth_clamp_without_depth", true,
+    {0x41560881, "vulkan_depth_clamp_without_depth", true,
      "Spider-Man: Shattered Dimensions screen-space draws outside depth range"},
-    {0x41560878, "force_depth_clamp", true,
+    {0x41560881, "force_depth_clamp", true,
      "Spider-Man: Shattered Dimensions depth clamp"},
-    {0x415608B1, "vulkan_depth_clamp_without_depth", true,
+    {0x415608B2, "vulkan_depth_clamp_without_depth", true,
      "Spider-Man: Edge of Time screen-space draws outside depth range"},
-    {0x415608B1, "force_depth_clamp", true,
+    {0x415608B2, "force_depth_clamp", true,
      "Spider-Man: Edge of Time depth clamp"},
+    // The Chronicles of Riddick: Assault on Dark Athena: near and far plane
+    // clipping drops the setup draws its lighting passes read (Xenia Edge
+    // 25597a546, whose force_depth_clamp is for this game).
+    {0x494707EE, "force_depth_clamp", true,
+     "its lighting reads draws outside the depth range"},
+    // Mass Effect: the fast occlusion query estimate makes the Earth seen
+    // through the Normandy window (and other objects) vanish for single
+    // frames, so wait for the real sample counts instead. UE3's decals also
+    // z-fight and flicker without the shader depth bias (canary title #154).
+    // Draws whose pipeline is still compiling are dropped by default, which
+    // makes character parts (head, helmet, torso) pop in late when a new
+    // shader is first used - wait for the pipeline instead.
+    {0x4D5307E8, "occlusion_query", "strict",
+     "Earth and objects no longer vanish for a frame"},
+    {0x4D5307E8, "depth_bias_shader_offset", true,
+     "prevents UE3 decal flicker and z-fighting"},
+    {0x4D5307E8, "vulkan_async_skip_draws", false,
+     "wait for new pipelines instead of dropping their draws (missing parts)"},
     // Peter Jackson's King Kong: inline APC delivery inside synchronous file
     // reads deadlocks the audio/streaming worker.
     {0x555307D3, "file_read_no_apc_inline", true,

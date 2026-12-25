@@ -23,6 +23,7 @@
 #include "xenia/kernel/guest_scheduler.h"
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/xam/user_profile.h"
+#include "xenia/kernel/xam/xam_content_device_util.h"
 #include "xenia/kernel/xfile.h"
 #include "xenia/kernel/xobject.h"
 #include "xenia/vfs/devices/host_path_device.h"
@@ -30,6 +31,7 @@
 #include "xenia/vfs/virtual_file_system.h"
 
 DECLARE_int32(license_mask);
+DECLARE_bool(mount_memory_unit);
 
 DEFINE_string(
     content_loose_dirs, "",
@@ -140,8 +142,22 @@ void ContentPackage::LoadPackageLicenseMask(
 }
 
 ContentManager::ContentManager(KernelState* kernel_state,
-                               const std::filesystem::path& root_path)
+                               const std::filesystem::path& root_path,
+                               const std::filesystem::path& mu_root_path)
     : kernel_state_(kernel_state), root_path_(root_path) {
+  if (!mu_root_path.empty()) {
+    std::error_code ec;
+    const auto resolved = std::filesystem::absolute(mu_root_path, ec);
+    mu_root_path_ = ec ? mu_root_path : resolved;
+  } else if (kernel_state_ && kernel_state_->emulator() &&
+             !kernel_state_->emulator()->storage_root().empty()) {
+    std::error_code ec;
+    const auto resolved = std::filesystem::absolute(
+        kernel_state_->emulator()->storage_root(), ec);
+    if (!ec) {
+      mu_root_path_ = resolved / "mu" / "Content";
+    }
+  }
   if (!cvars::content_root_secondary.empty()) {
     std::error_code ec;
     const auto resolved =
@@ -304,8 +320,17 @@ ContentManager::SecondaryTypeFolders() const {
   return result;
 }
 
+bool ContentManager::IsMemoryUnitDevice(uint32_t device_id) const {
+  return IsMemoryUnitDeviceId(device_id);
+}
+
+bool ContentManager::HasMemoryUnitRoot() const {
+  return cvars::mount_memory_unit && !mu_root_path_.empty();
+}
+
 std::filesystem::path ContentManager::ResolvePackageRoot(
-    uint64_t xuid, uint32_t title_id, XContentType content_type) const {
+    uint32_t device_id, uint64_t xuid, uint32_t title_id,
+    XContentType content_type) const {
   if (title_id == kCurrentlyRunningTitleId) {
     title_id = kernel_state_->title_id();
   }
@@ -319,6 +344,9 @@ std::filesystem::path ContentManager::ResolvePackageRoot(
   // content_root/xuid/title_id/content_type/
   const auto relative =
       std::filesystem::path(xuid_str) / title_id_str / content_type_str;
+  if (IsMemoryUnitDevice(device_id)) {
+    return mu_root_path_ / relative;
+  }
   return RootOf(relative) / relative;
 }
 
@@ -376,6 +404,10 @@ X_RESULT ContentManager::ResolvePackagePath(const uint64_t xuid,
                                             const XCONTENT_AGGREGATE_DATA& data,
                                             std::filesystem::path& path,
                                             const uint32_t disc_number) const {
+  const uint32_t device_id = data.device_id;
+  if (IsMemoryUnitDevice(device_id) && !HasMemoryUnitRoot()) {
+    return X_ERROR_DEVICE_NOT_CONNECTED;
+  }
   std::string file_name = data.file_name();
   const bool shared =
       !file_name.empty() && (uint8_t(file_name[0]) & kSharedContentFileNameBit);
@@ -389,9 +421,11 @@ X_RESULT ContentManager::ResolvePackagePath(const uint64_t xuid,
   // The host has to keep the name as it is, which Windows doesn't for one
   // ending in a dot.
   const std::filesystem::path folder_name = xe::to_path(file_name);
+  const std::filesystem::path& base_root =
+      IsMemoryUnitDevice(device_id) ? mu_root_path_ : root_path_;
   std::error_code ec;
-  if (std::filesystem::absolute(root_path_ / folder_name, ec) !=
-      std::filesystem::absolute(root_path_, ec) / folder_name) {
+  if (std::filesystem::absolute(base_root / folder_name, ec) !=
+      std::filesystem::absolute(base_root, ec) / folder_name) {
     return X_ERROR_INVALID_NAME;
   }
 
@@ -407,8 +441,8 @@ X_RESULT ContentManager::ResolvePackagePath(const uint64_t xuid,
       used_xuid = 0;
     }
 
-    auto package_root =
-        ResolvePackageRoot(used_xuid, title_id, data.content_type);
+    auto package_root = ResolvePackageRoot(device_id, used_xuid, title_id,
+                                           data.content_type);
     std::filesystem::path package_path = package_root / folder_name;
 
     std::error_code exists_ec;
@@ -431,7 +465,7 @@ X_RESULT ContentManager::ResolvePackagePath(const uint64_t xuid,
 
   if (data.content_type == XContentType::kPublisher) {
     const std::unordered_set<uint32_t> title_ids =
-        FindPublisherTitleIds(xuid, data.title_id);
+        FindPublisherTitleIds(xuid, data.title_id, device_id);
 
     for (const auto& title_id : title_ids) {
       auto package_path = get_package_path(title_id);
@@ -466,7 +500,8 @@ X_RESULT ContentManager::ResolveReadPath(const uint64_t xuid,
   // root, and installed content (primary or secondary) takes precedence.
   std::error_code ec;
   const bool installed_exists = std::filesystem::exists(path, ec) && !ec;
-  if (ShouldFallbackToLoosePackage(installed_exists, data.content_type)) {
+  if (!IsMemoryUnitDevice(data.device_id) &&
+      ShouldFallbackToLoosePackage(installed_exists, data.content_type)) {
     if (const auto* package = FindLoosePackage(data)) {
       path = package->path;
       if (is_loose) {
@@ -494,7 +529,7 @@ static std::filesystem::path PackageHeaderPath(
 }
 
 std::unordered_set<uint32_t> ContentManager::FindPublisherTitleIds(
-    const uint64_t xuid, uint32_t base_title_id) const {
+    const uint64_t xuid, uint32_t base_title_id, uint32_t device_id) const {
   if (base_title_id == kCurrentlyRunningTitleId) {
     base_title_id = kernel_state_->title_id();
   }
@@ -502,9 +537,18 @@ std::unordered_set<uint32_t> ContentManager::FindPublisherTitleIds(
 
   std::string publisher_id_regex =
       fmt::format("^{:04X}.*", static_cast<uint16_t>(base_title_id >> 16));
-  // Get all publisher entries across primary and secondary roots.
+  // Get all publisher entries across the target device's roots.
+  std::vector<std::filesystem::path> search_roots;
+  if (IsMemoryUnitDevice(device_id)) {
+    if (!HasMemoryUnitRoot()) {
+      return title_ids;
+    }
+    search_roots.push_back(mu_root_path_);
+  } else {
+    search_roots = Roots();
+  }
   std::vector<xe::filesystem::FileInfo> publisher_entries;
-  for (const auto& root : Roots()) {
+  for (const auto& root : search_roots) {
     const auto xuid_dir = root / fmt::format("{:016X}", xuid);
     std::error_code dir_ec;
     if (!std::filesystem::is_directory(xuid_dir, dir_ec) || dir_ec) {
@@ -543,16 +587,21 @@ std::vector<XCONTENT_AGGREGATE_DATA> ContentManager::ListContent(
     const XContentType content_type) const {
   std::vector<XCONTENT_AGGREGATE_DATA> result;
 
+  if (IsMemoryUnitDevice(device_id) && !HasMemoryUnitRoot()) {
+    return result;
+  }
+
   std::unordered_set<uint32_t> title_ids = {title_id};
 
   if (content_type == XContentType::kPublisher) {
-    title_ids = FindPublisherTitleIds(xuid, title_id);
+    title_ids = FindPublisherTitleIds(xuid, title_id, device_id);
   }
 
   for (const uint32_t& title_id : title_ids) {
     // Search path:
     // content_root/xuid/title_id/type_name/*
-    auto package_root = ResolvePackageRoot(xuid, title_id, content_type);
+    auto package_root =
+        ResolvePackageRoot(device_id, xuid, title_id, content_type);
     auto file_infos = xe::filesystem::ListFiles(package_root);
 
     for (const auto& file_info : file_infos) {
@@ -565,6 +614,10 @@ std::vector<XCONTENT_AGGREGATE_DATA> ContentManager::ListContent(
       if (XSUCCEEDED(ReadContentHeaderFile(file_info.path / file_info.name,
                                            xuid, title_id, content_type,
                                            content_data))) {
+        content_data.device_id = device_id;
+        if (content_data.file_name().empty()) {
+          content_data.set_file_name(xe::path_to_utf8(file_info.name));
+        }
         result.emplace_back(std::move(content_data));
         continue;
       }
@@ -597,7 +650,7 @@ std::vector<XCONTENT_AGGREGATE_DATA> ContentManager::ListContent(
     }
 
     // Loose packages, unless one installed under the same name came first.
-    if (IsLooseContentType(content_type)) {
+    if (!IsMemoryUnitDevice(device_id) && IsLooseContentType(content_type)) {
       const uint32_t resolved_title_id = title_id == kCurrentlyRunningTitleId
                                              ? kernel_state_->title_id()
                                              : title_id;
@@ -787,6 +840,12 @@ X_RESULT ContentManager::ReadContentHeaderFile(
 
     fclose(file);
     std::memcpy(&data, buffer.data(), buffer.size());
+    // Normalize ownership/location fields to match the directory that actually
+    // stores the package so multi-profile / migrated saves never expose stale
+    // XUID or title_id metadata (#236).
+    data.content_type = content_type;
+    data.title_id = title_id;
+    data.xuid = xuid;
     return X_STATUS_SUCCESS;
   }
   return X_STATUS_NO_SUCH_FILE;
@@ -1223,6 +1282,13 @@ bool ContentManager::IsContentOpen(
 bool ContentManager::IsRootOpen(const std::string_view root_name) {
   auto global_lock = global_critical_region_.Acquire();
   return open_packages_.count(string_key_insensitive(root_name)) != 0;
+}
+
+bool ContentManager::IsRootOnMemoryUnit(const std::string_view root_name) {
+  auto global_lock = global_critical_region_.Acquire();
+  const auto it = open_packages_.find(string_key_insensitive(root_name));
+  return it != open_packages_.end() &&
+         IsMemoryUnitDevice(it->second->GetPackageContentData().device_id);
 }
 
 void ContentManager::CloseOpenedFilesFromContent(

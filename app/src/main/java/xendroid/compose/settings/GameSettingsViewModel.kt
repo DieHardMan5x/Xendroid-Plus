@@ -25,7 +25,7 @@ import xendroid.compose.compatibility.SettingsProfiles
 
 /**
  * Drives the per-game override editor. Implements [SettingsHost] so it reuses the same
- * SettingRow composables as the global screen; layered on top is the override toggle
+ * setting rows as the global screen; layered on top is the override toggle
  * ([setOverride]) + the inherited-value display. The repo keeps the override set sparse
  * and patches just edited keys on [flush], preserving unknown TOML entries.
  */

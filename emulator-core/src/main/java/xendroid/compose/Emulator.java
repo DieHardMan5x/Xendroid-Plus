@@ -169,6 +169,9 @@ public class Emulator extends xendroid.emulator.Emulator{
     public native void msgbox_submit(long id, int button);
     public native void msgbox_cancel_all();
 
+    /** The oldest notice of the core not taken yet, or null. */
+    public native GuestNotification notification_take();
+
     public native DiscSwapRequest disc_request();
     public native void disc_submit(long id, boolean accepted, String path);
     public native void disc_cancel_all();
@@ -205,6 +208,22 @@ public class Emulator extends xendroid.emulator.Emulator{
     public native String p2p_status_json();
     public native String netplay_status_json();
 
+    // ---- Live Patches & Cheats JNI bridge.
+    public static final int LIVE_PATCH_OK_LIVE = 0;
+    public static final int LIVE_PATCH_OK_NEXT_BOOT = 1;
+    public static final int LIVE_PATCH_NOT_READY = -1;
+    public static final int LIVE_PATCH_NOT_FOUND = -2;
+    public static final int LIVE_PATCH_BLOCKED_LIVE = -3;
+    public static final int LIVE_PATCH_BLOCKED_P2P = -4;
+    public static final int LIVE_PATCH_CONFLICT = -5;
+    public static final int LIVE_PATCH_REQUIRES_RESTART = -6;
+    public static final int LIVE_PATCH_IO_ERROR = -7;
+    public static final int LIVE_PATCH_INVALID_INPUT = -8;
+
+    public native String nativeListLivePatches();
+    public native int nativeSetLivePatchEnabled(String patchId, boolean enabled, boolean persistToFile);
+    public native int nativeDisableAllLiveCheats();
+    public native int nativeImportLivePatch(String fileName, String tomlContent);
     // ---- Real-path (All Files Access) scan probes: take an ABSOLUTE host path
     // (no Context: no ContentResolver / fd). The core's real-path DiscImageDevice /
     // DiscZarchiveDevice / Extract*Metadata back these. format: 0=ISO, 1=XEX_FOLDER,
@@ -303,6 +322,7 @@ public class Emulator extends xendroid.emulator.Emulator{
         public int language;      // XLanguage
         public int country;       // XOnlineCountry
         public boolean hasAvatar; // tile_64.png present
+        public String onlineXuid; // 16-char uppercase hex: what a title sees while on Xbox Live
     }
 
     /** A pending guest text-entry prompt. */
@@ -323,6 +343,17 @@ public class Emulator extends xendroid.emulator.Emulator{
         public String[] buttons;  // the guest's own labels, at least one
         public int activeButton;  // index the guest pre-focused
         public int flags;         // raw guest flags
+    }
+
+    /** A notice of the core for the player: an achievement, the game's own text or the emulator's. */
+    public static class GuestNotification {
+        public long id;
+        public int kind;       // xe::ui::HostNotificationKind
+        public int message;    // xe::ui::HostNotificationMessage, 0 when only the texts say what it is
+        public String title;
+        public String text;
+        public int userIndex;
+        public int position;   // where on the screen, 0..10 as the console numbers it
     }
 
     /** A pending guest disc-swap prompt. */

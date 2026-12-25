@@ -3212,7 +3212,6 @@ void A64Backend::InitializeBackendContext(void* ctx) {
   a64_ctx->fpcr_fpu = DEFAULT_FPU_FPCR;
   a64_ctx->fpcr_vmx = DEFAULT_VMX_FPCR;
   a64_ctx->flags = (1U << kA64BackendNJMOn);  // NJM on by default
-  a64_ctx->guest_tick_count = Clock::GetGuestTickCountPointer();
   a64_ctx->guest_to_host_thunk_address =
       reinterpret_cast<uint64_t>(guest_to_host_thunk_);
   a64_ctx->guest_to_host_thunk_no_vec_address =
@@ -3461,6 +3460,9 @@ bool A64Backend::RestoreThreadContext(ByteStream* stream, void* ctx) {
   bctx->spin_park_episode_start_ns = stream->Read<int64_t>();
   bctx->spin_park_last_ns = stream->Read<int64_t>();
   bctx->spin_park_last_generation = stream->Read<uint32_t>();
+  // The times above are of the clock it was saved with: the next poll begins
+  // another wait.
+  bctx->spin_park_episode_function = 0;
   bctx->dynamic_target_in_body = stream->Read<uint32_t>();
   const uint32_t depth = stream->Read<uint32_t>();
   const uint32_t pending_sync_depth = stream->Read<uint32_t>();

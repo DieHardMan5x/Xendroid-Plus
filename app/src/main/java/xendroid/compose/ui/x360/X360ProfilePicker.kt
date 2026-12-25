@@ -6,8 +6,8 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.background
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -41,9 +41,12 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
@@ -75,8 +78,9 @@ import kotlinx.coroutines.launch
 import xendroid.compose.R
 import xendroid.compose.gamepad.NavRepeat
 import xendroid.compose.ui.design.LocalSwapConfirm
-import xendroid.compose.ui.design.padButtonOf
+import xendroid.compose.ui.design.MetroFootShade
 import xendroid.compose.ui.design.PadButton
+import xendroid.compose.ui.design.padButtonOf
 import xendroid.compose.ui.library.GameLibraryViewModel
 
 /*
@@ -145,6 +149,8 @@ internal fun X360ProfilePicker(
      * moment to build what is under it, which takes a while and is not seen.
      */
     onLeave: () -> Unit = {},
+    /** The settings put a profile on Xbox Live: each name carries the "LIVE" seal. */
+    liveReady: Boolean = rememberX360LiveReady() == true,
 ) {
     val sound = LocalX360Sound.current
     val context = LocalContext.current
@@ -341,6 +347,7 @@ internal fun X360ProfilePicker(
                             },
                             signedIn = p.xuid.equals(activeXuid, ignoreCase = true),
                             signingIn = signingIn == p.xuid,
+                            live = liveReady,
                             info = profileLines[p.xuid.uppercase()].orEmpty(),
                             centre = centre0 + k * pitch,
                             pitch = pitch,
@@ -372,7 +379,9 @@ internal fun X360ProfilePicker(
                     Triple(if (swap) "B" else "A", select, { choose(selected) }),
                     Triple(if (swap) "A" else "B", back, { back() }),
                 ),
-                modifier = Modifier.zIndex(2f).offset(m.canvasX + m.margin, m.canvasY + m.canvasH - m.px(56f)),
+                modifier = Modifier.zIndex(2f).offset(m.canvasX + m.margin, m.canvasY + m.canvasH - m.px(56f))
+                    // Upright, the page ends on the pale floor the avatars stand on.
+                    .then(if (m.portrait) Modifier.legendPlate() else Modifier),
             )
         }
         // Until the figures are up the page stands behind a floor of its own (they are drawn all the while, under it), with the
@@ -402,6 +411,13 @@ internal fun X360ProfilePicker(
 
 /** A profile with no avatar that was chosen, waiting for the answer. */
 private class AvatarAsk(val xuid: String, val name: String)
+
+/** The dark ground of the page's foot, just past the words on every side. */
+private fun Modifier.legendPlate(): Modifier = drawBehind {
+    val x = 12.dp.toPx()
+    val y = 6.dp.toPx()
+    drawRoundRect(MetroFootShade, Offset(-x, -y), Size(size.width + x * 2, size.height + y * 2), CornerRadius(y * 2))
+}
 
 /**
  * What the page stands on, alone: the console's dark floor, or the player's own picture. It holds the screen between
@@ -466,6 +482,8 @@ private fun ProfileSlot(
     signedIn: Boolean,
     /** The profile was just chosen: its writing reads "SIGNING IN", in green, with the dots going. */
     signingIn: Boolean,
+    /** The "LIVE" seal beside the name. */
+    live: Boolean,
     /** The line written under the name. */
     info: String,
     /** Where the avatar stands across the page, in canvas units. */
@@ -496,7 +514,8 @@ private fun ProfileSlot(
         signedIn -> stringResource(R.string.x360_pick_signed_in)
         else -> ""
     }
-    val spokenName = if (spokenState.isEmpty()) name else stringResource(R.string.x360_pick_spoken, name, spokenState)
+    val liveName = if (live) stringResource(R.string.live_profile_spoken, name) else name
+    val spokenName = if (spokenState.isEmpty()) liveName else stringResource(R.string.x360_pick_spoken, liveName, spokenState)
     val spoken = if (info.isEmpty()) spokenName else stringResource(R.string.x360_pick_spoken, spokenName, info)
     val text = X360Colors.text
     Box(
@@ -544,10 +563,14 @@ private fun ProfileSlot(
             Gamerpic(player, name, m.px(33f).coerceAtLeast(22.dp), m)
             Spacer(Modifier.height(m.px(32f)))
             Box(Modifier.defaultMinSize(minHeight = m.px(30f)), contentAlignment = Alignment.CenterStart) {
-                Text(
-                    name, style = x360Style(m.px(21.6f).coerceAtLeast(12.dp)).copy(shadow = shade),
-                    color = text.copy(alpha = 0.94f), maxLines = 1, overflow = TextOverflow.Ellipsis,
-                )
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(m.px(6f))) {
+                    Text(
+                        name, style = x360Style(m.px(21.6f).coerceAtLeast(12.dp)).copy(shadow = shade),
+                        color = text.copy(alpha = 0.94f), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (live) X360LiveSeal(m)
+                }
             }
             // Under the name: how many games, and how long this profile has played.
             if (info.isNotEmpty()) Text(

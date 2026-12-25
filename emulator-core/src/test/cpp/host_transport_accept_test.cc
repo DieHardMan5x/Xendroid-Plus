@@ -113,10 +113,15 @@ void TestSourceContracts(const std::filesystem::path& repo_cpp_dir) {
     assert(src.find(": X_INVALID_SOCKET") == std::string::npos);
   }
 
-  // UPnP calls during NetDll_bind and DownloadPortMappings must be non-blocking async.
+  // UPnP calls during Socket Bind (xsocket.cc) and DownloadPortMappings (XLiveAPI.cpp)
+  // must be non-blocking async; NetDll_bind_entry no longer duplicates UPnP mapping.
   const std::string xam_net = ReadTextFile(xenia_kernel / "xam" / "xam_net.cc");
   assert(xam_net.find(".EnsureUpnpMapping(") == std::string::npos);
-  assert(xam_net.find(".EnsureUpnpMappingAsync(") != std::string::npos);
+  assert(xam_net.find(".EnsureUpnpMappingAsync(") == std::string::npos);
+
+  const std::string xsocket_cc = ReadTextFile(xenia_kernel / "xsocket.cc");
+  assert(xsocket_cc.find(".EnsureUpnpMapping(") == std::string::npos);
+  assert(xsocket_cc.find(".EnsureUpnpMappingAsync(") != std::string::npos);
 
   const std::string xlive_api = ReadTextFile(xenia_kernel / "XLiveAPI.cpp");
   assert(xlive_api.find(".EnsureUpnpMapping(") == std::string::npos);

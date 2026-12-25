@@ -33,6 +33,7 @@
 #include "xenia/kernel/xam/xstorage_compat.h"
 #include "xenia/kernel/xam/xstorage_pagination.h"
 #include "xenia/kernel/xam/unmarshaller/xstring_verify_unmarshaller.h"
+#include "xenia/kernel/xam/xstring_verify_layout.h"
 #include "xenia/kernel/xam/unmarshaller/xuser_estimate_rank_for_ratings_unmarshaller.h"
 #include "xenia/kernel/xam/unmarshaller/xuser_findusers_unmarshaller.h"
 #include "xenia/kernel/xboxkrnl/xboxkrnl_modules.h"
@@ -987,14 +988,10 @@ X_HRESULT XLiveBaseApp::XInviteSend(uint32_t buffer_ptr) {
     return deserialize_result;
   }
 
-  if (auto* drawer = kernel_state_->emulator()->imgui_drawer()) {
-    new xe::ui::HostNotificationWindow(
-        drawer, "Invites aren't supported!",
-        xe::to_utf8(unmarshaller.DisplayString()), 0);
-  } else {
-    XELOGW("Invites aren't supported: {}",
-           xe::to_utf8(unmarshaller.DisplayString()));
-  }
+  xe::ui::ShowHostNotification(
+      kernel_state_->emulator()->imgui_drawer(),
+      xe::ui::HostNotificationMessage::kInviteUnsupported,
+      "Invites aren't supported!", xe::to_utf8(unmarshaller.DisplayString()));
 
   return X_E_SUCCESS;
 }
@@ -1629,27 +1626,20 @@ X_HRESULT XLiveBaseApp::XStringVerify(uint32_t buffer_ptr) {
     return deserialize_result;
   }
 
-  unmarshaller.ZeroResults();
-
-  STRING_VERIFY_RESPONSE* responses_ptr =
-      unmarshaller.Results<STRING_VERIFY_RESPONSE>();
+  const uint16_t num_strings = unmarshaller.NumStrings();
+  const auto* task = unmarshaller.GetAsyncTask().GetXLiveAsyncTask();
+  if (task->results_size < xam::GetStringVerifyResultsSize(num_strings)) {
+    return X_HRESULT_FROM_WIN32(X_ERROR_INSUFFICIENT_BUFFER);
+  }
 
   for (auto const& string_to_verify : unmarshaller.StringToVerify()) {
     XELOGI("{}: {}", __func__, string_to_verify);
   }
 
-  uint32_t response_result_address =
-      memory_->HostToGuestVirtual(std::to_address(responses_ptr + 1));
-
-  X_HRESULT* response_results_ptr =
-      memory_->TranslateVirtual<X_HRESULT*>(response_result_address);
-
-  for (uint32_t i = 0; i < unmarshaller.NumStrings(); i++) {
-    response_results_ptr[i] = X_E_SUCCESS;
-  }
-
-  responses_ptr->num_strings = unmarshaller.NumStrings();
-  responses_ptr->string_result_ptr = response_result_address;
+  unmarshaller.ZeroResults();
+  xam::WriteStringVerifyResponse(
+      memory_->TranslateVirtual<uint8_t*>(task->results_ptr), task->results_ptr,
+      num_strings);
 
   return X_E_SUCCESS;
 }

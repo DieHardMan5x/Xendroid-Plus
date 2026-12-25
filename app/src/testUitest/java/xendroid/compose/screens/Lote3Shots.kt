@@ -9,6 +9,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
@@ -167,6 +168,8 @@ class Lote3Shots {
     @Config(qualifiers = Phone.LAND) @Test fun editorLand() { editor(InputMode.TOUCH); compose.shot("lote3/depois-editor-de-toque") }
     @Config(qualifiers = Phone.LAND) @Test fun editorGlobals() {
         editor(InputMode.TOUCH, pick = null)
+        compose.onNodeWithText("Ferramentas e salvar").performClick()
+        Fixture.settle(10)
         compose.onAllNodesWithText("Gerais").onFirst().performClick()
         Fixture.settle(10)
         compose.screen("lote3/depois-editor-de-toque-gerais")

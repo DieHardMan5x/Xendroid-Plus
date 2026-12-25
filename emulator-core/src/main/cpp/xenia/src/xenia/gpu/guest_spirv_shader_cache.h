@@ -71,6 +71,18 @@ class GuestSpirvShaderCache {
     // subclass (not the shared base, so it can't be read through the base ref).
     virtual bool depth_float24_round() const = 0;
     virtual bool depth_float24_convert_in_pixel_shader() const = 0;
+
+    // Whether render targets of the format are 16-bit fixed ones remapped to
+    // SNORM, and the blending of RT0 can take the source without the remap from
+    // a second output of the pixel shader (dual-source blending).
+    virtual bool CanUndoFixed16RemapForBlending(
+        xenos::ColorRenderTargetFormat format) const {
+      return false;
+    }
+
+    // Whether the alpha of 7e3 render targets is also written to their 2-bit
+    // companions.
+    virtual bool alpha_7e3_companions_supported() const { return false; }
   };
 
   GuestSpirvShaderCache(Host& host, const RegisterFile& register_file,

@@ -42,4 +42,5 @@
     <string name="xd_menu_stretch_sub">Estica a imagem do jogo para preencher a tela</string>
     <string name="xd_set_pinned_cd">Desafixar dos ajustes rápidos</string>
     <string name="xd_savestate_no_slots">Nenhum slot de estado salvo disponível.</string>
+    <string name="time_just_now">agora mesmo</string>
 </resources>

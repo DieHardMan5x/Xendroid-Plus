@@ -46,16 +46,27 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonObject
 import java.io.File
 import java.util.Locale
 import kotlin.math.roundToInt
 import xendroid.compose.core.BatteryReadout
 import xendroid.compose.core.BatteryTimeEstimate
 import xendroid.compose.core.EmulatorSession
+import xendroid.compose.core.FrameTimeWorst
+import xendroid.compose.core.FrametimeGraphMath
 import xendroid.compose.core.GpuLoad
 import xendroid.compose.core.GpuLoadReader
 import xendroid.compose.core.presentSubmissionRate
 import xendroid.compose.core.HudDetail
+import xendroid.compose.core.HudGraphMode
 import xendroid.compose.core.HudMetric
 import xendroid.compose.core.PerformancePanel
 import xendroid.compose.core.SocThermometer
@@ -95,6 +106,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.lerp
 import xendroid.compose.ui.design.XdFonts
 import xendroid.compose.ui.design.horizontalScrollFade
+import xendroid.compose.ui.design.xdRound
 import xendroid.compose.ui.ingame.HudTone
 import xendroid.compose.ui.ingame.PanelSection
 import xendroid.compose.ui.ingame.performancePanelSections
@@ -187,6 +199,17 @@ internal fun readControllerBatteryPercent(): Int? {
         }
         lowest
     }.getOrNull()
+}
+
+/** A reading too costly for every tick: taken once a second and held in between. */
+internal class OncePerSecond<T>(private val pollHz: Int, initial: T, private val read: () -> T) {
+    var value = initial
+        private set
+
+    fun at(tick: Long): T {
+        if (tick % pollHz.coerceIn(1, 10) == 0L) value = read()
+        return value
+    }
 }
 
 private fun readRamUsage(context: Context): Pair<Long, Long> {
@@ -283,7 +306,59 @@ internal data class HudSample(
     /** With frame generation on: the frames per second reaching the screen (the game's and the generated ones). */
     val fgFps: Double? = null,
     val zeroFg: ZeroFgHudReadout? = null,
+    /** Active P2P / Netplay latency in milliseconds; null when offline (hidden). */
+    val p2pPingMs: Int? = null,
 )
+
+/**
+ * Extracts active multiplayer latency in milliseconds from native `p2pStatusJson` / `netplayStatusJson`.
+ * Returns `null` when no multiplayer session is connected so the P2P ping chip stays hidden offline.
+ */
+internal fun parseP2pPingMs(p2pJson: String?, netplayJson: String? = null): Int? {
+    if (!p2pJson.isNullOrBlank()) {
+        runCatching {
+            val obj = Json.parseToJsonElement(p2pJson).jsonObject
+            val active = (obj["active"] as? JsonPrimitive)?.booleanOrNull == true
+            if (active) {
+                val peers = obj["peers"] as? JsonArray
+                var worstPeerRtt: Int? = null
+                var anyConnected = false
+                peers?.forEach { elem ->
+                    val peer = elem as? JsonObject ?: return@forEach
+                    val state = (peer["state"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+                    if (state.equals("connected", ignoreCase = true)) {
+                        anyConnected = true
+                        val rtt = ((peer["rtt_ms"] ?: peer["ping_ms"]) as? JsonPrimitive)?.intOrNull
+                        if (rtt != null && rtt >= 0) {
+                            worstPeerRtt = maxOf(worstPeerRtt ?: 0, rtt)
+                        }
+                    }
+                }
+                if (worstPeerRtt != null) return worstPeerRtt
+                val topRtt = ((obj["rtt_ms"] ?: obj["ping_ms"]) as? JsonPrimitive)?.intOrNull
+                if (anyConnected && topRtt != null && topRtt >= 0) return topRtt
+            }
+        }
+    }
+    if (!netplayJson.isNullOrBlank()) {
+        runCatching {
+            val obj = Json.parseToJsonElement(netplayJson).jsonObject
+            val connected = (obj["connected"] as? JsonPrimitive)?.booleanOrNull == true
+            val p2pActive = (obj["p2p_active"] as? JsonPrimitive)?.booleanOrNull == true
+            val slActive = (obj["systemlink_active"] as? JsonPrimitive)?.booleanOrNull == true
+            if (connected || p2pActive || slActive) {
+                val nat = obj["nat"] as? JsonObject
+                val stun = nat?.get("stun") as? JsonObject
+                val rtt = ((obj["rtt_ms"]
+                    ?: obj["ping_ms"]
+                    ?: stun?.get("rtt_ms")
+                    ?: nat?.get("rtt_ms")) as? JsonPrimitive)?.intOrNull
+                if (rtt != null && rtt > 0) return rtt
+            }
+        }
+    }
+    return null
+}
 
 /** The rows that need the battery's readings. */
 private val POWER_METRICS = setOf(HudMetric.POWER, HudMetric.BATTERY_LEVEL, HudMetric.BATTERY_TIME)
@@ -345,9 +420,11 @@ fun FpsOverlay(
     var offset by remember(titleId) { mutableStateOf(Offset(placed.x, placed.y)) }
     var scale by remember(titleId) { mutableStateOf(placed.scale) }
     LaunchedEffect(scaleOverride) { scaleOverride?.let { scale = it } }
-    // Round 2: the last samples of the frame rate (15 s at 4 Hz), for the graph.
-    var history by remember { mutableStateOf(emptyList<Float>()) }
+    // Round 2 / v0.6.0: the last samples (15 s at 4 Hz) for both frametime (ms) and FPS graphs.
+    var fpsHistory by remember { mutableStateOf(emptyList<Float>()) }
+    var frametimeHistory by remember { mutableStateOf(emptyList<Float>()) }
     val keepHistory by rememberUpdatedState(style.graph)
+    val graphMode by rememberUpdatedState(style.graphMode)
     val currentLook by rememberUpdatedState(look)
 
     var containerSize by remember { mutableStateOf(IntSize.Zero) }
@@ -379,12 +456,26 @@ fun FpsOverlay(
         var currentControllerBattery = sample.controllerBattery
         var currentFgFps = sample.fgFps
         var currentZeroFg = sample.zeroFg
+        var currentP2pPingMs = sample.p2pPingMs
+        var frameWorst = FrameTimeWorst()
+        val ramReading = OncePerSecond(pollHz, sample.ramUsed to sample.ramTotal) { readRamUsage(context) }
+        val batteryTemp = OncePerSecond(pollHz, sample.batteryCelsius) { readBatteryTemperature(context) }
 
         while (true) {
             val currentFps = session.averageFps()
             val currentFrameMs = session.lastFrameTimeMs()
 
-            if (keepHistory) history = (history + currentFps.toFloat()).takeLast(HISTORY)
+            if (keepHistory) fpsHistory = (fpsHistory + currentFps.toFloat()).takeLast(HISTORY)
+            // The histogram is copied only while the frame-time graph is on screen.
+            if (keepHistory && graphMode == HudGraphMode.FRAMETIME) {
+                frameWorst.sample(session.guestFrameTimeHistogram(), SystemClock.elapsedRealtime())?.let {
+                    frametimeHistory = (frametimeHistory + it).takeLast(HISTORY)
+                }
+            } else if (frametimeHistory.isNotEmpty()) {
+                frametimeHistory = emptyList()
+                // Or the first point next time would be the worst frame of all the time without the graph.
+                frameWorst = FrameTimeWorst()
+            }
             // Frame generation, once a second: the game's frames plus the generated ones, what the
             // arrow after the FPS shows; null while it is off or warming up.
             val generatedNs = SystemClock.elapsedRealtimeNanos()
@@ -402,9 +493,16 @@ fun FpsOverlay(
                 previousGeneratedNs = generatedNs
             }
             if (compact) {
+                if (tick % pollHz.coerceIn(1, 10) == 0L) {
+                    currentSocCelsius = withContext(Dispatchers.IO) {
+                        thermometer.readSmoothed(SystemClock.elapsedRealtime())
+                    }
+                }
+                tick++
                 sample = sample.copy(
                     fps = currentFps,
                     frameMs = currentFrameMs,
+                    socCelsius = currentSocCelsius,
                     fgFps = currentFgFps,
                     zeroFg = currentZeroFg,
                 )
@@ -423,6 +521,7 @@ fun FpsOverlay(
             var nextPower = currentPower
             var nextGpuMemory = currentGpuMemory
             var nextControllerBattery = currentControllerBattery
+            var nextP2pPingMs = currentP2pPingMs
             val stats = withContext(Dispatchers.IO) {
                 val newCpuMs = if (HudMetric.CPU in metrics) Process.getElapsedCpuTime() else previousCpuMs
                 val newWallNs = SystemClock.elapsedRealtimeNanos()
@@ -442,14 +541,14 @@ fun FpsOverlay(
 
                 val gpuUsage = if (HudMetric.GPU in metrics) gpuLoad.read() else null
 
-                val bTemp = if (HudMetric.BATTERY_TEMPERATURE in metrics) readBatteryTemperature(context) else 0f
-                // The SoC's sensors once a second (a handful of small sysfs reads): heat moves slowly.
+                val bTemp = if (HudMetric.BATTERY_TEMPERATURE in metrics) batteryTemp.at(tick) else 0f
+                // The SoC's sensors once a second with EMA smoothing (alpha = 0.35, spike > 20 °C/s rejected).
                 val sTemp = when {
                     HudMetric.SOC_TEMPERATURE !in metrics -> null
-                    tick % pollHz.coerceIn(1, 10) == 0L -> thermometer.read()
+                    tick % pollHz.coerceIn(1, 10) == 0L -> thermometer.readSmoothed(SystemClock.elapsedRealtime())
                     else -> currentSocCelsius
                 }
-                val ram = if (HudMetric.RAM in metrics) readRamUsage(context) else (0L to 0L)
+                val ram = if (HudMetric.RAM in metrics) ramReading.at(tick) else (0L to 0L)
                 // The fuel gauge once a second: four binder calls are not worth 4 Hz.
                 if (metrics.any { it in POWER_METRICS } && tick % pollHz.coerceIn(1, 10) == 0L) {
                     val battery = runCatching { readBatterySample(context) }.getOrNull()
@@ -466,6 +565,13 @@ fun FpsOverlay(
                 if (HudMetric.CONTROLLER_BATTERY in metrics && tick % pollHz.coerceIn(1, 10) == 0L) {
                     nextControllerBattery = readControllerBatteryPercent()
                 }
+                if (HudMetric.P2P_PING in metrics && tick % pollHz.coerceIn(1, 10) == 0L) {
+                    val p2pJson = runCatching { session.p2pStatusJson() }.getOrNull()
+                    val netJson = runCatching { session.netplayStatusJson() }.getOrNull()
+                    nextP2pPingMs = parseP2pPingMs(p2pJson, netJson)
+                } else if (HudMetric.P2P_PING !in metrics) {
+                    nextP2pPingMs = null
+                }
                 tick++
                 Triple(cpuUsage, gpuUsage, ram) to (bTemp to sTemp)
             }
@@ -474,6 +580,7 @@ fun FpsOverlay(
             currentPower = nextPower
             currentGpuMemory = nextGpuMemory
             currentControllerBattery = nextControllerBattery
+            currentP2pPingMs = nextP2pPingMs
             sample = HudSample(
                 fps = currentFps,
                 frameMs = currentFrameMs,
@@ -489,13 +596,16 @@ fun FpsOverlay(
                 controllerBattery = currentControllerBattery,
                 fgFps = currentFgFps,
                 zeroFg = currentZeroFg,
+                p2pPingMs = currentP2pPingMs,
             )
 
             delay(periodMs)
         }
     }
 
-    val graph = if (style.graph) history else null
+    val graph = if (style.graph) {
+        if (style.graphMode == HudGraphMode.FRAMETIME) frametimeHistory else fpsHistory
+    } else null
     if (style.layout == HudLayout.HORIZONTAL) {
         // Round 2: a bar along the top or the bottom; a pinch sizes it, kept for this game.
         val portrait = LocalConfiguration.current.orientation == Configuration.ORIENTATION_PORTRAIT
@@ -624,6 +734,14 @@ private fun hudLines(sample: HudSample, metrics: Set<HudMetric>): List<HudLine> 
                 else -> HudTone.NORMAL
             }, HudMetric.CONTROLLER_BATTERY))
         }
+        if (HudMetric.P2P_PING in metrics) sample.p2pPingMs?.let { ping ->
+            val tone = when (FrametimeGraphMath.pingSeverity(ping)) {
+                0 -> HudTone.GOOD
+                1 -> HudTone.WARN
+                else -> HudTone.BAD
+            }
+            add(HudLine("P2P", AnnotatedString("$ping ms"), tone, HudMetric.P2P_PING))
+        }
     }
 }
 
@@ -640,6 +758,7 @@ private fun metricColor(metric: HudMetric?): Color = when (metric) {
     HudMetric.BATTERY_TIME -> Color(0xFFFFD58A)
     HudMetric.HOST_SUBMISSIONS -> Color(0xFFB8C4BD)
     HudMetric.CONTROLLER_BATTERY -> Color(0xFF7FE3B2)
+    HudMetric.P2P_PING -> Color(0xFF7FD9FF)
 }
 
 /** The label's colour: grey at no colour, the metric's own at full ([HudStyle.colors]). */
@@ -660,7 +779,7 @@ private fun hudTextStyle(look: HudLook, baseFontSizeSp: Float, scale: Float) = T
 )
 
 private fun Modifier.hudBackground(look: HudLook, style: HudStyle, scale: Float): Modifier =
-    if (look == HudLook.BOX && style.opacity > 0f) background(Color.Black.copy(alpha = style.opacity), RoundedCornerShape((8 * scale).dp)) else this
+    if (look == HudLook.BOX && style.opacity > 0f) background(Color.Black.copy(alpha = style.opacity), xdRound((8 * scale).dp)) else this
 
 /**
  * The HUD as drawn, from one [sample]: FPS alone (compact), the chosen [metrics] as rows of a
@@ -693,22 +812,27 @@ internal fun HudView(
             .width(IntrinsicSize.Max),
     ) {
         if (compact) {
+            val fpsColor = when {
+                (sample.socCelsius ?: 0f) >= FrametimeGraphMath.MINIMAL_THERMAL_HOT_C -> HudBad
+                (sample.socCelsius ?: 0f) >= FrametimeGraphMath.MINIMAL_THERMAL_WARN_C -> HudWarn
+                else -> lerp(HudText, HudGood, style.colors)
+            }
             Text(buildAnnotatedString {
-                withStyle(SpanStyle(color = lerp(HudText, HudGood, style.colors))) { append(fmt("%.0f", sample.fps)) }
+                withStyle(SpanStyle(color = fpsColor)) { append(fmt("%.0f", sample.fps)) }
                 sample.fgFps?.let { shown ->
                     withStyle(SpanStyle(color = HudLabel)) { append(" → ") }
-                    withStyle(SpanStyle(color = lerp(HudText, HudGood, style.colors))) { append(fmt("%.0f", shown)) }
+                    withStyle(SpanStyle(color = fpsColor)) { append(fmt("%.0f", shown)) }
                 }
                 append(" FPS")
                 withStyle(SpanStyle(color = HudLabel)) { append(" · ") }
                 append(fmt("%.1f ms", sample.frameMs))
             }, style = text, color = HudText, maxLines = 1)
-            graph?.let { FpsGraph(it, style.colors, Modifier.padding(top = (3 * scale).dp).width((96 * scale).dp).height((18 * scale).dp)) }
+            graph?.let { HudGraph(it, style.graphMode, style.colors, Modifier.padding(top = (3 * scale).dp).width((96 * scale).dp).height((18 * scale).dp)) }
         } else {
             if (panelSections != null) HudHeading(stringResource(R.string.xd_hud_now), text)
             rows.forEachIndexed { i, line ->
                 HudRow(line, text, scale, style.colors)
-                if (i == 0) graph?.let { FpsGraph(it, style.colors, Modifier.fillMaxWidth().padding(vertical = (2 * scale).dp).height((18 * scale).dp)) }
+                if (i == 0) graph?.let { HudGraph(it, style.graphMode, style.colors, Modifier.fillMaxWidth().padding(vertical = (2 * scale).dp).height((18 * scale).dp)) }
             }
             panelSections?.forEach { section ->
                 Box(Modifier.fillMaxWidth().padding(vertical = (4 * scale).dp).height(1.dp).background(Color.White.copy(alpha = 0.12f)))
@@ -755,7 +879,7 @@ internal fun HudBar(
                     Text(line.label, style = text.copy(fontWeight = FontWeight.Bold), color = labelColor(line, style.colors), maxLines = 1)
                     Text(line.value, style = text, color = valueColor(line, style.colors), maxLines = 1)
                 }
-                if (i == 0) graph?.let { FpsGraph(it, style.colors, Modifier.width((64 * scale).dp).height((14 * scale).dp)) }
+                if (i == 0) graph?.let { HudGraph(it, style.graphMode, style.colors, Modifier.width((64 * scale).dp).height((14 * scale).dp)) }
             }
         }
     }
@@ -772,6 +896,47 @@ internal fun HudBar(
             }
         }
         if (style.edge == HudEdge.BOTTOM) bar()
+    }
+}
+
+@Composable
+private fun HudGraph(samples: List<Float>, mode: HudGraphMode, colors: Float, modifier: Modifier) {
+    if (mode == HudGraphMode.FRAMETIME) FrametimeGraph(samples, colors, modifier)
+    else FpsGraph(samples, colors, modifier)
+}
+
+/** Frametime plot (0–50 ms) with 16.6 ms (60 FPS) and 33.3 ms (30 FPS) reference guides. */
+@Composable
+private fun FrametimeGraph(samples: List<Float>, colors: Float, modifier: Modifier) {
+    val lineColor = lerp(HudText, HudGood, colors)
+    val spikeColor = lerp(HudWarn, HudBad, colors)
+    val path = remember { Path() }
+    Canvas(modifier) {
+        if (samples.size < 2) return@Canvas
+        val guide60Y = size.height * FrametimeGraphMath.normalizedY(FrametimeGraphMath.GUIDE_60_FPS_MS)
+        val guide30Y = size.height * FrametimeGraphMath.normalizedY(FrametimeGraphMath.GUIDE_30_FPS_MS)
+        drawLine(Color.White.copy(alpha = 0.16f), Offset(0f, guide60Y), Offset(size.width, guide60Y), strokeWidth = 1f)
+        drawLine(HudWarn.copy(alpha = 0.28f), Offset(0f, guide30Y), Offset(size.width, guide30Y), strokeWidth = 1f)
+        val step = size.width / (HISTORY - 1)
+        val start = size.width - step * (samples.size - 1)
+        val strokePx = 1.5.dp.toPx()
+        path.reset()
+        samples.forEachIndexed { i, ms ->
+            val x = start + step * i
+            val y = size.height * FrametimeGraphMath.normalizedY(ms)
+            if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+        }
+        drawPath(path, lineColor, style = Stroke(width = strokePx))
+        // Highlight stutter spikes above 33.3 ms (30 FPS) so shader/GC hitches stand out immediately.
+        for (i in 1 until samples.size) {
+            if (FrametimeGraphMath.isSpike(samples[i]) || FrametimeGraphMath.isSpike(samples[i - 1])) {
+                val x0 = start + step * (i - 1)
+                val y0 = size.height * FrametimeGraphMath.normalizedY(samples[i - 1])
+                val x1 = start + step * i
+                val y1 = size.height * FrametimeGraphMath.normalizedY(samples[i])
+                drawLine(spikeColor, Offset(x0, y0), Offset(x1, y1), strokeWidth = strokePx * 1.15f)
+            }
+        }
     }
 }
 

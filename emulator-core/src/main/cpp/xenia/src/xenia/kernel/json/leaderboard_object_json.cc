@@ -106,12 +106,14 @@ std::string GetGamertag(const xam::Property& property) {
     return "";
   }
 
-  const char16_t* data =
-      reinterpret_cast<const char16_t*>(property.get_extended_data().data());
+  const auto extended_data = property.get_extended_data();
 
-  std::u16string gamertag = xe::string_util::read_u16string_and_swap(data);
+  // The player wrote it, so it may have no terminator or not be valid text.
+  const std::u16string gamertag = xe::string_util::read_u16string_and_swap(
+      reinterpret_cast<const char16_t*>(extended_data.data()),
+      extended_data.size() / sizeof(char16_t));
 
-  return xe::to_utf8(gamertag);
+  return xe::to_utf8_lossy(gamertag);
 }
 
 }  // namespace

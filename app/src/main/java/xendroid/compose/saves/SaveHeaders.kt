@@ -12,6 +12,8 @@ data class SaveEntry(
     val files: Int,
     val bytes: Long,
     val lastModified: Long,
+    /** Kept on the Memory Unit rather than the hard drive. */
+    val memoryUnit: Boolean = false,
 )
 
 /**
@@ -49,6 +51,11 @@ object SaveHeaders {
         val end = raw.indexOf(0).let { if (it < 0) raw.size else it }
         return String(raw, 0, end, Charsets.US_ASCII).takeIf { s -> s.isNotEmpty() && s.all { it in ' '..'~' } }
     }
+
+    /** The saves on the hard drive and on the Memory Unit, newest first. */
+    fun list(contentRoot: File, muRoot: File, xuid: String, titleId: String): List<SaveEntry> =
+        (list(contentRoot, xuid, titleId) + list(muRoot, xuid, titleId).map { it.copy(memoryUnit = true) })
+            .sortedByDescending { it.lastModified }
 
     /** [xuid]'s saves of [titleId] under [contentRoot], newest first. */
     fun list(contentRoot: File, xuid: String, titleId: String): List<SaveEntry> {

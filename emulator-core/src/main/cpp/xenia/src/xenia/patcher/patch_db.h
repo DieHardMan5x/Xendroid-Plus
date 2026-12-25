@@ -70,6 +70,9 @@ struct PatchInfoEntry {
   std::string patch_name;
   std::string patch_desc;
   std::string patch_author;
+  std::string category;
+  std::optional<bool> live_safe;
+  std::optional<bool> requires_restart;
   std::vector<PatchDataEntry> patch_data;
   bool is_enabled;
 };
@@ -114,6 +117,7 @@ class PatchDB {
   std::vector<PatchFileEntry> GetTitlePatches(
       const uint32_t title_id, const std::optional<uint64_t> hash);
   std::vector<PatchFileEntry>& GetAllPatches() { return loaded_patches_; }
+  const std::filesystem::path& patches_dir() const { return patches_dir_; }
 
  private:
   void ReadHashes(PatchFileEntry& patch_entry,
@@ -168,6 +172,13 @@ std::optional<std::string> MergePatchFiles(std::string_view base,
 
 // Filename with the "<title id> - " prefix and ".patch.toml" suffix trimmed.
 std::string PatchDisplayName(const PatchSourceFile& file);
+
+// Updates the `is_enabled` flag for the patch at |patch_index| inside
+// |patches_dir| / |filename| (materializing a bundled file into |patches_dir|
+// if needed). Returns true on success.
+bool PersistPatchEnabledState(const std::filesystem::path& patches_dir,
+                              uint32_t title_id, const std::string& filename,
+                              size_t patch_index, bool enabled);
 
 }  // namespace patcher
 }  // namespace xe

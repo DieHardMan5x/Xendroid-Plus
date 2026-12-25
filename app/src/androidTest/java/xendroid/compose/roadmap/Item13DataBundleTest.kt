@@ -36,7 +36,7 @@ import xendroid.compose.gamepad.GamepadLayoutStore
 import xendroid.compose.settings.ConfigStore
 import xendroid.compose.settings.Setting
 import xendroid.compose.settings.SettingsSchema
-import xendroid.compose.ui.settings.DataBundleSection
+import xendroid.compose.ui.settings.XdDataBundleCard
 import xendroid.compose.ui.theme.xendroidTheme
 
 /**
@@ -93,7 +93,7 @@ class Item13DataBundleTest {
         store.editLiveConfig { it.putSetting(fps, "60"); it.putString("Vulkan", "vulkan_lib_path", "/this/phone/a/libvulkan.so") }
         val contentRoot = live("Storage", "content_root")
         opacity(0.65f)
-        compose.setContent { xendroidTheme { Column { DataBundleSection(beforeImport = {}, afterImport = {}) } } }
+        compose.setContent { xendroidTheme { Column { XdDataBundleCard(beforeImport = {}, afterImport = {}) } } }
 
         val bundle = File(context.cacheDir, "roadmap-bundle.zip").apply { delete() }
         answer(Intent.ACTION_CREATE_DOCUMENT, Uri.fromFile(bundle))
@@ -136,7 +136,7 @@ class Item13DataBundleTest {
 
     @Test fun aFileThatIsNotABundleIsRefusedWithAMessage() {
         val before = global.readBytes()
-        compose.setContent { xendroidTheme { Column { DataBundleSection(beforeImport = {}, afterImport = {}) } } }
+        compose.setContent { xendroidTheme { Column { XdDataBundleCard(beforeImport = {}, afterImport = {}) } } }
         val notes = File(context.cacheDir, "roadmap-notes.txt").apply { writeText("just some notes") }
         answer(Intent.ACTION_OPEN_DOCUMENT, Uri.fromFile(notes))
         compose.onNodeWithText(Device.string(R.string.bundle_import)).performClick()

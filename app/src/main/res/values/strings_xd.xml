@@ -42,4 +42,5 @@
     <string name="xd_menu_stretch_sub">Stretch the game image to fill the display</string>
     <string name="xd_set_pinned_cd">Unpin from quick settings</string>
     <string name="xd_savestate_no_slots">No save state slots available.</string>
+    <string name="time_just_now">just now</string>
 </resources>

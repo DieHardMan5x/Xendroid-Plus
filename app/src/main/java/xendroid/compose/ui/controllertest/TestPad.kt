@@ -6,8 +6,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.geometry.Offset
 import xendroid.compose.gamepad.AnalogTriggers
+import xendroid.compose.gamepad.ButtonGlyphStyle
+import xendroid.compose.gamepad.ButtonGlyphs
 import xendroid.compose.gamepad.ControllerTestModel
 import xendroid.compose.gamepad.TestedDevice
+import xendroid.compose.ui.design.LocalButtonGlyphStyle
 import xendroid.compose.ui.keymap.ButtonState
 import xendroid.compose.ui.keymap.ControllerDrawing
 
@@ -17,13 +20,26 @@ private val NAME_OF = mapOf(
     4 to "A", 5 to "B", 6 to "X", 7 to "Y", 8 to "Back", 9 to "Start", 10 to "LB", 11 to "RB", 12 to "L3", 13 to "R3", 14 to "LT", 15 to "RT",
 )
 
+/** The glyphs a tested controller is shown with: the player's choice, else its own family. */
+internal fun glyphFor(choice: ButtonGlyphStyle, vendor: Int, product: Int, resolved: ButtonGlyphStyle): ButtonGlyphStyle = when {
+    choice != ButtonGlyphStyle.AUTO -> choice
+    vendor != 0 -> ButtonGlyphs.detectFromVendorProduct(vendor, product)
+    else -> resolved
+}
+
+/** Auto, Xbox and PlayStation; Nintendo only while it is what the game's menu has chosen. */
+internal fun glyphChoices(current: ButtonGlyphStyle): List<ButtonGlyphStyle> =
+    listOf(ButtonGlyphStyle.AUTO, ButtonGlyphStyle.XBOX, ButtonGlyphStyle.PLAYSTATION) +
+        listOfNotNull(ButtonGlyphStyle.NINTENDO.takeIf { current == it })
+
 /**
  * The controller test's drawing: the pad every page draws ([ControllerDrawing]), lit green by what
  * [device] has pressed now, edged green for what it has pressed once; the triggers read 0 to 255
  * and the d-pad lights from its keys and from a hat axis alike.
  */
 @Composable
-internal fun TestPad(device: TestedDevice, modifier: Modifier = Modifier) {
+internal fun TestPad(device: TestedDevice, choice: ButtonGlyphStyle, modifier: Modifier = Modifier) {
+    val glyphStyle = glyphFor(choice, device.vendor, device.product, LocalButtonGlyphStyle.current)
     val axes = device.axes
     fun down(name: String): Boolean = name in device.pressed || when (name) {
         ControllerTestModel.DPAD_LEFT -> axes.hatX < -0.5f
@@ -59,8 +75,8 @@ internal fun TestPad(device: TestedDevice, modifier: Modifier = Modifier) {
         else -> ButtonState.USUAL
     }
     ControllerDrawing(
-        label = { NAME_OF.getValue(it) },
-        binding = { NAME_OF.getValue(it) },
+        label = { ButtonGlyphs.mapLabel(NAME_OF.getValue(it), glyphStyle) },
+        binding = { ButtonGlyphs.mapLabel(NAME_OF.getValue(it), glyphStyle) },
         state = { index ->
             when (index) {
                 14 -> triggerState("LT", lt)

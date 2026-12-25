@@ -51,6 +51,7 @@ import xendroid.compose.ui.design.XdIcons
 import xendroid.compose.ui.design.XdNote
 import xendroid.compose.ui.design.XdSingleScreen
 import xendroid.compose.ui.design.XdText
+import xendroid.compose.ui.design.statePlate
 
 /**
  * L03, lote 6: the folders the library looks in, as a screen: how many games each holds, which
@@ -148,7 +149,8 @@ private fun FolderRow(
     }
     Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Icon(XdIcons.folder, null, Modifier.size(24.dp), tint = if (away) c.warn else c.fg3)
+        Icon(XdIcons.folder, null, (if (away) Modifier.statePlate(c, c.warnTone) else Modifier).size(24.dp),
+            tint = if (away) c.warnTone.word else c.fg3)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(displayPath(path), style = XdText.label, color = if (away) c.fg2 else c.fg)
             if (install || away) FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -184,6 +186,21 @@ internal fun folderBrowserStartFor(oldPath: String): File? {
     return generateSequence(old) { it.parentFile }.firstOrNull { it.isDirectory && it.listFiles() != null }
 }
 
+/** The orphan cleanup result, shown once by whichever folder-removing screen is up. */
+@Composable
+fun OrphanCleanupNoticeToast(viewModel: GameLibraryViewModel) {
+    val context = LocalContext.current
+    val toast = LocalXdToast.current
+    val notice by viewModel.orphanCleanupNotice.collectAsStateWithLifecycle()
+    LaunchedEffect(notice?.id) {
+        val shown = notice ?: return@LaunchedEffect
+        if (!viewModel.consumeOrphanCleanupNotice(shown.id)) return@LaunchedEffect
+        val size = android.text.format.Formatter.formatShortFileSize(context, shown.report.reclaimedBytes)
+        val count = maxOf(shown.report.totalRemovedFiles, shown.report.removedMetadataEntries)
+        toast.show(context.getString(R.string.xd_orphan_cleaned_toast, count, size))
+    }
+}
+
 /** Self-contained Game Folders destination shared by the library, Start menu, and Settings. */
 @Composable
 fun ManagedGameFoldersScreen(viewModel: GameLibraryViewModel, onBack: () -> Unit) {
@@ -199,6 +216,7 @@ fun ManagedGameFoldersScreen(viewModel: GameLibraryViewModel, onBack: () -> Unit
     val runWithStorageAccess = rememberStorageAccessRunner()
 
     LaunchedEffect(Unit) { viewModel.loadFolders() }
+    OrphanCleanupNoticeToast(viewModel)
 
     if (adding) {
         FolderBrowserScreen(

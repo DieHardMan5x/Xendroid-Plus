@@ -48,6 +48,11 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -55,6 +60,7 @@ import coil.compose.AsyncImage
 import kotlin.math.roundToInt
 import xendroid.compose.PadBack
 import xendroid.compose.R
+import xendroid.compose.compatibility.CompatStatus
 import xendroid.compose.gamepad.NavRepeat
 import xendroid.compose.data.Game
 import xendroid.compose.ui.design.PadButton
@@ -64,13 +70,32 @@ import xendroid.compose.ui.library.CoverArt
 import xendroid.compose.ui.library.LibraryData
 import xendroid.compose.ui.library.LibraryFilter
 import xendroid.compose.ui.library.LibrarySort
+import xendroid.compose.ui.library.compatShortText
+import xendroid.compose.ui.library.formatLabel
 import xendroid.compose.ui.library.playedAgo
+import xendroid.compose.ui.library.rememberShown
 
-/** How "my games & apps" orders the games ("sort" at the top). */
-private enum class X360GamesSort(val label: Int) {
-    TITLES(R.string.x360_sort_titles),
-    RECENT(R.string.x360_sort_recent),
-    MOST(R.string.x360_sort_most),
+/** The library's orders as "sort" at the top names them. */
+private fun x360SortLabel(sort: LibrarySort): Int = when (sort) {
+    LibrarySort.NAME_ASC -> R.string.x360_sort_titles
+    LibrarySort.NAME_DESC -> R.string.x360_sort_titles_desc
+    LibrarySort.FORMAT -> R.string.x360_sort_format
+    LibrarySort.RECENT -> R.string.x360_sort_recent
+    LibrarySort.MOST_PLAYED -> R.string.x360_sort_most
+    LibrarySort.ONLINE_ROOMS -> R.string.x360_sort_online
+    LibrarySort.COMPATIBILITY -> R.string.x360_sort_compat
+}
+
+/** The filters "show me" steps through: the library's own, with [current] kept while it is chosen. */
+internal fun x360Filters(data: LibraryData, current: LibraryFilter): List<LibraryFilter> = buildList {
+    add(LibraryFilter.All)
+    add(LibraryFilter.Favorites)
+    add(LibraryFilter.Recent)
+    if (data.showsOnline(current)) add(LibraryFilter.OnlineNow)
+    addAll(data.collections.map { LibraryFilter.Collection(it.name) })
+    if (data.formats.size > 1) addAll(data.formats.map { LibraryFilter.Format(it) })
+    addAll(CompatStatus.entries.reversed().map { LibraryFilter.Compat(it) }.filter { data.count(it) > 0 })
+    if (current !in this) add(current)
 }
 
 /**
@@ -98,6 +123,7 @@ internal fun X360GamesView(
     paused: Boolean = false,
     /** The device's own Back key (a pad's Back button) opens the Guide from here, as on the dashboard; B still goes back. */
     onOpenGuide: (() -> Unit)? = null,
+    onSort: (LibrarySort) -> Unit = {},
 ) {
     BackHandler(enabled = !paused) {
         val guide = onOpenGuide
@@ -105,19 +131,11 @@ internal fun X360GamesView(
     }
     val context = LocalContext.current
     val sound = LocalX360Sound.current
-    val filters = remember(data.collections) {
-        listOf(LibraryFilter.All, LibraryFilter.Favorites, LibraryFilter.Recent) + data.collections.map { LibraryFilter.Collection(it.name) }
-    }
-    var sort by rememberSaveable { mutableStateOf(X360GamesSort.TITLES) }
-    val games = remember(data, filter, query, sort) {
-        val shown = data.shown(filter, query)
-        when (sort) {
-            X360GamesSort.TITLES -> data.sorted(shown, LibrarySort.NAME_ASC)
-            X360GamesSort.RECENT -> shown.sortedByDescending { data.played(it)?.lastPlayedAt ?: 0L }
-            X360GamesSort.MOST -> shown.sortedByDescending { data.played(it)?.playedMs ?: 0L }
-        }
-    }
-    var index by rememberSaveable(filter.key, query, sort) { mutableIntStateOf(0) }
+    val filters = remember(data.games, data.collections, data.compat, data.liveStats, filter) { x360Filters(data, filter) }
+    // Sorted again over "recent" too: the word at the top must say the order on screen.
+    val ordered = rememberShown(data, filter, query, sortShown = true)
+    val games = ordered.orEmpty()
+    var index by rememberSaveable(filter.key, query, data.sort) { mutableIntStateOf(0) }
     /** -1: the cards; 0: show me; 1: sort. */
     var top by remember { mutableIntStateOf(-1) }
     val focused = index.coerceIn(0, (games.size - 1).coerceAtLeast(0))
@@ -130,7 +148,14 @@ internal fun X360GamesView(
         LibraryFilter.Favorites -> context.getString(R.string.x360_pins)
         LibraryFilter.Recent -> context.getString(R.string.x360_recent)
         is LibraryFilter.Collection -> f.name
+        LibraryFilter.OnlineNow -> context.getString(R.string.x360_online_now)
         else -> context.getString(R.string.x360_all_games)
+    }
+    // A format or a rating is named by the library's own words.
+    val pickedLabel = when (filter) {
+        is LibraryFilter.Format -> formatLabel(filter.format)
+        is LibraryFilter.Compat -> compatShortText(filter.tier)
+        else -> filterLabel(filter)
     }
 
     fun shiftFilter(d: Int, wrap: Boolean = false) {
@@ -141,7 +166,7 @@ internal fun X360GamesView(
 
     fun nextSort() {
         sound(X360Sound.MOVE)
-        sort = X360GamesSort.entries[(sort.ordinal + 1) % X360GamesSort.entries.size]
+        onSort(LibrarySort.entries[(data.sort.ordinal + 1) % LibrarySort.entries.size])
     }
 
     fun move(dir: X360Dir) {
@@ -199,6 +224,7 @@ internal fun X360GamesView(
         filter == LibraryFilter.Favorites -> stringResource(R.string.x360_pins)
         filter == LibraryFilter.Recent -> stringResource(R.string.x360_recent)
         filter is LibraryFilter.Collection -> filter.name
+        filter == LibraryFilter.OnlineNow || filter is LibraryFilter.Format || filter is LibraryFilter.Compat -> pickedLabel
         else -> stringResource(R.string.x360_my_games)
     }
     // The words sit on the dashboard's own background (the same one home has), so they are white.
@@ -236,8 +262,8 @@ internal fun X360GamesView(
             Modifier.offset(m.canvasX + m.px(if (m.portrait) 40f else 50f), m.canvasY + m.px(if (m.portrait) 60f else 26f)),
             horizontalArrangement = Arrangement.spacedBy(m.px(if (m.portrait) 60f else 90f)),
         ) {
-            TopChoice(m, stringResource(R.string.x360_show_me), filterLabel(filter), top == 0) { top = 0; shiftFilter(1, wrap = true) }
-            TopChoice(m, stringResource(R.string.x360_sort), stringResource(sort.label), top == 1) { top = 1; nextSort() }
+            TopChoice(m, stringResource(R.string.x360_show_me), pickedLabel, top == 0) { top = 0; shiftFilter(1, wrap = true) }
+            TopChoice(m, stringResource(R.string.x360_sort), stringResource(x360SortLabel(data.sort)), top == 1) { top = 1; nextSort() }
         }
         // The page's name, "6 of 8" and the chosen game, at the top right.
         Column(
@@ -254,8 +280,8 @@ internal fun X360GamesView(
                     textAlign = TextAlign.End, modifier = Modifier.padding(top = m.px(8f)))
             }
         }
-        if (games.isEmpty()) {
-            Text(stringResource(R.string.x360_nothing_here), style = x360Style(m.px(24f), FontWeight.Light), color = inkSoft,
+        if (ordered != null && games.isEmpty()) {
+            Text(stringResource(R.string.x360_nothing_here), style = x360Style(m.px(24f), FontWeight.Light), color = ink,
                 modifier = Modifier.offset(m.canvasX + m.px(50f), m.canvasY + rowTop))
         }
         LazyRow(
@@ -266,9 +292,9 @@ internal fun X360GamesView(
         ) {
             itemsIndexed(games, key = { _, g -> g.stableId }) { i, g ->
                 GameCard(
-                    m = m, game = g, art = art(g), line = playedAgo(data.played(g))?.let { stringResource(R.string.x360_last_played, it) }
+                    m = m, game = g, art = art(g), line = playedAgo(data.played(g), inSentence = true)?.let { stringResource(R.string.x360_last_played, it) }
                         ?: stringResource(R.string.x360_not_played),
-                    pinned = data.favorite(g), width = cardW, coverH = coverH, grow = grow,
+                    pinned = data.favorite(g), rooms = data.liveCount(g), width = cardW, coverH = coverH, grow = grow,
                     focused = top < 0 && i == focused,
                     onTap = {
                         top = -1
@@ -291,6 +317,10 @@ private fun TopChoice(m: X360Metrics, caption: String, value: String, focused: B
     Column(
         Modifier
             .widthIn(max = m.px(if (m.portrait) 270f else 290f))
+            .semantics(mergeDescendants = true) {
+                role = Role.Button
+                onClick { onTap(); true }
+            }
             .pointerInput(onTap) { detectTapGestures { onTap() } }
             .padding(horizontal = m.px(8f), vertical = m.px(4f)),
     ) {
@@ -311,6 +341,7 @@ private fun GameCard(
     art: CoverArt,
     line: String,
     pinned: Boolean,
+    rooms: Int,
     width: androidx.compose.ui.unit.Dp,
     coverH: androidx.compose.ui.unit.Dp,
     grow: Float,
@@ -327,6 +358,12 @@ private fun GameCard(
             Box(Modifier.fillMaxWidth().height(coverH).background(Color(0xFF9EA3A2))) {
                 AsyncImage(art.model, game.name, Modifier.fillMaxSize(), contentScale = if (art.smart) ContentScale.Fit else ContentScale.Crop)
                 if (pinned) Icon(XdIcons.pin, null, Modifier.align(Alignment.TopEnd).padding(m.px(6f)).size(m.px(18f)), tint = Color.White)
+                if (rooms > 0) {
+                    val spoken = stringResource(R.string.mp_live_badge_cd, rooms)
+                    Text(rooms.toString(), style = x360Style(m.px(14f), FontWeight.Bold), color = Color.White, maxLines = 1,
+                        modifier = Modifier.align(Alignment.TopStart).background(X360Colors.greenDeep)
+                            .padding(horizontal = m.px(8f), vertical = m.px(2f)).semantics { contentDescription = spoken })
+                }
             }
             Text(game.name, style = x360Style(m.px(15f * grow)), color = X360Colors.ink, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(top = m.px(12f), start = m.px(4f), end = m.px(4f)))

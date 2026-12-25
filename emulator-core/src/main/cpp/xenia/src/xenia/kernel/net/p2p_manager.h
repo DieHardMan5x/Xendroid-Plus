@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <string>
 #include <thread>
@@ -51,6 +52,8 @@ struct P2pPeerInfo {
   std::string selected_remote;
   uint64_t bytes_sent = 0;
   uint64_t bytes_recv = 0;
+  // Of the path in use. Unknown until the peer answers a ping.
+  std::optional<uint32_t> rtt_ms;
 };
 
 class P2pManager {
@@ -108,6 +111,8 @@ class P2pManager {
                   bool is_broadcast, bool is_qos = false);
 
   std::vector<P2pPeerInfo> GetPeers() const;
+  // Also pings the peers, for the round trips the next status will have: no one
+  // else needs them, so nothing goes out while no one looks at the status.
   std::string GetStatusJson() const;
 
  private:
@@ -130,6 +135,11 @@ class P2pManager {
   std::shared_ptr<PeerSession> CreateAgentSession(
       uint32_t peer_virtual_ip, const std::string& stun_server,
       uint16_t* chosen_local_port_out, bool enable_upnp = false);
+
+  void PingPeers() const;
+  static void SendPing(PeerSession& peer, uint8_t kind, const uint8_t* payload);
+  static void HandlePing(PeerSession& peer,
+                         const systemlink::p2p::WirePacket& pkt);
 
   void InjectLoopback(uint8_t flags, uint32_t src_ipv4, uint16_t src_guest_port,
                       uint16_t dst_guest_port, const uint8_t* payload,

@@ -15,6 +15,7 @@
 #include "xenia/base/platform.h"
 #include "xenia/game_quirks.h"
 #include "xenia/gpu/vulkan/vulkan_driver_quirks.h"
+#include "xenia/gpu/vulkan/vulkan_pipeline_binary_store.h"
 #include "xenia/ui/vulkan/vulkan_present_timing.h"
 #include "xenia/ui/vulkan/zerofg_config.h"
 
@@ -76,6 +77,16 @@ DEFINE_bool(
     "pipeline (they are compiled again the first time). Takes effect at "
     "startup.",
     "Vulkan");
+
+DEFINE_bool(
+    vulkan_pipeline_binary, false,
+    "Keep the compiled pipelines of each title one by one in a .pbin file "
+    "(VK_KHR_pipeline_binary) instead of in the driver's VkPipelineCache data, "
+    "which is loaded and rewritten as a whole. Pipelines are compiled again "
+    "the first time, and without VK_EXT_graphics_pipeline_library. Ignored if "
+    "the driver does not have it or prefers its own cache. Takes effect at "
+    "startup.",
+    "GPU");
 
 DEFINE_bool(
     vulkan_present_timing_ext, true,
@@ -322,13 +333,18 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
   // Libraries such as the Vulkan Memory Allocator also may expect a minor
   // version that is known to them.
   const uint32_t unclamped_api_version = properties.apiVersion;
+  const bool force_api_1_1 =
+      vulkan_instance->forced_api_1_1() || cvars::vulkan_force_api_1_1;
+  const uint32_t instance_ceiling =
+      vulkan_instance->api_version() >= VK_MAKE_API_VERSION(0, 1, 1, 0)
+          ? (force_api_1_1 ? VK_MAKE_API_VERSION(0, 1, 1, 0)
+                           : kHighestUsedApiMinorVersion)
+          : VK_MAKE_API_VERSION(0, 1, 0, 0);
   const uint32_t clamped_api_minor_version = std::min(
       VK_MAKE_API_VERSION(VK_API_VERSION_VARIANT(unclamped_api_version),
                           VK_API_VERSION_MAJOR(unclamped_api_version),
                           VK_API_VERSION_MINOR(unclamped_api_version), 0),
-      vulkan_instance->api_version() >= VK_MAKE_API_VERSION(0, 1, 1, 0)
-          ? kHighestUsedApiMinorVersion
-          : VK_MAKE_API_VERSION(0, 1, 0, 0));
+      instance_ceiling);
   properties.apiVersion =
       VK_MAKE_API_VERSION(VK_API_VERSION_VARIANT(clamped_api_minor_version),
                           VK_API_VERSION_MAJOR(clamped_api_minor_version),
@@ -465,8 +481,11 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
   if (get_physical_device_properties2_supported) {
     // #238.
     XE_UI_VULKAN_STRUCT_EXTENSION(EXT_memory_budget)
-    // #208. GPU readiness for Source-first ZeroFG ingest submissions.
-    XE_UI_VULKAN_LOCAL_PROMOTED_EXTENSION(KHR_timeline_semaphore, 1, 2)
+    // #208. GPU readiness for Source-first ZeroFG ingest submissions (Vulkan
+    // 1.2+ tier; Vulkan 1.1 compatibility profile uses VkFence cleanly).
+    if (properties.apiVersion >= VK_MAKE_API_VERSION(0, 1, 2, 0)) {
+      XE_UI_VULKAN_LOCAL_PROMOTED_EXTENSION(KHR_timeline_semaphore, 1, 2)
+    }
   }
   if (properties.apiVersion >= VK_MAKE_API_VERSION(0, 1, 1, 0)) {
     // #414.
@@ -517,6 +536,7 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
   bool ext_1_2_KHR_shader_float16_int8 = false;
   bool ext_EXT_robustness2 = false;
   bool ext_1_1_KHR_maintenance1 = false;
+  bool ext_1_4_KHR_maintenance5 = false;
   bool ext_1_2_KHR_shader_float_controls = false;
   bool ext_EXT_fragment_shader_interlock = false;
   bool ext_1_3_EXT_shader_demote_to_helper_invocation = false;
@@ -648,6 +668,14 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
          ReadBoolCvarOrDefault("vulkan_auto_vrs_thermal", false))) {
       XE_UI_VULKAN_STRUCT_EXTENSION(KHR_fragment_shading_rate)
     }
+    // #484, with #471 for VkPipelineCreateFlags2CreateInfo (promoted to 1.4).
+    // Only for the option. #471 needs dynamic rendering, core in 1.3.
+    if (get_physical_device_properties2_supported &&
+        properties.apiVersion >= VK_MAKE_API_VERSION(0, 1, 3, 0) &&
+        cvars::vulkan_pipeline_binary) {
+      XE_UI_VULKAN_STRUCT_EXTENSION(KHR_pipeline_binary)
+      XE_UI_VULKAN_LOCAL_PROMOTED_EXTENSION(KHR_maintenance5, 1, 4)
+    }
 #if defined(VK_KHR_external_memory_fd) && \
     (XE_PLATFORM_ANDROID || XE_PLATFORM_xendroid || XE_PLATFORM_LINUX)
     // #75. External POSIX fd memory import/export (consumed by opt-in
@@ -750,6 +778,12 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
         if (!std::strcmp(supported_extension.extensionName,
                          VK_GOOGLE_DISPLAY_TIMING_EXTENSION_NAME)) {
           zerofg_display_timing_available = true;
+        }
+        // Passive telemetry only: detect VK_QCOM_tile_shading without
+        // requesting or enabling it.
+        if (!std::strcmp(supported_extension.extensionName,
+                         "VK_QCOM_tile_shading")) {
+          device->properties_.qcomTileShadingAdvertised = true;
         }
         if (presenter_device) {
           const char* name = supported_extension.extensionName;
@@ -882,6 +916,14 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
       VkPhysicalDevicePipelineExecutablePropertiesFeaturesKHR,
       VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_EXECUTABLE_PROPERTIES_FEATURES_KHR>
       features_KHR_pipeline_executable_properties;
+  VulkanFeatures<VkPhysicalDevicePipelineBinaryFeaturesKHR,
+                 VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_BINARY_FEATURES_KHR>
+      features_KHR_pipeline_binary;
+  VkPhysicalDevicePipelineBinaryPropertiesKHR properties_KHR_pipeline_binary = {
+      VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_BINARY_PROPERTIES_KHR};
+  VulkanFeatures<VkPhysicalDeviceMaintenance5Features,
+                 VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_5_FEATURES>
+      features_1_4_KHR_maintenance5;
   VulkanFeatures<
       VkPhysicalDevicePortabilitySubsetFeaturesKHR,
       VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PORTABILITY_SUBSET_FEATURES_KHR>
@@ -1169,6 +1211,16 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
       features_KHR_pipeline_executable_properties.Link(supported_features_2,
                                                        device_create_info);
     }
+    if (device->extensions_.ext_KHR_pipeline_binary &&
+        ext_1_4_KHR_maintenance5) {
+      // Query only: enabled below if all of it is there.
+      features_KHR_pipeline_binary.supported.pNext = supported_features_2.pNext;
+      features_1_4_KHR_maintenance5.supported.pNext =
+          &features_KHR_pipeline_binary.supported;
+      supported_features_2.pNext = &features_1_4_KHR_maintenance5.supported;
+      properties_KHR_pipeline_binary.pNext = properties_2.pNext;
+      properties_2.pNext = &properties_KHR_pipeline_binary;
+    }
     if (device->extensions_.ext_KHR_fragment_shading_rate) {
       features_KHR_fragment_shading_rate.Link(supported_features_2,
                                               device_create_info);
@@ -1338,6 +1390,35 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
         features_KHR_pipeline_executable_properties.supported.pipelineExecutableInfo != VK_FALSE;
     device->properties_.pipelineExecutableInfo =
         features_KHR_pipeline_executable_properties.enabled.pipelineExecutableInfo != VK_FALSE;
+    if (with_gpu_emulation && cvars::vulkan_pipeline_binary) {
+      namespace pbs = xe::gpu::vulkan::pipeline_binary_store;
+      const pbs::Support support = pbs::GetSupport(
+          device->extensions_.ext_KHR_pipeline_binary,
+          ext_1_4_KHR_maintenance5 &&
+              features_1_4_KHR_maintenance5.supported.maintenance5,
+          features_KHR_pipeline_binary.supported.pipelineBinaries != VK_FALSE,
+          properties_KHR_pipeline_binary.pipelineBinaryPrefersInternalCache !=
+              VK_FALSE);
+      XELOGI(
+          "Vulkan pipeline binaries: {} (internal cache {}, compressed {})",
+          pbs::SupportName(support),
+          properties_KHR_pipeline_binary.pipelineBinaryInternalCache,
+          properties_KHR_pipeline_binary.pipelineBinaryCompressedData);
+      if (support == pbs::Support::kUsable) {
+        features_KHR_pipeline_binary.enabled.pipelineBinaries = VK_TRUE;
+        features_1_4_KHR_maintenance5.enabled.maintenance5 = VK_TRUE;
+        features_KHR_pipeline_binary.enabled.pNext =
+            const_cast<void*>(device_create_info.pNext);
+        features_1_4_KHR_maintenance5.enabled.pNext =
+            &features_KHR_pipeline_binary.enabled;
+        device_create_info.pNext = &features_1_4_KHR_maintenance5.enabled;
+      } else {
+        // The same device as without the option.
+        device->extensions_.ext_KHR_pipeline_binary = false;
+        erase_enabled_extension(VK_KHR_PIPELINE_BINARY_EXTENSION_NAME);
+        erase_enabled_extension(VK_KHR_MAINTENANCE_5_EXTENSION_NAME);
+      }
+    }
     // Mirror supported deviceFault into the enabled struct so the driver
     // collects fault info during normal execution. Disable the extension flag
     // if the feature wasn't actually supported - vkGetDeviceFaultInfoEXT is
@@ -1766,6 +1847,8 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
   XE_UI_VULKAN_LIMIT(maxGeometryInputComponents)
   XE_UI_VULKAN_LIMIT(maxGeometryOutputComponents)
   XE_UI_VULKAN_LIMIT(maxFragmentInputComponents)
+  XE_UI_VULKAN_LIMIT(maxFragmentOutputAttachments)
+  XE_UI_VULKAN_LIMIT(maxFragmentDualSrcAttachments)
   XE_UI_VULKAN_LIMIT(maxFragmentCombinedOutputResources)
   XE_UI_VULKAN_LIMIT(maxSamplerAnisotropy)
   XE_UI_VULKAN_LIMIT(timestampPeriod)
@@ -1777,6 +1860,7 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
   XE_UI_VULKAN_LIMIT(minStorageBufferOffsetAlignment)
   XE_UI_VULKAN_LIMIT(maxFramebufferWidth)
   XE_UI_VULKAN_LIMIT(maxFramebufferHeight)
+  XE_UI_VULKAN_LIMIT(maxColorAttachments)
   XE_UI_VULKAN_ENUM_LIMIT(framebufferColorSampleCounts, SampleCountFlags)
   XE_UI_VULKAN_ENUM_LIMIT(framebufferDepthSampleCounts, SampleCountFlags)
   XE_UI_VULKAN_ENUM_LIMIT(framebufferStencilSampleCounts, SampleCountFlags)
@@ -1872,6 +1956,7 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
           "drawn raw (vulkan_mali_32bit_index_indirection)");
     }
     XE_UI_VULKAN_FEATURE(independentBlend)
+    XE_UI_VULKAN_FEATURE(dualSrcBlend)
     XE_UI_VULKAN_FEATURE(geometryShader)
     XE_UI_VULKAN_FEATURE(tessellationShader)
     XE_UI_VULKAN_FEATURE(sampleRateShading)
@@ -2765,6 +2850,24 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
     }
   }
 
+  // Optional VK_KHR_pipeline_binary (#484) entry points (non-fatal).
+  if (device->extensions_.ext_KHR_pipeline_binary) {
+    bool pipeline_binary_loaded = true;
+#define XE_UI_VULKAN_FUNCTION(name)                                           \
+  pipeline_binary_loaded &=                                                   \
+      (dfn.name = PFN_##name(ifn.vkGetDeviceProcAddr(device->device_, #name))) \
+      != nullptr;
+#include "xenia/ui/vulkan/functions/device_khr_pipeline_binary.inc"
+#undef XE_UI_VULKAN_FUNCTION
+    if (!pipeline_binary_loaded) {
+      XELOGW(
+          "VulkanDevice: VK_KHR_pipeline_binary entry point missing on '{}', "
+          "pipeline binaries not used",
+          properties.deviceName);
+      device->extensions_.ext_KHR_pipeline_binary = false;
+    }
+  }
+
   // Optional VK_KHR_push_descriptor (#81) entry point (non-fatal).
   if (device->extensions_.ext_KHR_push_descriptor) {
     bool push_descriptor_loaded = true;
@@ -3276,6 +3379,71 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
         backend.qcom_selectable_cubic_weights_supported,
         backend.qcom_cubic_clamp_advertised,
         backend.qcom_cubic_range_clamp_supported, format_summary);
+  }
+  // Compute formal VulkanCapabilityTier profile once from finalized device
+  // properties and extensions. Preserves 100% of Vulkan 1.2/1.3 fast paths;
+  // enforces clean compatibility gates on kTier11Minimal.
+  {
+    VulkanCapabilityTierInput tier_input;
+    tier_input.instance_api_version = vulkan_instance->api_version();
+    tier_input.physical_device_api_version = properties.apiVersion;
+    tier_input.force_api_1_1 = force_api_1_1;
+    tier_input.has_spirv_1_4 = device->extensions_.ext_1_2_KHR_spirv_1_4;
+    tier_input.mali_cap_spirv_1_3 = device->properties_.maliCapSpirv13;
+    tier_input.has_buffer_device_address =
+        device->properties_.bufferDeviceAddress;
+    tier_input.has_dynamic_rendering = device->properties_.dynamicRendering;
+    tier_input.has_dynamic_rendering_local_read =
+        device->properties_.dynamicRenderingLocalRead;
+    tier_input.has_synchronization2 =
+        device->properties_.synchronization2 &&
+        (device->vkCmdPipelineBarrier2_ != nullptr);
+    tier_input.has_timeline_semaphore =
+        device->properties_.timelineSemaphore &&
+        (device->vkGetSemaphoreCounterValue_ != nullptr) &&
+        (device->vkWaitSemaphores_ != nullptr);
+    tier_input.has_shader_object = device->properties_.shaderObject;
+    tier_input.has_descriptor_buffer = device->properties_.descriptorBuffer;
+    tier_input.has_shader_clip_distance =
+        device->properties_.shaderClipDistance;
+    tier_input.qcom_tile_shading_advertised =
+        device->properties_.qcomTileShadingAdvertised;
+
+    device->capability_profile_ = ComputeVulkanCapabilityTier(tier_input);
+    const auto& cap = device->capability_profile_;
+    if (cap.tier == VulkanCapabilityTier::kTier11Minimal) {
+      device->properties_.bufferDeviceAddress = false;
+      device->properties_.dynamicRendering = false;
+      device->properties_.dynamicRenderingLocalRead = false;
+      device->properties_.synchronization2 = false;
+      device->properties_.timelineSemaphore = false;
+      device->properties_.shaderObject = false;
+      device->properties_.descriptorBuffer = false;
+      XELOGW(
+          "VulkanDevice: Vulkan 1.1 compatibility profile active "
+          "(classic render passes, ZeroFG unavailable, SPIR-V {} target, "
+          "forced={})",
+          SpirvTargetVersionName(cap.max_spirv_version), force_api_1_1);
+    }
+    if (device->properties_.qcomTileShadingAdvertised) {
+      XELOGI(
+          "VulkanDevice: telemetry: VK_QCOM_tile_shading advertised on '{}' "
+          "(passive detection only; extension not enabled)",
+          properties.deviceName);
+    }
+    XELOGI(
+        "VulkanDevice: capability_tier={} api={}.{} max_spirv={} bda={} "
+        "dr={} drlr={} sync2={} timeline={} shader_obj={} desc_buf={} "
+        "zerofg={} qcom_tile_shading_advertised={}",
+        VulkanCapabilityTierName(cap.tier),
+        VulkanApiMajor(cap.effective_api_version),
+        VulkanApiMinor(cap.effective_api_version),
+        SpirvTargetVersionName(cap.max_spirv_version),
+        cap.allow_buffer_device_address, cap.allow_dynamic_rendering,
+        cap.allow_dynamic_rendering_local_read, cap.allow_synchronization2,
+        cap.allow_timeline_semaphore, cap.allow_shader_object,
+        cap.allow_descriptor_buffer, cap.allow_zerofg,
+        cap.qcom_tile_shading_detected);
   }
   return device;
 }

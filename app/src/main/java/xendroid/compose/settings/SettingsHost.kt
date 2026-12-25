@@ -3,8 +3,7 @@ package xendroid.compose.settings
 /**
  * The row-editing contract the setting rows call into. Extracted so both the global
  * [SettingsViewModel] and the per-game [GameSettingsViewModel] can drive the same
- * [xendroid.compose.ui.settings.SettingRow] composables. The method set is exactly
- * the calls already present in SettingRows.kt.
+ * setting rows. The method set is what those rows call.
  */
 /** Writes [raw] through the typed setter of [s]'s kind (a value from a list, a preset, an undo). */
 fun SettingsHost.setRaw(s: Setting, raw: String) = when (s) {

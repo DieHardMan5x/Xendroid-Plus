@@ -32,8 +32,8 @@ object BackupSync {
 
     suspend fun publish(context: Context, title: String): String = withContext(Dispatchers.IO) {
         val uri = configured(context, title) ?: error("Choose a backup folder first")
-        val tree = DocumentFile.fromTreeUri(context, uri) ?: error("Backup folder unavailable")
-        require(tree.canRead() && tree.canWrite()) { "Backup folder permission lost" }
+        val tree = DocumentFile.fromTreeUri(context, uri) ?: throw BackupRefusedException(BackupFailure.CANNOT_WRITE, "Backup folder unavailable")
+        accept(tree.canRead() && tree.canWrite(), BackupFailure.CANNOT_WRITE) { "Backup folder permission lost" }
         val coroutine = currentCoroutineContext()
         val store = StorageAccess.saveStore()
         val ids = store.profiles(title).map { it.xuid }
@@ -47,9 +47,9 @@ object BackupSync {
                     (created[name] ?: tree.findFile(name) ?: error("Remote backup missing")).uri) ?: error("Remote backup not readable")
                 override fun create(name: String): java.io.OutputStream {
                     require(tree.findFile(name) == null) { "Remote backup appeared concurrently" }
-                    val document = tree.createFile("application/zip", name) ?: error("Cannot create backup")
+                    val document = tree.createFile("application/zip", name) ?: throw BackupRefusedException(BackupFailure.CANNOT_WRITE, "Cannot create backup")
                     created[name] = document
-                    return context.contentResolver.openOutputStream(document.uri, "w") ?: error("Cannot upload backup")
+                    return context.contentResolver.openOutputStream(document.uri, "w") ?: throw BackupRefusedException(BackupFailure.CANNOT_WRITE, "Cannot upload backup")
                 }
                 override fun removeOwnFailedUpload(name: String) { created.remove(name)?.delete() }
             }

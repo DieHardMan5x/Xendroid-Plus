@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Quick access and the two actions it brought to the in-game menu. -->
+    <string name="quick_deck_group">Patches e perfil</string>
+    <string name="quick_deck_patches">Patches e cheats</string>
+    <string name="quick_deck_profile">Perfil recomendado</string>
+    <string name="quick_deck_short_patches">Patches</string>
+    <string name="quick_deck_short_hud">HUD</string>
+    <string name="quick_deck_short_smart30">30 FPS inteligente</string>
+    <string name="quick_deck_short_zerofg">ZeroFG</string>
+    <string name="quick_deck_short_touch">Layout de toque</string>
+    <string name="quick_deck_short_profile">Perfil</string>
+    <string name="quick_deck_patches_note">Ligar ou desligar patches e cheats</string>
+    <string name="quick_deck_profile_apply">Aplicar</string>
+    <string name="quick_deck_profile_applied">Aplicado</string>
+    <string name="quick_deck_profile_note">Vale a partir do próximo início do jogo</string>
+    <string name="quick_deck_profile_done">Perfil salvo. Reinicie o jogo para usar. Dá para desfazer em Sessão.</string>
+    <string name="quick_deck_profile_failed">Não foi possível aplicar o perfil.</string>
+    <plurals name="quick_deck_patches_on">
+        <item quantity="one">%1$d ativo</item>
+        <item quantity="other">%1$d ativos</item>
+        <item quantity="many">%1$d ativos</item>
+    </plurals>
+</resources>

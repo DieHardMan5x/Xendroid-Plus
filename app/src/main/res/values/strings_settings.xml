@@ -30,11 +30,9 @@
     <string name="xd_set_src_global_changed">Global (changed)</string>
     <string name="xd_set_src_default">Default</string>
     <string name="xd_set_src_changed">Changed</string>
-    <string name="xd_set_src_app">App</string>
     <string name="xd_set_live">Live</string>
     <string name="xd_set_next_launch">Next launch</string>
     <string name="xd_set_action">Action</string>
-    <string name="xd_set_live_note">Also changes with the game open, from the in-game menu</string>
     <string name="xd_set_reset_default">Back to default</string>
     <string name="xd_set_reset_global">Back to global: %1$s</string>
     <string name="xd_set_badge_new">NEW</string>
@@ -44,7 +42,6 @@
     <string name="xd_set_unpinned">Removed from quick settings</string>
     <string name="xd_set_depends">Only applies with “%1$s” at %2$s.</string>
     <string name="xd_set_warn_barycentrics">Needs barycentrics in the driver (VK_KHR_fragment_shader_barycentric).</string>
-    <string name="xd_set_warn_turnip">No effect on Turnip: it lacks VK_EXT_external_memory_host.</string>
     <string name="xd_set_warn_max_clocks">Only with Force maximum GPU clocks on.</string>
     <string name="xd_set_on">On</string>
     <string name="xd_set_off">Off</string>
@@ -56,7 +53,6 @@
     <string name="xd_set_c_live_global">Live · global</string>
     <string name="xd_set_c_live">%1$s · live</string>
     <string name="xd_set_export">Export</string>
-    <string name="xd_set_choose_driver">Choose…</string>
     <string name="xd_set_value_none">(none)</string>
     <string name="xd_group_image">Image</string>
     <string name="xd_group_performance">Performance</string>
@@ -204,7 +200,7 @@
     <string name="st_t_gpu_readback_resolve">CPU readback of resolves</string>
     <string name="st_d_gpu_readback_resolve">Which resolves are copied back to guest RAM; UMA reads mapped memory directly and is the only mode that works on Adreno.</string>
     <string name="st_t_gpu_memexport_enable">Memory export visible to the CPU</string>
-    <string name="st_d_gpu_memexport_enable">Makes memory export output visible to the CPU, for games that read back what the GPU exported. No effect on Turnip, which lacks VK_EXT_external_memory_host.</string>
+    <string name="st_d_gpu_memexport_enable">For games that read GPU exports on the CPU (e.g. Battlefield 3 stuck loading). May cost FPS.</string>
     <string name="st_t_vulkan_vulkan_allow_reverse_z">Reverse depth straight to the driver</string>
     <string name="st_d_vulkan_vulkan_allow_reverse_z">Passes reverse depth ranges (inverse-Z) directly to the driver. Turn off if the driver draws them wrong.</string>
     <string name="st_t_kernel_stack_size_multiplier_hack">Stack multiplier (hack)</string>
@@ -284,6 +280,8 @@
     <string name="st_d_vulkan_vulkan_msaa_4x_as_2x2">Maps Xbox 360 4x MSAA targets onto 2x2 layout where mobile tile GPUs save bandwidth and GMEM space with minimal visual difference.</string>
     <string name="st_t_vulkan_vulkan_adreno_bcenabler">Adreno proprietary BCn enabler</string>
     <string name="st_d_vulkan_vulkan_adreno_bcenabler">Unlocks hardware BCn compressed texture formats on Qualcomm proprietary Adreno Vulkan drivers that hide them in capability queries.</string>
+    <string name="st_t_vulkan_vulkan_mali_direct_icd">Direct Mesa driver (Mali, experimental)</string>
+    <string name="st_d_vulkan_vulkan_mali_direct_icd">Opens a PanVK driver without the Android Vulkan loader when it refuses the file. Verify the driver on the Drivers screen first. Not tested on a device yet. If no frame appears, the game uses the system driver.</string>
     <string name="st_t_vulkan_vulkan_memexport_batch">Batch GPU memory exports</string>
     <string name="st_d_vulkan_vulkan_memexport_batch">Coalesces consecutive Xenos memexport writes into fewer barriers and host-visible flushes.</string>
     <string name="st_t_gpu_spirv_forward_jump_segments">Segment SPIR-V forward jumps</string>
@@ -298,6 +296,8 @@
     <string name="st_d_vulkan_vulkan_shader_object">Uses VK_EXT_shader_object when supported by the driver to bind compiled shaders directly without monolithic graphics pipelines.</string>
     <string name="st_t_vulkan_vulkan_graphics_pipeline_library">Graphics pipeline library (GPL)</string>
     <string name="st_d_vulkan_vulkan_graphics_pipeline_library">Uses VK_EXT_graphics_pipeline_library when supported to link precompiled vertex, fragment and state subsets with near-zero stutter.</string>
+    <string name="st_t_gpu_vulkan_pipeline_binary">Per-pipeline cache (experimental)</string>
+    <string name="st_d_gpu_vulkan_pipeline_binary">Stores each compiled pipeline on its own, without GPL. The first start recompiles all.</string>
     <string name="st_t_gpu_vulkan_fable2_float24_depth">Float24 depth precision fix (Fable II)</string>
     <string name="st_d_gpu_vulkan_fable2_float24_depth">Enforces exact 20e4 float24 depth rounding needed to prevent Z-fighting and shadow corruption in Fable II and Unreal Engine 3 titles.</string>
     <string name="st_t_vulkan_vulkan_tight_render_area">Tight render pass area</string>
@@ -324,4 +324,56 @@
     <string name="st_d_cpu_adpf_cpu_performance_hint">Registers live guest CPU worker threads with an Android ADPF performance hint session to stabilize clocks under heavy CPU load.</string>
     <string name="st_t_cpu_jit_warmup_jprof">JIT warmup profile (.jprof)</string>
     <string name="st_d_cpu_jit_warmup_jprof">Saves discovered PowerPC function addresses per game (.jprof) and pre-translates them in the background on next launch to cut gameplay JIT stutter.</string>
+    <string name="st_t_cpu_spin_park_mode">Battery saver for CPU waits</string>
+    <string name="st_d_cpu_spin_park_mode" formatted="false">Lets the CPU rest during the game\'s long waits, such as those for the GPU. In three games on a POCO F7 it drew 15 to 22% less current for up to 3% less FPS and up to 6% less in the slowest moments. Some games gain nothing. Applies from next launch.</string>
+    <string name="st_t_vulkan_zerofg_mode">Frame generation (ZeroFG)</string>
+    <string name="st_d_vulkan_zerofg_mode">Draws frames between the game\'s frames. Set a 30 or 60 FPS limit. Needs Vulkan 1.3.</string>
+    <string name="st_t_vulkan_zerofg_multiplier">Frame generation multiplier</string>
+    <string name="st_d_vulkan_zerofg_multiplier">Frames shown per game frame. The screen\'s refresh rate caps the result.</string>
+    <string name="st_t_storage_auto_disc_swap">Automatic disc swap</string>
+    <string name="st_d_storage_auto_disc_swap">Looks for the next disc in the game\'s folder. If none fits, you choose it.</string>
+    <string name="st_t_storage_content_loose_dirs">Loose content folders (TU/DLC)</string>
+    <string name="st_d_storage_content_loose_dirs">Folders with updates and DLC, separated by semicolons. They are only read.</string>
+    <string name="st_t_storage_content_root_secondary">Secondary content folder</string>
+    <string name="st_d_storage_content_root_secondary">Extra place for content, such as an SD card. The main folder comes first.</string>
+    <string name="st_o_jit_always">Always on</string>
+    <string name="st_o_jit_auto">Auto (-20 ms latency)</string>
+    <string name="st_o_license_first">First</string>
+    <string name="st_o_license_all">All</string>
+    <string name="st_o_auto">Auto</string>
+    <string name="st_o_p2p_norelay">P2P (No Relay)</string>
+    <string name="st_o_custom_relay">Custom Relay</string>
+    <string name="st_o_offline">Offline</string>
+
+    <!-- Settings titles & descriptions for v0.5.2 Network & Live CVars -->
+    <string name="st_t_network_systemlink_mode">System Link transport mode</string>
+    <string name="st_d_network_systemlink_mode">Auto picks P2P or LAN/relay automatically; LAN uses Wi-Fi/Hotspot/VPN; P2P uses direct ICE hole punching; Relay forces a custom XDR1 server.</string>
+    <string name="st_t_network_systemlink_upnp">UPnP port mapping (System Link)</string>
+    <string name="st_d_network_systemlink_upnp">Attempts automatic UPnP IGD port forwarding on your router when System Link P2P starts.</string>
+    <string name="st_t_network_systemlink_port_offset">Port offset (same-NAT)</string>
+    <string name="st_d_network_systemlink_port_offset">Shifts host UDP/TCP ports (0–2000) so two devices behind the same router or NAT do not collide.</string>
+    <string name="st_t_network_systemlink_signaling_url">P2P signaling server URL</string>
+    <string name="st_d_network_systemlink_signaling_url">Optional Cloudflare Worker HTTPS URL for exchanging System Link P2P invites via a 6-character room code.</string>
+    <string name="st_t_network_systemlink_stun_server">STUN server (P2P NAT probe)</string>
+    <string name="st_d_network_systemlink_stun_server">STUN server (host:port) used for ICE candidate gathering and NAT detection.</string>
+    <string name="st_t_live_network_mode">Online network mode</string>
+    <string name="st_d_live_network_mode">0 = Offline, 1 = System Link, 2 = Xbox Live (Netplay via Xenia-WebServices).</string>
+    <string name="st_t_live_api_address">Xbox Live API server</string>
+    <string name="st_d_live_api_address">Xbox Live (Netplay) REST backend URL. Default uses the public Xenia-WebServices server over HTTPS.</string>
+    <string name="st_t_live_api_list">Saved API servers list</string>
+    <string name="st_d_live_api_list">Comma-separated list of Xbox Live API server URLs for quick selection.</string>
+    <string name="st_t_live_upnp">UPnP port forwarding (Xbox Live)</string>
+    <string name="st_d_live_upnp">Attempts automatic UPnP IGD port forwarding for Xbox Live (Netplay) sessions.</string>
+    <string name="st_t_live_log_mask_ips">Mask peer IPs in logs</string>
+    <string name="st_d_live_log_mask_ips">Hides peer IP addresses when writing emulator log files.</string>
+    <string name="st_t_live_bind_interface">Bind tunnel/VPN interface</string>
+    <string name="st_d_live_bind_interface">Binds Xbox Live sockets to a specific tunnel or VPN interface (e.g. XLink Kai).</string>
+    <string name="st_t_live_xstorage_backend">XStorage backend content</string>
+    <string name="st_d_live_xstorage_backend">Fetches XStorage title content from the Netplay server with local fallback.</string>
+    <string name="st_t_live_xstorage_user_data_backend">XStorage backend user data</string>
+    <string name="st_d_live_xstorage_user_data_backend">Stores XStorage user data on the Netplay backend instead of local storage only.</string>
+    <string name="set_smart_30fps_lock">Smart 30 FPS lock (no slowdown)</string>
+    <string name="set_smart_30fps_lock_desc">Shows 30 FPS by skipping frames; game speed and audio stay normal.</string>
+    <string name="st_t_hid_input_press_latch">Latch brief button taps</string>
+    <string name="st_d_hid_input_press_latch">Keeps brief digital button taps latched for up to 100 ms until the game polls the controller, preventing dropped presses at 20-30 FPS.</string>
 </resources>

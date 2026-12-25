@@ -8,6 +8,7 @@
  */
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 
 #include "xenia/patcher/plugin_loader.h"
 #include "xenia/base/logging.h"
@@ -25,6 +26,10 @@ DEFINE_bool(
 
 namespace xe {
 namespace patcher {
+
+// A plugin loads in well under a second. One whose DllMain waits for the title,
+// which only starts after the plugins, never does.
+static constexpr std::chrono::seconds kPluginLoadTimeout{30};
 
 PluginLoader::PluginLoader(kernel::KernelState* kernel_state,
                            const std::filesystem::path plugins_root) {
@@ -285,11 +290,20 @@ void PluginLoader::LoadTitlePlugins(const uint32_t title_id,
               return 0;
             }));
 
+    XELOGI("Plugins: Loading {} ({})", entry.name, entry.file);
     plugin_thread->set_name(
         fmt::format("Plugin Loader: {} Thread", entry.name));
     plugin_thread->Create();
 
-    xe::threading::Wait(plugin_thread->thread(), false);
+    // This is the UI thread, in the middle of the launch of the title.
+    if (xe::threading::Wait(plugin_thread->thread(), false,
+                            kPluginLoadTimeout) ==
+        xe::threading::WaitResult::kTimeout) {
+      XELOGE(
+          "Plugins: {} ({}) is still loading after {} s, launching the title "
+          "without waiting any longer",
+          entry.name, entry.file, kPluginLoadTimeout.count());
+    }
 
     is_any_plugin_loaded_ = true;
   }

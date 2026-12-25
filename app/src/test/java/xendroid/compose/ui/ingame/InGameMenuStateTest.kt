@@ -95,9 +95,9 @@ class InGameMenuStateTest {
         // Wrapping navigation stays inside the shown actions.
         assertEquals(graphics.last(), player.move(-1).action)
         // Open, the advanced list still has no developer option: dither, the colour filter, stretch
-        // and LSFG's multiplier, target, import and cache.
+        // and LSFG's import (its other rows wait for the host to offer them).
         val graphicsOpen = player.toggleAdvanced()
-        assertEquals(7, graphicsOpen.advancedCount())
+        assertEquals(4, graphicsOpen.advancedCount())
         assertTrue(graphicsOpen.actions().none { it in developerActions })
         assertTrue(InGameAction.STRETCH in graphicsOpen.actions())
         assertTrue(InGameAction.KEY_MAPPING in player.actions(InGamePage.CONTROLS))
@@ -105,6 +105,43 @@ class InGameMenuStateTest {
         // Performance's advanced options are all developer ones: no "More options" there in Player.
         assertTrue(InGameAction.MORE_OPTIONS !in player.actions(InGamePage.SYSTEM))
         assertTrue(InGameAction.MORE_OPTIONS in InGameMenuState().actions(InGamePage.SYSTEM))
+    }
+
+    @Test fun frameGenRowsWithNothingToActOnAreLeftOut() {
+        val zeroFg = setOf(InGameAction.ZEROFG_MULTIPLIER)
+        val winFg = setOf(InGameAction.WINFG_PRESET)
+        val lsfg = setOf(InGameAction.LSFG_MULTIPLIER, InGameAction.LSFG_TARGET, InGameAction.CLEAR_LSFG_CACHE)
+        assertEquals(zeroFg + winFg + lsfg, inapplicableFrameGenRows(zeroFgOn = false, winFgOn = false, lsfgImported = false))
+        assertEquals(winFg + lsfg, inapplicableFrameGenRows(zeroFgOn = true, winFgOn = false, lsfgImported = false))
+        assertEquals(zeroFg + lsfg, inapplicableFrameGenRows(zeroFgOn = false, winFgOn = true, lsfgImported = false))
+        assertEquals(zeroFg + winFg, inapplicableFrameGenRows(zeroFgOn = false, winFgOn = false, lsfgImported = true))
+        assertTrue(inapplicableFrameGenRows(zeroFgOn = true, winFgOn = true, lsfgImported = true).isEmpty())
+
+        val rows = zeroFg + winFg + lsfg
+        val closed = InGameMenuState().show(pause = true)
+        val bare = closed.toggleAdvanced()
+        assertTrue(bare.actions().none { it in rows })
+        assertTrue(InGameAction.IMPORT_LSFG_DLL in bare.actions())
+        assertEquals(4, bare.advancedCount())
+
+        val offered = bare.offer(rows)
+        assertTrue(offered.actions().containsAll(rows))
+        assertEquals(7, offered.advancedCount())
+    }
+
+    /** A row that appears or goes (ZeroFG on, the LSFG cache cleared) does not move the controller off its own. */
+    @Test fun frameGenRowsComingAndGoingKeepTheSelection() {
+        val lsfg = setOf(InGameAction.LSFG_MULTIPLIER, InGameAction.LSFG_TARGET, InGameAction.CLEAR_LSFG_CACHE)
+        val menu = InGameMenuState().show(pause = true).toggleAdvanced()
+        for (action in listOf(InGameAction.WINFG, InGameAction.IMPORT_LSFG_DLL)) {
+            val on = menu.on(action)
+            val more = on.offer(lsfg + InGameAction.ZEROFG_MULTIPLIER + InGameAction.WINFG_PRESET)
+            assertEquals(action, more.action)
+            assertEquals(action, more.offer(emptySet()).action)
+        }
+        // Clearing the cache takes the row under the controller: it lands on the import, now the last one.
+        val cleared = menu.offer(lsfg).on(InGameAction.CLEAR_LSFG_CACHE).offer(emptySet())
+        assertEquals(InGameAction.IMPORT_LSFG_DLL, cleared.action)
     }
 
     @Test fun captureFrameOnlyShowsInTheDiagnosticBuild() {
@@ -122,7 +159,7 @@ class InGameMenuStateTest {
 
     /** Round 2: a row of chips (the HUD's metrics) has a cursor of its own for ←→. */
     @Test fun aChipCursorMovesWithinItsRowAndStartsOverElsewhere() {
-        val row = InGameMenuState().show(pause = true).copy(page = InGamePage.HUD).on(InGameAction.HUD_METRICS)
+        val row = InGameMenuState().show(pause = true).copy(page = InGamePage.HUD, advanced = setOf(InGamePage.HUD)).on(InGameAction.HUD_METRICS)
         assertEquals(InGameAction.HUD_METRICS, row.action)
         assertEquals(RowKind.MULTI, row.action!!.kind)
         val moved = row.moveChip(1, 8).moveChip(1, 8)
@@ -166,7 +203,8 @@ class InGameMenuStateTest {
     }
 
     @Test fun goToPageBlocksDuringModalSubViewsAndResetsChipOtherwise() {
-        val onHud = InGameMenuState().show(pause = true).goToPage(InGamePage.HUD).on(InGameAction.HUD_METRICS).moveChip(3, 8)
+        val onHud = InGameMenuState(advanced = setOf(InGamePage.HUD)).show(pause = true).goToPage(InGamePage.HUD)
+            .on(InGameAction.HUD_METRICS).moveChip(3, 8)
         assertEquals(3, onHud.chip)
         val switched = onHud.goToPage(InGamePage.CONTROLS)
         assertEquals(InGamePage.CONTROLS, switched.page)

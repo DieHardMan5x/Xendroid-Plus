@@ -14,16 +14,17 @@ class GameDataView(private val root: File, private val visible: (File) -> Boolea
     enum class Kind { PROFILE_DATA, CONSOLE_DATA, CONFIG, PATCH }
 
     /** [owner]: the XUID whose folder it is, for profile data. */
-    data class Entry(val file: File, val kind: Kind, val owner: String? = null)
+    data class Entry(val file: File, val kind: Kind, val owner: String? = null, val memoryUnit: Boolean = false)
 
     private val content get() = File(root, "content")
+    private val memoryUnit get() = File(root, "mu/Content")
     private val config get() = File(root, "config")
     private val patches get() = File(root, "patches")
 
     /** Title IDs with content folders or a per-game config here, sorted. */
     fun titles(limit: Int = MAX_TITLES): List<String> {
         val found = sortedSetOf<String>()
-        for (owner in dirs(content)) {
+        for (owner in dirs(content) + dirs(memoryUnit)) {
             if (!XUID.matches(owner.name.uppercase())) continue
             dirs(owner).map { it.name.uppercase() }.filter(::isGameTitle).forEach { found += it }
         }
@@ -38,11 +39,14 @@ class GameDataView(private val root: File, private val visible: (File) -> Boolea
         val title = titleId.uppercase()
         require(isGameTitle(title)) { "Not a game Title ID" }
         val entries = ArrayList<Entry>()
-        for (owner in dirs(content).sortedBy { it.name }) {
-            val xuid = owner.name.uppercase()
-            if (!XUID.matches(xuid)) continue
-            val folder = dirs(owner).firstOrNull { it.name.equals(title, ignoreCase = true) } ?: continue
-            entries += if (xuid == CONSOLE_XUID) Entry(folder, Kind.CONSOLE_DATA) else Entry(folder, Kind.PROFILE_DATA, xuid)
+        for ((tree, onUnit) in listOf(content to false, memoryUnit to true)) {
+            for (owner in dirs(tree).sortedBy { it.name }) {
+                val xuid = owner.name.uppercase()
+                if (!XUID.matches(xuid)) continue
+                val folder = dirs(owner).firstOrNull { it.name.equals(title, ignoreCase = true) } ?: continue
+                entries += if (xuid == CONSOLE_XUID) Entry(folder, Kind.CONSOLE_DATA, memoryUnit = onUnit)
+                    else Entry(folder, Kind.PROFILE_DATA, xuid, onUnit)
+            }
         }
         config.listFiles().orEmpty()
             .firstOrNull { it.isFile && visible(it) && it.name.equals(title + CONFIG_SUFFIX, ignoreCase = true) }
@@ -62,6 +66,9 @@ class GameDataView(private val root: File, private val visible: (File) -> Boolea
         val parts = base.relativize(path).map { it.toString() }
         return when (parts.first()) {
             "content" -> parts.getOrNull(2)?.uppercase()?.takeIf { XUID.matches(parts[1].uppercase()) && isGameTitle(it) }
+            "mu" -> parts.getOrNull(3)?.uppercase()?.takeIf {
+                parts[1] == "Content" && XUID.matches(parts[2].uppercase()) && isGameTitle(it)
+            }
             "config" -> parts.getOrNull(1)?.takeIf { parts.size == 2 && it.endsWith(CONFIG_SUFFIX) }
                 ?.removeSuffix(CONFIG_SUFFIX)?.uppercase()?.takeIf(::isGameTitle)
             "patches" -> parts.getOrNull(1)?.takeIf { parts.size == 2 && it.endsWith(".patch.toml") }

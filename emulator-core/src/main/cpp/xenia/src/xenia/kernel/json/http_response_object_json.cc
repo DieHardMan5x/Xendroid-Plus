@@ -28,20 +28,18 @@ bool HTTPResponseObjectJSON::Deserialize(const rapidjson::Value& obj) {
     isValid = true;
   }
 
-  if (obj.IsObject()) {
-    // Custom error message
-    if (obj.HasMember("message")) {
-      Message(obj["message"].GetString());
-    }
+  // Custom error message
+  if (const char* message = JsonString(obj, "message")) {
+    Message(message);
+  }
 
-    // Original error message
-    if (obj.HasMember("error")) {
-      Error(obj["error"].GetString());
-    }
+  // Original error message
+  if (const char* error = JsonString(obj, "error")) {
+    Error(error);
+  }
 
-    if (obj.HasMember("statusCode")) {
-      StatusCode(obj["statusCode"].GetUint64());
-    }
+  if (const auto status_code = JsonUint(obj, "statusCode")) {
+    StatusCode(*status_code);
   }
 
   return isValid;

@@ -174,3 +174,13 @@ const LAYOUTS = [
 ];
 
 loadChannel(XDR.padrao);
+
+/* rede de exemplo: 0 = offline, 1 = System Link, 2 = Xbox Live (Live|network_mode) */
+const NET = { mode: 2 };
+/* salas abertas de exemplo, por Title ID; anfitriões inventados */
+const ROOMS = {
+  '4D5309C9': [{ host: 'Anfitrião de exemplo 1', players: 3, max: 8 }, { host: 'Anfitrião de exemplo 2', players: 1, max: 8, pc: true }],
+  '4D5308AB': [{ host: 'Anfitrião de exemplo 3', players: 2, max: 10 }],
+};
+const roomCount = g => (ROOMS[g.id] || []).length;
+const roomTotal = () => Object.values(ROOMS).reduce((n, l) => n + l.length, 0);

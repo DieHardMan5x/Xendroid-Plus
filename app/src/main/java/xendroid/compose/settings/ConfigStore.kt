@@ -35,6 +35,27 @@ class ConfigStore(private val appContext: Context, private val fileOverride: Fil
         editFile(perGameConfigFile(titleId), "", removeEmpty = true, edit = edit)
     }
 
+    /** Removes a game's whole override file, so it follows the global settings again (including
+     *  any in-game-only cvars saved for it). Returns the previous text for Undo, or null when the
+     *  game had no file. */
+    fun clearGameConfig(titleId: String): String? {
+        val file = perGameConfigFile(titleId)
+        var before: String? = null
+        ConfigFileTransaction.update(file) { original ->
+            before = original
+            null
+        }
+        return before
+    }
+
+    /** Puts [titleId]'s override file back to [text] (the previous contents returned by
+     *  [clearGameConfig]), atomically. A file saved since then is newer, and stays. */
+    fun restoreGameConfig(titleId: String, text: String?) {
+        if (text == null) return
+        val file = perGameConfigFile(titleId)
+        ConfigFileTransaction.update(file) { original -> original ?: text }
+    }
+
     fun editLiveConfig(edit: (ConfigHandle) -> Unit) {
         editFile(globalConfigFile(), defaultTemplateText(), removeEmpty = false, edit = edit)
     }

@@ -77,7 +77,9 @@ uvec4 GatherVertexDwords(uint fetch_const_index, uint index, uint stride,
   uint fc = fetch_const_index * 2u;
   uint fc0 = xe_fetch[fc >> 2][fc & 3u];
   uint fc1 = xe_fetch[(fc + 1u) >> 2][(fc + 1u) & 3u];
-  uint base = fc0 >> 2;  // dword address (type:2 + address:30)
+  // Dword address (type:2 + address:30), masked to physical like in the
+  // translated shaders - the guest may use a mirror window.
+  uint base = (fc0 & 0x1FFFFFFFu) >> 2;
   uint endian = fc1 & 3u;
   uint addr = base + index * stride + uint(offset);
   return uvec4(EndianSwap(xe_shared_memory[addr], endian),
@@ -132,7 +134,25 @@ vec4 Operand(uint reg, uint sel, uint swiz, uint negate, bool const_rel) {
 }
 
 // vfetch: decode + gather + format conversion.
-float SNorm(int x, float maxv) { return clamp(float(x) / maxv, -1.0, 1.0); }
+// x / (2^bits - 1) truncated toward zero: the bits of x, shifted up to its
+// leading 1, repeat through the mantissa.
+float UNorm(uint x, uint bits) {
+  if (x == 0u) return 0.0;
+  if (x >= (0xFFFFFFFFu >> (32u - bits))) return 1.0;
+  uint msb = uint(findMSB(x));
+  uint normalized = x << (bits - 1u - msb);
+  uint mantissa = 0u;
+  for (int shift = 24 - int(bits); shift > -int(bits); shift -= int(bits)) {
+    mantissa |= shift >= 0 ? normalized << uint(shift)
+                           : normalized >> uint(-shift);
+  }
+  return uintBitsToFloat(((msb + 126u - bits) << 23u) + mantissa);
+}
+// x / (2^(bits - 1) - 1) truncated toward zero, clamped to -1.
+float SNorm(int x, uint bits) {
+  float magnitude = UNorm(uint(abs(x)), bits - 1u);
+  return x < 0 ? -magnitude : magnitude;
+}
 float XeF16(uint v) { return unpackHalf2x16(v).x; }
 
 // Partial format coverage. Unhandled formats fall through to (0,0,0,1).
@@ -163,12 +183,12 @@ vec4 ConvertVertex(uint format, bool is_signed, bool is_integer, uvec4 d) {
   } else if (format == 25u) {  // 16_16
     if (is_signed) {
       int xi = int(d.x << 16) >> 16, yi = int(d.x) >> 16;
-      v.x = is_integer ? float(xi) : SNorm(xi, 32767.0);
-      v.y = is_integer ? float(yi) : SNorm(yi, 32767.0);
+      v.x = is_integer ? float(xi) : SNorm(xi, 16u);
+      v.y = is_integer ? float(yi) : SNorm(yi, 16u);
     } else {
       uint xu = d.x & 0xFFFFu, yu = d.x >> 16;
-      v.x = is_integer ? float(xu) : float(xu) / 65535.0;
-      v.y = is_integer ? float(yu) : float(yu) / 65535.0;
+      v.x = is_integer ? float(xu) : UNorm(xu, 16u);
+      v.y = is_integer ? float(yu) : UNorm(yu, 16u);
     }
     v.z = 0.0;
   } else if (format == 6u) {  // 8_8_8_8
@@ -176,9 +196,9 @@ vec4 ConvertVertex(uint format, bool is_signed, bool is_integer, uvec4 d) {
       uint bu = (d.x >> (8u * k)) & 0xFFu;
       if (is_signed) {
         int bi = int(bu << 24) >> 24;
-        v[k] = is_integer ? float(bi) : SNorm(bi, 127.0);
+        v[k] = is_integer ? float(bi) : SNorm(bi, 8u);
       } else {
-        v[k] = is_integer ? float(bu) : float(bu) / 255.0;
+        v[k] = is_integer ? float(bu) : UNorm(bu, 8u);
       }
     }
   }
@@ -230,6 +250,24 @@ void ExecVfetch(uint off) {
 }
 
 // ALU.
+// Summed from the last term down like the translated shaders.
+float Dp4(vec4 a, vec4 b) {
+  precise float r = a.w * b.w + a.z * b.z;
+  r = r + a.y * b.y;
+  r = r + a.x * b.x;
+  return r;
+}
+float Dp3(vec3 a, vec3 b) {
+  precise float r = a.z * b.z + a.y * b.y;
+  r = r + a.x * b.x;
+  return r;
+}
+float Dp2Add(vec2 a, vec2 b, float c) {
+  precise float r = c + a.y * b.y;
+  r = r + a.x * b.x;
+  return r;
+}
+
 void ExecAlu(uint off) {
   uint w0 = UcodeLoad(off * 3u + 0u);
   uint w1 = UcodeLoad(off * 3u + 1u);
@@ -289,9 +327,9 @@ void ExecAlu(uint off) {
     case 12u: vres = mix(s2, s1, equal(s0, vec4(0.0))); break;
     case 13u: vres = mix(s2, s1, greaterThanEqual(s0, vec4(0.0))); break;
     case 14u: vres = mix(s2, s1, greaterThan(s0, vec4(0.0))); break;
-    case 15u: vres = vec4(dot(s0, s1)); break;
-    case 16u: vres = vec4(dot(s0.xyz, s1.xyz)); break;
-    case 17u: vres = vec4(dot(s0.xy, s1.xy) + s2.x); break;
+    case 15u: vres = vec4(Dp4(s0, s1)); break;
+    case 16u: vres = vec4(Dp3(s0.xyz, s1.xyz)); break;
+    case 17u: vres = vec4(Dp2Add(s0.xy, s1.xy, s2.x)); break;
     // cube(18) passthrough, rare in a VS. Predicate-push 20-23 and kill 24-27
     // unimplemented.
     case 19u: vres = vec4(max(max(s0.x, s0.y), max(s0.z, s0.w))); break;  // max4

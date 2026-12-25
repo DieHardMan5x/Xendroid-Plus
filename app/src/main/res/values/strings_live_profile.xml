@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- What a profile is to a game that asks for Xbox Live. pt-BR in values-pt-rBR. -->
+    <string name="live_profile_ready">Xbox Live ready</string>
+    <string name="live_profile_lan">System Link / LAN</string>
+    <string name="live_profile_offline">Offline</string>
+    <string name="live_profile_seal">LIVE</string>
+    <string name="live_profile_enable">Turn on Xbox Live</string>
+    <string name="live_profile_copy">Copy online XUID</string>
+    <string name="live_profile_copied">Online XUID copied</string>
+    <string name="live_profile_signed_in">Signed in to Xbox Live as %1$s</string>
+    <string name="live_profile_spoken">%1$s, Xbox Live</string>
+</resources>

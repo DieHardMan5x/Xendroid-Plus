@@ -16,6 +16,9 @@
 #include "xenia/base/logging.h"
 #include "xenia/base/math.h"
 #include "xenia/base/string_buffer.h"
+#include "xenia/gpu/alpha_7e3_companion.h"
+#include "xenia/gpu/depth_float24_range.h"
+#include "xenia/gpu/fixed16_remap_blend.h"
 #include "xenia/gpu/gpu_spirv_wave7_helpers.h"
 #include "xenia/gpu/register_file.h"
 #include "xenia/gpu/render_target_cache.h"
@@ -193,11 +196,18 @@ uint64_t GuestSpirvShaderCache::GetPixelShaderModification(
     const bool depth_test_enable = normalized_depth_control.z_enable != 0;
     const bool depth_write_enable =
         depth_test_enable && normalized_depth_control.z_write_enable != 0;
-    if (host_.depth_float24_convert_in_pixel_shader() &&
+    const bool convert_global =
+        host_.depth_float24_convert_in_pixel_shader() &&
         wave7_spirv::ShouldConvertDepthToFloat24ForDepthState(
             depth_test_enable, depth_write_enable,
             uint32_t(normalized_depth_control.zfunc),
-            host_.depth_float24_round()) &&
+            host_.depth_float24_round());
+    const bool convert_range =
+        depth_float24::ShouldRangeDrawConvertDepthToFloat24(
+            render_target_cache_.IsDrawDepthFloat24Converted(),
+            depth_test_enable, host_.depth_float24_round(),
+            uint32_t(normalized_depth_control.zfunc));
+    if ((convert_global || convert_range) &&
         regs.Get<reg::RB_DEPTH_INFO>().depth_format ==
             xenos::DepthRenderTargetFormat::kD24FS8) {
       modification.pixel.depth_stencil_mode =
@@ -232,29 +242,26 @@ uint64_t GuestSpirvShaderCache::GetPixelShaderModification(
 
     // MIN/MAX blend ignores fixed-function factors on the host, but the Xbox
     // 360 applies them. When the destination factor is ONE we pre-multiply the
-    // shader output by the source factor. Only RT0 is supported for now.
-    modification.pixel.rt0_blend_rgb_factor_for_premult =
-        xenos::BlendFactor::kOne;
-    modification.pixel.rt0_blend_a_factor_for_premult =
-        xenos::BlendFactor::kOne;
-
+    // shader output by the source alpha. Only RT0 is supported for now.
     if (shader.writes_color_target(0)) {
       auto blend_control = regs.Get<reg::RB_BLENDCONTROL>(
           reg::RB_BLENDCONTROL::rt_register_indices[0]);
-      if ((blend_control.color_comb_fcn == xenos::BlendOp::kMin ||
-           blend_control.color_comb_fcn == xenos::BlendOp::kMax) &&
+      modification.pixel.rt0_rgb_premult_src_alpha = uint32_t(
+          fixed16_remap::IsMinMax(blend_control.color_comb_fcn) &&
           blend_control.color_srcblend == xenos::BlendFactor::kSrcAlpha &&
-          blend_control.color_destblend == xenos::BlendFactor::kOne) {
-        modification.pixel.rt0_blend_rgb_factor_for_premult =
-            xenos::BlendFactor::kSrcAlpha;
-      }
-      if ((blend_control.alpha_comb_fcn == xenos::BlendOp::kMin ||
-           blend_control.alpha_comb_fcn == xenos::BlendOp::kMax) &&
+          blend_control.color_destblend == xenos::BlendFactor::kOne);
+      modification.pixel.rt0_a_premult_src_alpha = uint32_t(
+          fixed16_remap::IsMinMax(blend_control.alpha_comb_fcn) &&
           blend_control.alpha_srcblend == xenos::BlendFactor::kSrcAlpha &&
-          blend_control.alpha_destblend == xenos::BlendFactor::kOne) {
-        modification.pixel.rt0_blend_a_factor_for_premult =
-            xenos::BlendFactor::kSrcAlpha;
-      }
+          blend_control.alpha_destblend == xenos::BlendFactor::kOne);
+      // The remap to SNORM scales the source the blend factors take.
+      modification.pixel.rt0_dual_source_blend =
+          uint32_t(host_.CanUndoFixed16RemapForBlending(
+                       regs.Get<reg::RB_COLOR_INFO>(
+                               reg::RB_COLOR_INFO::rt_register_indices[0])
+                           .color_format) &&
+                   fixed16_remap::NeedsDualSourceBlend(normalized_color_mask,
+                                                       blend_control));
     }
 
     modification.pixel.color_targets_used =
@@ -262,6 +269,20 @@ uint64_t GuestSpirvShaderCache::GetPixelShaderModification(
         (((normalized_color_mask >> 4) & 0xF) ? 2 : 0) |
         (((normalized_color_mask >> 8) & 0xF) ? 4 : 0) |
         (((normalized_color_mask >> 12) & 0xF) ? 8 : 0);
+    if (host_.alpha_7e3_companions_supported()) {
+      // From the registers, for this to be the same before and after updating
+      // the render targets for the draw.
+      xenos::ColorRenderTargetFormat
+          color_formats[xenos::kMaxColorRenderTargets];
+      for (uint32_t i = 0; i < xenos::kMaxColorRenderTargets; ++i) {
+        color_formats[i] = regs.Get<reg::RB_COLOR_INFO>(
+                                   reg::RB_COLOR_INFO::rt_register_indices[i])
+                               .color_format;
+      }
+      modification.pixel.alpha_7e3_companions = alpha_7e3::GetCompanions(
+          shader.writes_color_targets() & modification.pixel.color_targets_used,
+          color_formats);
+    }
   }
 
   // Manual barycentric interpolation for precision, where the host supports it

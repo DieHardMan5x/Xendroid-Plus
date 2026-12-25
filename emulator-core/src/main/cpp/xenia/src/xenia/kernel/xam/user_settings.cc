@@ -105,12 +105,22 @@ void UserSetting::WriteToGuest(X_USER_PROFILE_SETTING* setting_ptr,
   const uint32_t size =
       std::min(static_cast<uint32_t>(extended_data.size()), max_size);
 
-  if (size) {
-    setting_ptr->data.data.binary.size = size;
-    setting_ptr->data.data.binary.ptr = extended_data_address;
+  setting_ptr->data.data.binary.size = size;
+  setting_ptr->data.data.binary.ptr = size ? extended_data_address : 0;
 
-    memcpy(kernel_memory()->TranslateVirtual(extended_data_address),
-           extended_data.data(), size);
+  if (size) {
+    uint8_t* const extended_data_ptr =
+        kernel_memory()->TranslateVirtual(extended_data_address);
+
+    memcpy(extended_data_ptr, extended_data.data(), size);
+
+    // Cut to the slot, a string must not run into the next one.
+    if (size < extended_data.size() && size >= sizeof(char16_t) &&
+        get_type(get_setting_id()) == X_USER_DATA_TYPE::WSTRING) {
+      memset(extended_data_ptr + (size / sizeof(char16_t) - 1) *
+                                     sizeof(char16_t),
+             0, sizeof(char16_t));
+    }
   }
 
   // Advance even when empty, else the next setting lands in this slot
@@ -155,7 +165,41 @@ std::optional<UserSetting> UserSetting::DeserializeBase64(
 
   const auto extended_data =
       setting_data.subspan(sizeof(xam::X_XDBF_GPD_SETTING_HEADER));
-  return xam::UserSetting(&header, extended_data);
+
+  if (!IsReceivedDataValid(header.setting_id, header.setting_type,
+                           header.base_data.binary.size,
+                           extended_data.size())) {
+    return std::nullopt;
+  }
+
+  UserSetting setting(&header, extended_data);
+  setting.TerminateString();
+  return setting;
+}
+
+std::optional<GamerPictureKey> GetGamerPictureKey(const UserSetting& setting) {
+  const UserDataTypes data = setting.get_host_data();
+  const std::u16string* const text = std::get_if<std::u16string>(&data);
+  constexpr size_t kKeyLength = sizeof(GamerPictureKey);
+
+  if (!text || text->size() < kKeyLength ||
+      (text->size() > kKeyLength && (*text)[kKeyLength])) {
+    return std::nullopt;
+  }
+
+  char characters[kKeyLength];
+  for (size_t i = 0; i < kKeyLength; ++i) {
+    const char16_t c = (*text)[i];
+    if (!(c >= u'0' && c <= u'9') && !(c >= u'A' && c <= u'F') &&
+        !(c >= u'a' && c <= u'f')) {
+      return std::nullopt;
+    }
+    characters[i] = static_cast<char>(c);
+  }
+
+  GamerPictureKey key;
+  memcpy(&key, characters, sizeof(key));
+  return key;
 }
 
 }  // namespace xam

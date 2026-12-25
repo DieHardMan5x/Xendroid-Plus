@@ -44,43 +44,45 @@ SampleLocationsCapabilities MakeTurnipAdreno825Caps() {
 }
 
 void TestSamplePositionMapping() {
-  // Check raw Xenos 1/16 subpixel offsets.
-  static_assert(kXenosSamplePositions2xSubpixel[0][0] == 0 &&
-                kXenosSamplePositions2xSubpixel[0][1] == -4);
-  static_assert(kXenosSamplePositions2xSubpixel[1][0] == 0 &&
-                kXenosSamplePositions2xSubpixel[1][1] == 4);
-  static_assert(kXenosSamplePositions4xSubpixel[0][0] == -4 &&
-                kXenosSamplePositions4xSubpixel[0][1] == -4);
-  static_assert(kXenosSamplePositions4xSubpixel[1][0] == 4 &&
-                kXenosSamplePositions4xSubpixel[1][1] == -4);
-  static_assert(kXenosSamplePositions4xSubpixel[2][0] == -4 &&
-                kXenosSamplePositions4xSubpixel[2][1] == 4);
-  static_assert(kXenosSamplePositions4xSubpixel[3][0] == 4 &&
-                kXenosSamplePositions4xSubpixel[3][1] == 4);
+  // Check raw Xenos 1/16 subpixel offsets (R6xx/R7xx defaults, guest order).
+  static_assert(kXenosSamplePositions2xSubpixel[0][0] == -4 &&
+                kXenosSamplePositions2xSubpixel[0][1] == 4);
+  static_assert(kXenosSamplePositions2xSubpixel[1][0] == 4 &&
+                kXenosSamplePositions2xSubpixel[1][1] == -4);
+  static_assert(kXenosSamplePositions4xSubpixel[0][0] == -2 &&
+                kXenosSamplePositions4xSubpixel[0][1] == -2);
+  static_assert(kXenosSamplePositions4xSubpixel[1][0] == 2 &&
+                kXenosSamplePositions4xSubpixel[1][1] == 2);
+  static_assert(kXenosSamplePositions4xSubpixel[2][0] == -6 &&
+                kXenosSamplePositions4xSubpixel[2][1] == 6);
+  static_assert(kXenosSamplePositions4xSubpixel[3][0] == 6 &&
+                kXenosSamplePositions4xSubpixel[3][1] == -6);
 
-  // Native 2x MSAA: host sample 0 = guest sample 1 (bottom), host sample 1 =
-  // guest sample 0 (top), matching GetD3D10SampleIndexForGuest2xMSAA(g, true).
+  // Native 2x MSAA: host sample 0 = guest sample 1 (top-right), host sample 1
+  // = guest sample 0 (bottom-left), matching
+  // GetD3D10SampleIndexForGuest2xMSAA(g, true).
   SampleLocation2D locs[4]{};
   assert(BuildXenosHostSampleLocations(2u, false, 0.0f, 0.9375f, locs) == 2u);
-  assert(locs[0].x == 0.5f && locs[0].y == 0.75f);
-  assert(locs[1].x == 0.5f && locs[1].y == 0.25f);
+  assert(locs[0].x == 0.75f && locs[0].y == 0.25f);
+  assert(locs[1].x == 0.25f && locs[1].y == 0.75f);
 
-  // Emulated 2x-as-4x MSAA (sample mask 0b1001): host 0 = top, host 3 = bottom.
+  // Emulated 2x-as-4x MSAA (sample mask 0b1001): host 0 = guest sample 0
+  // (bottom-left), host 3 = guest sample 1 (top-right).
   assert(BuildXenosHostSampleLocations(4u, true, 0.0f, 0.9375f, locs) == 4u);
-  assert(locs[0].x == 0.5f && locs[0].y == 0.25f);
-  assert(locs[3].x == 0.5f && locs[3].y == 0.75f);
+  assert(locs[0].x == 0.25f && locs[0].y == 0.75f);
+  assert(locs[3].x == 0.75f && locs[3].y == 0.25f);
   // Masked-off slots stay strictly inside valid coordinate range.
   for (int i = 0; i < 4; ++i) {
     assert(locs[i].x >= 0.0f && locs[i].x <= 0.9375f);
     assert(locs[i].y >= 0.0f && locs[i].y <= 0.9375f);
   }
 
-  // Native 4x MSAA: TL, TR, BL, BR.
+  // Native 4x MSAA: rotated grid, guest order.
   assert(BuildXenosHostSampleLocations(4u, false, 0.0f, 0.9375f, locs) == 4u);
-  assert(locs[0].x == 0.25f && locs[0].y == 0.25f);
-  assert(locs[1].x == 0.75f && locs[1].y == 0.25f);
-  assert(locs[2].x == 0.25f && locs[2].y == 0.75f);
-  assert(locs[3].x == 0.75f && locs[3].y == 0.75f);
+  assert(locs[0].x == 0.375f && locs[0].y == 0.375f);
+  assert(locs[1].x == 0.625f && locs[1].y == 0.625f);
+  assert(locs[2].x == 0.125f && locs[2].y == 0.875f);
+  assert(locs[3].x == 0.875f && locs[3].y == 0.125f);
 
   // 1x MSAA and invalid counts return 0.
   assert(BuildXenosHostSampleLocations(1u, false, 0.0f, 0.9375f, locs) == 0u);
@@ -181,6 +183,11 @@ void TestSourceContracts(const std::string& cpp_root) {
   assert(pipe_cc.find("VkPipelineSampleLocationsStateCreateInfoEXT") !=
          std::string::npos);
   assert(pipe_cc.find("sample_locations_enabled") != std::string::npos);
+  // The pipelines and the viewport of their draws go by the same decision.
+  assert(pipe_cc.find("if (UsesXenosSampleLocations("
+                      "description.render_pass_key))") != std::string::npos);
+  assert(vcp_cc.find("pipeline_cache_->UsesXenosSampleLocations(") !=
+         std::string::npos);
   assert(rtc_cc.find(
              "VK_IMAGE_CREATE_SAMPLE_LOCATIONS_COMPATIBLE_DEPTH_BIT_EXT") !=
          std::string::npos);

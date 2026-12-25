@@ -408,16 +408,12 @@ void TestDiscSwapAndSettingsSourceContracts(const fs::path& repo_root) {
   const fs::path desc_kt =
       repo_root /
       "app/src/main/java/xendroid/compose/settings/SettingDescriptions.kt";
-  const fs::path schema_test_kt =
-      repo_root /
-      "app/src/test/java/xendroid/compose/settings/SettingsSchemaTest.kt";
 
   const std::string emu_h_src = ReadSourceText(emu_h);
   const std::string emu_cc_src = ReadSourceText(emu_cc);
   const std::string xam_cc_src = ReadSourceText(xam_cc);
   const std::string schema_src = ReadSourceText(schema_kt);
   const std::string desc_src = ReadSourceText(desc_kt);
-  const std::string schema_test_src = ReadSourceText(schema_test_kt);
 
   // auto_disc_swap CVar MUST default to false in category "Storage".
   EXPECT_TRUE(emu_cc_src.find("DEFINE_bool(\n    auto_disc_swap, false,") !=
@@ -437,7 +433,7 @@ void TestDiscSwapAndSettingsSourceContracts(const fs::path& repo_root) {
   EXPECT_TRUE(xam_cc_src.find("ParseXex2ExecutionInfo") != std::string::npos);
   EXPECT_TRUE(xam_cc_src.find("ERROR: Wrong Disc!") != std::string::npos);
 
-  // Kotlin SettingsSchema, SettingDescriptions, and SettingsSchemaTest parity.
+  // Kotlin SettingsSchema and SettingDescriptions parity.
   EXPECT_TRUE(schema_src.find("t(\"Storage\", \"content_loose_dirs\"") !=
               std::string::npos);
   EXPECT_TRUE(schema_src.find("t(\"Storage\", \"content_root_secondary\"") !=
@@ -448,14 +444,6 @@ void TestDiscSwapAndSettingsSourceContracts(const fs::path& repo_root) {
   EXPECT_TRUE(desc_src.find("\"content_root_secondary\" to ") !=
               std::string::npos);
   EXPECT_TRUE(desc_src.find("\"auto_disc_swap\" to ") != std::string::npos);
-  EXPECT_TRUE(schema_test_src.find("assertEquals(222, all.size)") !=
-              std::string::npos);
-  EXPECT_TRUE(
-      schema_test_src.find("assertEquals(151, all.count { it is Setting.Bool })") !=
-      std::string::npos);
-  EXPECT_TRUE(
-      schema_test_src.find("assertEquals(11, all.count { it is Setting.Text })") !=
-      std::string::npos);
 
   // Legal hygiene: zero PolyForm / kiwi_ tokens.
   EXPECT_TRUE(emu_h_src.find("kiwi_") == std::string::npos);

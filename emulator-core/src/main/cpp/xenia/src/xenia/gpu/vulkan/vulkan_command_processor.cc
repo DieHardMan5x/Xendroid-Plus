@@ -25,6 +25,8 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <optional>
+#include <utility>
 
 #if defined(__ANDROID__)
 #include <cerrno>
@@ -53,6 +55,7 @@
 #include "xenia/base/xxhash.h"
 #include "xenia/cpu/cpu_flags.h"
 #include "xenia/gpu/draw_util.h"
+#include "xenia/gpu/fixed16_remap_blend.h"
 #include "xenia/gpu/gpu_flags.h"
 #include "xenia/gpu/gpu_live_options.h"
 #include "xenia/gpu/gpu_spirv_wave7_helpers.h"
@@ -64,6 +67,8 @@
 #include "xenia/gpu/spirv_shader_translator.h"
 #include "xenia/gpu/texture_info.h"
 #include "xenia/gpu/texture_util.h"
+#include "xenia/gpu/vulkan/submission_waits.h"
+#include "xenia/gpu/vulkan/vulkan_blend_state.h"
 #include "xenia/gpu/vulkan/vulkan_driver_quirks.h"
 #include "xenia/gpu/vulkan/vulkan_pipeline_cache.h"
 #include "xenia/gpu/vulkan/vulkan_render_target_cache.h"
@@ -126,6 +131,7 @@ DECLARE_bool(skip_overwritten_transfers_cutout);
 DECLARE_bool(transfer_cleared_sources_as_clears);
 DECLARE_bool(host_alpha_to_coverage);
 DECLARE_bool(memexport_enable);
+DECLARE_bool(shared_memory_preserve_gpu_writes);
 DECLARE_bool(spirv_texture_sign_specialization);
 DECLARE_bool(spirv_texture_sign_specialization_used);
 DECLARE_bool(spirv_texture_fetch_constants_decoded);
@@ -137,6 +143,9 @@ DECLARE_bool(vulkan_shared_memory_bda);
 DECLARE_bool(vulkan_msaa_4x_as_2x2);
 DECLARE_bool(occlusion_query_full_counters);
 DECLARE_bool(occlusion_query_viz);
+DECLARE_string(readback_resolve);
+DECLARE_uint32(zerofg_fps_limit);
+DECLARE_path(storage_root);
 
 DEFINE_bool(
     vulkan_memexport_vs_compute, true,
@@ -410,16 +419,27 @@ UPDATE_from_int32(vulkan_mid_frame_submission_draws, 2026, 7, 24, 12, 0);
 
 DEFINE_int32(
     vulkan_drained_submission_draws, 100,
-    "If greater than 0, for the first 16 submissions after the command "
+    "If greater than 0, for the first 2 submissions after the command "
     "processor awaited the GPU until it had nothing left to do (memory export "
-    "output the guest reads, the command processor idle), end and submit the "
-    "current command buffer every this many draws rather than every "
-    "vulkan_mid_frame_submission_draws, so the GPU doesn't idle while the rest "
-    "of the command stream is built. Games that never drain the GPU get no "
-    "extra submissions. Need for Speed: Most Wanted awaits the GPU 3-4 times "
-    "a frame: at the start line of its first race, 11.8-12.1 -> 19.6-19.7 fps "
-    "with 100 (50: 18.4-19.2, 200: 15.3, POCO F7, Adreno 825). Read per draw "
-    "(debug.xendroid.drained_submit_draws on Android).",
+    "output read back right after its draw, the caches cleared), at most once "
+    "a frame, end and submit the current command buffer every this many draws "
+    "rather than every vulkan_mid_frame_submission_draws, so the GPU doesn't "
+    "idle while the rest of the command stream is built. Not after the waits "
+    "for resolves the guest reads, which some games have in every frame. Games "
+    "that never drain the GPU get no extra submissions. Need for Speed: Most "
+    "Wanted at the start line of its first race, 11.8-12.1 -> 19.6-19.7 fps "
+    "with 100 (50: 18.4-19.2, 200: 15.3, POCO F7, Adreno 825), when it was for "
+    "16 submissions after every wait for memory export output, 3-4 a frame. "
+    "Read per draw (debug.xendroid.drained_submit_draws on Android).",
+    "GPU");
+
+DEFINE_int32(
+    vulkan_early_submit_fence_poll, -1,
+    "Whether to query the fences before a full queue keeps the submission being "
+    "recorded from being ended early for a GPU about to run out of work: 0 - "
+    "no, only what the waits of the frame tell is known, 1 - yes, -1 - yes "
+    "unless the driver waits for a pending fence when queried, as Turnip does "
+    "on kgsl. Read per draw (debug.xendroid.early_submit_poll on Android).",
     "GPU");
 
 // A9 (dfdx047/Xenolith 823363049): submission budget & command cap for Qualcomm
@@ -441,6 +461,15 @@ DEFINE_int32(
     "created. Prevents Qualcomm kgsl ringbuffer allocation failures (-12) on "
     "fragmented 4-6 GB devices. -1: on Qualcomm proprietary 50 with <= 4.5 GB "
     "RAM, 200 with <= 6.5 GB RAM, 0 with more; 0 on other drivers.",
+    "GPU");
+
+DEFINE_int32(
+    vulkan_submission_max_resolves, -1,
+    "End and submit the current command buffer once it reaches this many "
+    "resolves (outside an open render pass). Prevents kgsl GPU timeout / "
+    "VK_ERROR_DEVICE_LOST during resolve bursts (>= 24 resolves/submission, "
+    "e.g. Forza Horizon 2 on Adreno 830/Turnip). -1: 24 on Adreno 8xx Turnip, "
+    "0 elsewhere.",
     "GPU");
 
 DEFINE_int32(
@@ -867,6 +896,13 @@ void PollDebugPropertyOverrides(CommandProcessor& command_processor) {
   PollDebugPropertyOverride("debug.xendroid.memexport_barriers",
                             "vulkan_memexport_barriers_by_range",
                             cvars::vulkan_memexport_barriers_by_range);
+  // A/B switch for shared_memory_preserve_gpu_writes without a title restart
+  // (`adb shell setprop debug.xendroid.preserve_gpu_writes 1|0`). Read per CPU
+  // write to a GPU-written page (fault handler): 1 copies the GPU's bytes to
+  // guest memory before invalidation, 0 lets the CPU write invalidate it.
+  PollDebugPropertyOverride("debug.xendroid.preserve_gpu_writes",
+                            "shared_memory_preserve_gpu_writes",
+                            cvars::shared_memory_preserve_gpu_writes);
   // Read per exporting draw; one read back right away first reads back those
   // still pending.
   PollDebugPropertyOverride("debug.xendroid.memexport_deferred",
@@ -985,6 +1021,20 @@ void PollDebugPropertyOverrides(CommandProcessor& command_processor) {
           "debug.xendroid.drained_submit_draws: vulkan_drained_submission_draws "
           "= {}",
           draws);
+    }
+  }
+  // Fence queries for the early submits (-1 = where they don't block), read per
+  // draw.
+  char early_poll_value[PROP_VALUE_MAX] = {};
+  if (__system_property_get("debug.xendroid.early_submit_poll",
+                            early_poll_value) > 0) {
+    const int32_t early_poll = std::clamp(std::atoi(early_poll_value), -1, 1);
+    if (cvars::vulkan_early_submit_fence_poll != early_poll) {
+      cvars::vulkan_early_submit_fence_poll = early_poll;
+      XELOGI(
+          "debug.xendroid.early_submit_poll: vulkan_early_submit_fence_poll = "
+          "{}",
+          early_poll);
     }
   }
   // none | uma | fast | all, read per resolve.
@@ -1106,6 +1156,13 @@ void PollDebugPropertyOverrides(CommandProcessor& command_processor) {
     cb(pad_record_len > 0 ? pad_record_value : "");
   }
 #endif
+}
+
+inline uint64_t SteadyNowNs() {
+  return static_cast<uint64_t>(
+      std::chrono::duration_cast<std::chrono::nanoseconds>(
+          std::chrono::steady_clock::now().time_since_epoch())
+          .count());
 }
 
 }  // namespace
@@ -1238,6 +1295,7 @@ void VulkanCommandProcessor::ClearCaches() {
   if (pipeline_cache_) {
     pipeline_cache_->InvalidateShaderLoadWatchCache();
   }
+  ps_writes_color_every_path_cache_.clear();
 }
 
 void VulkanCommandProcessor::WaitUntilGpuIdleForBench() {
@@ -1480,9 +1538,11 @@ bool VulkanCommandProcessor::Restore(ByteStream* stream) {
   uma_readback_last_copied_.clear();
   uma_readback_recent_sigs_.clear();
   uma_readback_read_watch_state_.clear();
+  uma_readback_cpu_read_destinations_.Clear();
   uma_readback_last_read_frame_.clear();
   uma_readbacks_in_submission_ = false;
   uma_readback_signal_submission_ = 0;
+  ps_writes_color_every_path_cache_.clear();
   ResetMemexportPages();
   sysconst_dirty_tracker_.InvalidateAll();
   sysconst_memo_.valid = false;
@@ -1667,10 +1727,19 @@ void VulkanCommandProcessor::PollCompletedSubmission() {
   // poll (UpdateCompletedSubmission -> PollPendingFences). Await-based helpers
   // early-return when completed >= awaited without probing any fence, which
   // would starve held guest signals until PerformHeldSignals' 1s kMaxHold.
+  PollCompletedSubmissionUpTo(UINT64_MAX);
+}
+
+void VulkanCommandProcessor::PollCompletedSubmissionUpTo(
+    uint64_t last_submission) {
   if (device_lost_) {
     return;
   }
-  completion_timeline_.UpdateCompletedSubmission();
+  {
+    // Turnip on the kgsl kernel interface waits for a fence even to query it.
+    HostWaitScope wait(blocking_packet_telemetry_.host_wait, HostWait::kGpu);
+    completion_timeline_.PollPendingFences(last_submission);
+  }
   const ui::vulkan::VulkanDevice* const vulkan_device = GetVulkanDevice();
   if ((vulkan_device && vulkan_device->IsLost()) ||
       completion_timeline_.HasWorkerSubmitError()) {
@@ -2062,19 +2131,41 @@ bool VulkanCommandProcessor::SetupContext() {
   }
   // Guest draw constants.
   // VK_KHR_push_descriptor gate (strictly blacklisted on Qualcomm proprietary,
-  // Arm Mali proprietary blobs, and Mesa Turnip; disabled when descriptor
-  // buffers are active).
+  // Arm Mali proprietary blobs, Mesa Turnip, and pre-v10/pre-CSF PanVK;
+  // disabled when descriptor buffers are active or
+  // debug.xendroid.panvk_safe_quirks=1).
   const bool is_proprietary_mali =
       !device_properties.isPanvk &&
       IsProprietaryMaliDriver(device_properties.vendorID,
                               uint32_t(device_properties.driverID));
+  const bool is_job_manager = device_properties.maxDrawIndirectCount <= 1;
+  const bool panvk_pre_v10_or_pre_csf =
+      device_properties.isPanvk &&
+      IsPanvkPreV10OrPreCsf(device_properties.deviceName,
+                            device_properties.driverInfo, is_job_manager);
+  const bool panvk_safe_quirks =
+      device_properties.isPanvk && ReadPanvkSafeQuirksProperty();
+  const MaliDriverQuirks mali_quirks = ComputeMaliQuirks(
+      is_proprietary_mali, device_properties.isPanvk,
+      device_properties.maliDriverMajor, device_properties.maliDriverMinor,
+      is_job_manager, panvk_pre_v10_or_pre_csf, panvk_safe_quirks);
+  is_mali_or_panvk_ = is_proprietary_mali || device_properties.isPanvk;
+  is_fence_status_query_blocking_ =
+      IsFenceStatusQueryBlocking(uint32_t(device_properties.driverID));
+  if (device_properties.isPanvk && !mali_quirks.allow_push_descriptor) {
+    XELOGI(
+        "Vulkan: disabling VK_KHR_push_descriptor on PanVK (pre_v10={}, "
+        "safe_quirks={})",
+        panvk_pre_v10_or_pre_csf, panvk_safe_quirks);
+  }
   const uint32_t effective_push_descriptor_driver_id =
       (!is_proprietary_mali && device_properties.isPanvk)
           ? kVkDriverIdMesaPanvk
           : uint32_t(device_properties.driverID);
   const draw_cuts::PushDescriptorPolicyResult push_descriptor_policy =
       draw_cuts::EvaluatePushDescriptorPolicy(
-          cvars::vulkan_use_push_descriptors && !use_descriptor_buffer_,
+          cvars::vulkan_use_push_descriptors && !use_descriptor_buffer_ &&
+              mali_quirks.allow_push_descriptor,
           vulkan_device->extensions().ext_KHR_push_descriptor,
           dfn.vkCmdPushDescriptorSetKHR != nullptr, device_properties.vendorID,
           effective_push_descriptor_driver_id,
@@ -3213,6 +3304,21 @@ bool VulkanCommandProcessor::SetupContext() {
       XELOGI("Vulkan: submissions ended at {} commands (RAM={} MiB)",
              submission_max_commands_, ram_mb);
     }
+    submission_max_resolves_ = EffectiveSubmissionMaxResolves(
+        uint32_t(device_properties.driverID), device_properties.deviceName,
+        cvars::vulkan_submission_max_resolves);
+    submission_resolve_cap_cuts_ = 0;
+    if (submission_max_resolves_) {
+      XELOGI("Vulkan: submissions capped at {} resolves ({})",
+             submission_max_resolves_, device_properties.deviceName);
+    }
+  }
+  {
+    VkPhysicalDeviceProperties phys_props = {};
+    vulkan_device->vulkan_instance()->functions().vkGetPhysicalDeviceProperties(
+        vulkan_device->physical_device(), &phys_props);
+    viewport_subpixel_bits_ = phys_props.limits.viewportSubPixelBits;
+    fractional_viewport_origin_supported_ = viewport_subpixel_bits_ >= 4;
   }
 
   // Per-submission GPU timestamps for frame time breakdown diagnostics,
@@ -3328,6 +3434,9 @@ bool VulkanCommandProcessor::SetupContext() {
   current_submission_has_deferred_pipelines_ = false;
   async_worker_replay_ns_.store(0, std::memory_order_relaxed);
   submit_ring_.Reset();
+  early_submit_pending_ = false;
+  last_mid_frame_submit_ns_ = 0;
+  early_submit_pacer_.Reset();
   PollAsyncSubmitWorkerProperties();
 
   return true;
@@ -3403,9 +3512,11 @@ void VulkanCommandProcessor::ShutdownContext() {
   uma_readback_last_copied_.clear();
   uma_readback_recent_sigs_.clear();
   uma_readback_read_watch_state_.clear();
+  uma_readback_cpu_read_destinations_.Clear();
   uma_readback_last_read_frame_.clear();
   uma_readbacks_in_submission_ = false;
   uma_readback_signal_submission_ = 0;
+  ps_writes_color_every_path_cache_.clear();
 
   ShutdownZPDQueryResources();
   zpd_host_query_pool_.reset();
@@ -3980,6 +4091,7 @@ void VulkanCommandProcessor::WritePossiblySpecialRegistersFromMem(
     unsigned expr =
         (index - XE_GPU_REG_SCRATCH_REG0 < 8) |
         (index == XE_GPU_REG_COHER_STATUS_HOST) |
+        (index == XE_GPU_REG_CP_PERFMON_CNTL) |
         ((index - XE_GPU_REG_DC_LUT_RW_INDEX) <=
          (XE_GPU_REG_DC_LUT_30_COLOR - XE_GPU_REG_DC_LUT_RW_INDEX));
     if (expr != 0) {
@@ -4061,13 +4173,20 @@ void VulkanCommandProcessor::WriteRegistersFromMem(uint32_t start_index,
     }
     xe::copy_and_swap_32_unaligned(&register_file_->values[index], src, count);
   };
+  auto possibly_special = [this](uint32_t index, uint32_t* src,
+                                 uint32_t count) {
+    WritePossiblySpecialRegistersFromMem(index, src, count);
+  };
+  if (do_range(XE_GPU_REG_CP_PERFMON_CNTL, regular)) {
+    return;
+  }
+  if (do_range(XE_GPU_REG_CP_PERFMON_CNTL + 1, possibly_special)) {
+    return;
+  }
   if (do_range(XE_GPU_REG_SCRATCH_REG0, regular)) {
     return;
   }
-  if (do_range(XE_GPU_REG_DC_LUT_30_COLOR + 1,
-               [this](uint32_t index, uint32_t* src, uint32_t count) {
-                 WritePossiblySpecialRegistersFromMem(index, src, count);
-               })) {
+  if (do_range(XE_GPU_REG_DC_LUT_30_COLOR + 1, possibly_special)) {
     return;
   }
   if (do_range(XE_GPU_REG_SHADER_CONSTANT_000_X, regular)) {
@@ -4488,6 +4607,7 @@ void VulkanCommandProcessor::WriteFrameDumpVertexScans() {
 }
 
 void VulkanCommandProcessor::PollFrameDump() {
+  early_submit_pacer_.OnFrameEnd(frame_draw_index_);
   xe::internal::last_frame_draw_count().store(frame_draw_index_,
                                              std::memory_order_relaxed);
   frame_draw_index_ = 0;
@@ -5340,7 +5460,8 @@ void VulkanCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr,
           "delta avg={:.2f} | gpu exec avg={:.1f}ms max={:.1f}ms "
           "gap avg={:.1f}ms | resolve_ms={:.2f} avg={:.3f} max={:.2f} "
           "dropped={} | draws={:.0f} rp_begins={:.0f} splits={:.1f} "
-          "replay={:.1f}ms | resolve_clears={:.1f} in_guest_pass={:.1f} | "
+          "early_submits={:.1f} replay={:.1f}ms | resolve_clears={:.1f} "
+          "in_guest_pass={:.1f} | "
           "uma readbacks={:.1f} first={:.1f} unread={:.1f} kb={:.0f}",
           s.frames, s.awaits / f, s.await_ns / f / 1e6, s.submissions / f,
           s.resolves / f, s.memexport_awaits / f, s.readback_awaits / f,
@@ -5365,7 +5486,8 @@ void VulkanCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr,
               : 0.0,
           s.resolve_gpu_max_ns / 1e6, s.resolve_ts_dropped, s.draws / f,
           s.render_pass_begins / f, s.primary_buffer_splits / f,
-          s.replay_ns / f / 1e6, s.resolve_clears / f,
+          s.starved_early_submits / f, s.replay_ns / f / 1e6,
+          s.resolve_clears / f,
           s.resolve_clears_in_guest_pass / f, s.rb_uma_direct / f,
           s.rb_uma_first_use / f, s.rb_uma_unread / f,
           s.rb_uma_bytes / f / 1024.0);
@@ -5726,12 +5848,17 @@ void VulkanCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr,
 
   auto aspect = graphics_system_->GetScaledAspectRatio();
 
+  std::optional<HostWaitScope> presenter_wait(
+      std::in_place, blocking_packet_telemetry_.host_wait,
+      HostWait::kPresenter);
   const bool guest_output_refreshed = presenter->RefreshGuestOutput(
       frontbuffer_width_scaled, frontbuffer_height_scaled, aspect.first,
       aspect.second,
       [this, frontbuffer_width_scaled, frontbuffer_height_scaled,
        frontbuffer_format, swap_texture_view](
           ui::Presenter::GuestOutputRefreshContext& context) -> bool {
+        HostWaitScope recording(blocking_packet_telemetry_.host_wait,
+                                HostWait::kNone);
         // In case the swap command is the only one in the frame.
         if (!BeginSubmission(true)) {
           return false;
@@ -6281,6 +6408,7 @@ void VulkanCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr,
         EndSubmission(true);
         return true;
       });
+  presenter_wait.reset();
 
   // End the frame even if did not present for any reason (the image refresher
   // was not called), to prevent leaking per-frame resources.
@@ -6417,8 +6545,9 @@ void VulkanCommandProcessor::OnPrimaryBufferEnd() {
   PumpQueryResolves();
   PumpPendingRetireIfDemanded();
 
-  if (cvars::submit_on_primary_buffer_end && submission_open_ &&
-      !scratch_buffer_used_ && CanEndSubmissionImmediately()) {
+  if (cvars::submit_on_primary_buffer_end &&
+      ShouldSubmitAtPrimaryBufferEnd(GetEarlySubmitInput(0u),
+                                     SubmissionHasOutputForCpu())) {
     ++vk_frame_sync_stats_.primary_buffer_splits;
     EndSubmission(false);
   }
@@ -7347,7 +7476,8 @@ void VulkanCommandProcessor::SubmitBarriersAndEnterRenderTargetCacheRenderPass(
     // Use dynamic rendering - construct VkRenderingInfo from render targets.
     // The PSI ("accuracy") path emulates EDRAM via SSBOs and uses no real
     // attachments (mirrors the zero-attachment fsi_render_pass_).
-    VkRenderingAttachmentInfo color_attachments[xenos::kMaxColorRenderTargets];
+    VkRenderingAttachmentInfo
+        color_attachments[alpha_7e3::kMaxColorAttachments];
     VkRenderingAttachmentInfo depth_attachment = {};
     VkRenderingAttachmentInfo stencil_attachment = {};
     uint32_t color_attachment_count = 0;
@@ -7422,7 +7552,8 @@ void VulkanCommandProcessor::SubmitBarriersAndEnterRenderTargetCacheRenderPass(
 void VulkanCommandProcessor::SubmitBarriersAndEnterRenderTargetCacheRenderPass(
     VkRenderPass render_pass,
     const VulkanRenderTargetCache::Framebuffer* framebuffer,
-    VkImageView transfer_dest_view, bool transfer_dest_is_depth) {
+    VkImageView transfer_dest_view, bool transfer_dest_is_depth,
+    VkImageLayout transfer_dest_color_layout, bool resume_occlusion_query) {
   SCOPE_profile_cpu_f("gpu");
   SubmitBarriers(false);
 
@@ -7497,7 +7628,10 @@ void VulkanCommandProcessor::SubmitBarriersAndEnterRenderTargetCacheRenderPass(
       color_attachment.imageView = transfer_dest_view;
       // Must agree with the layout the usage barrier actually recorded, which
       // is RENDERING_LOCAL_READ when local-read attachments are enabled.
-      color_attachment.imageLayout = render_target_cache_->color_draw_layout();
+      color_attachment.imageLayout =
+          transfer_dest_color_layout != VK_IMAGE_LAYOUT_UNDEFINED
+              ? transfer_dest_color_layout
+              : render_target_cache_->color_draw_layout();
       color_attachment.resolveMode = VK_RESOLVE_MODE_NONE;
       color_attachment.resolveImageView = VK_NULL_HANDLE;
       color_attachment.resolveImageLayout = VK_IMAGE_LAYOUT_UNDEFINED;
@@ -7538,7 +7672,9 @@ void VulkanCommandProcessor::SubmitBarriersAndEnterRenderTargetCacheRenderPass(
   }
   in_render_pass_ = true;
 
-  OpenQuerySegment(false);
+  if (resume_occlusion_query) {
+    OpenQuerySegment(false);
+  }
 }
 
 void VulkanCommandProcessor::EndRenderPass() {
@@ -8011,9 +8147,9 @@ void VulkanCommandProcessor::BindExternalGraphicsPipeline(
   dynamic_stencil_op_back_update_needed_ = true;
   dynamic_depth_clamp_enable_update_needed_ = true;
   dynamic_polygon_mode_update_needed_ = true;
-  dynamic_color_blend_enable_update_needed_ = true;
-  dynamic_color_blend_equation_update_needed_ = true;
-  dynamic_color_write_mask_update_needed_ = true;
+  dynamic_color_blend_enable_.Invalidate();
+  dynamic_color_blend_equation_.Invalidate();
+  dynamic_color_write_mask_.Invalidate();
   dynamic_shading_rate_update_needed_ = true;
   if (current_external_graphics_pipeline_ == pipeline) {
     return;
@@ -8432,6 +8568,8 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
          pending_memexport_snapshot_used_ + uint64_t(snapshot_size) >
              memexport_snapshot_size_)) {
       // Completing every submission reads all the pending ones back.
+      HostWaitScope reason(blocking_packet_telemetry_.host_wait,
+                           kHostWaitReasonMemexportReadback);
       if (!AwaitAllQueueOperationsCompletion() ||
           !pending_memexport_readbacks_.empty()) {
         XELOGE("Memexport readback: the pending exports were not read back");
@@ -8523,6 +8661,16 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
   const bool bind_on_replay =
       cvars::vulkan_async_pipeline_bind_on_replay &&
       !cvars::vulkan_placeholder_pipelines;
+  // TBDR Pass-Boundary Gate: flush any armed early submit only before draw
+  // setup (samplers, render targets, pipelines) and only when outside a render
+  // pass. If a render pass is still open, keep early_submit_pending_ armed for
+  // the next draw outside a pass.
+  if (early_submit_pending_ && !in_render_pass_) {
+    FlushPendingEarlySubmitIfSafe();
+    if (!submission_open_ && !BeginSubmission(true)) {
+      return false;
+    }
+  }
   for (uint32_t i = 0; i < 2; ++i) {
     if (!BeginSubmission(true)) {
       return false;
@@ -8574,6 +8722,54 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
             ? draw_util::GetNormalizedColorMask(
                   regs, pixel_shader->writes_color_targets())
             : 0;
+    // has207/xenia-edge cbefe2b6e: if >= 2 active color targets share an EDRAM
+    // base, prefer the latest target guaranteed written on every PS path.
+    if (normalized_color_mask && pixel_shader) {
+      uint32_t active_color_bits = 0;
+      for (uint32_t i = 0; i < xenos::kMaxColorRenderTargets; ++i) {
+        if (normalized_color_mask & (uint32_t(0b1111) << (4 * i))) {
+          active_color_bits |= uint32_t(1) << i;
+        }
+      }
+      if ((active_color_bits & (active_color_bits - 1)) != 0) {
+        bool any_alias = false;
+        uint32_t bases[xenos::kMaxColorRenderTargets] = {};
+        for (uint32_t i = 0; i < xenos::kMaxColorRenderTargets; ++i) {
+          if (!(active_color_bits & (uint32_t(1) << i))) {
+            continue;
+          }
+          bases[i] = regs.Get<reg::RB_COLOR_INFO>(
+                             reg::RB_COLOR_INFO::rt_register_indices[i])
+                         .color_base;
+          for (uint32_t j = 0; j < i; ++j) {
+            if ((active_color_bits & (uint32_t(1) << j)) &&
+                bases[j] == bases[i]) {
+              any_alias = true;
+              break;
+            }
+          }
+          if (any_alias) {
+            break;
+          }
+        }
+        if (any_alias) {
+          const uint64_t ps_hash = pixel_shader->ucode_data_hash();
+          auto it = ps_writes_color_every_path_cache_.find(ps_hash);
+          uint32_t every_path_mask = 0;
+          if (it != ps_writes_color_every_path_cache_.end()) {
+            every_path_mask = it->second;
+          } else {
+            every_path_mask = draw_util::ComputeColorTargetsWrittenOnEveryPath(
+                pixel_shader->ucode_data().data(),
+                pixel_shader->ucode_data().size());
+            ps_writes_color_every_path_cache_.emplace(ps_hash, every_path_mask);
+          }
+          normalized_color_mask =
+              draw_util::ResolveAliasedColorRenderTargetsMask(
+                  regs, normalized_color_mask, every_path_mask);
+        }
+      }
+    }
     // Vita3K 956454c5c (gated by vulkan_skip_unobservable_draws): skip draws
     // with no observable output (no memexport, no active occlusion/VIZ query,
     // no color write, no depth write, and no stencil write).
@@ -8653,6 +8849,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
     }
 
     // Shader modifications.
+    bool translate_here_iter = false;
     vertex_shader_modification =
         pipeline_cache_->GetCurrentVertexShaderModification(
             *vertex_shader, primitive_processing_result.host_vertex_shader_type,
@@ -8719,10 +8916,10 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
     // vulkan_async_pipeline_bind_on_replay is active so the real pipeline
     // layout and sampler bindings are known before deferring VkPipeline bind
     // to replay.
-    bool translate_here =
+    translate_here_iter =
         !async_available || bind_on_replay ||
         (no_placeholder && !cvars::async_shader_skip_draws);
-    if (translate_here) {
+    if (translate_here_iter) {
       if (!pipeline_cache_->EnsureShadersTranslated(vertex_shader_translation,
                                                     pixel_shader_translation)) {
         return false;
@@ -8910,8 +9107,37 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
       return false;
     }
   }
+  // RenderTargetCache::Update decides per-range whether depth must be converted
+  // to float24 in the pixel shader. The sampler bindings do not depend on the
+  // pixel shader modification.
+  if (pixel_shader) {
+    const SpirvShaderTranslator::Modification updated_ps_modification =
+        pipeline_cache_->GetCurrentPixelShaderModification(
+            *pixel_shader, interpolator_mask, ps_param_gen_pos,
+            normalized_depth_control, normalized_color_mask,
+            apply_host_depth_polygon_offset);
+    if (updated_ps_modification.value != pixel_shader_modification.value) {
+      pixel_shader_modification = updated_ps_modification;
+      pixel_shader_translation = static_cast<VulkanShader::VulkanTranslation*>(
+          pixel_shader->GetOrCreateTranslation(
+              pixel_shader_modification.value));
+      const bool async_available_post =
+          pipeline_cache_->CanCreatePipelineAsync(true);
+      const bool no_placeholder_post =
+          cvars::vulkan_placeholder_pipelines && async_available_post &&
+          !use_interpreter && !vertex_shader_translation->is_translated();
+      const bool translate_post =
+          !async_available_post || bind_on_replay ||
+          (no_placeholder_post && !cvars::async_shader_skip_draws);
+      if (translate_post &&
+          !pipeline_cache_->EnsureShadersTranslated(vertex_shader_translation,
+                                                    pixel_shader_translation)) {
+        return false;
+      }
+    }
+  }
   // For a draw whose pipeline is still being created (below): whether its
-  // render target is redrawn every frame, and whether its vertex shader is new.
+  // render target is redrawn every frame, and whether its shaders are new.
   // Every draw counts, also the retried one, which redraws the same target in
   // the same frame.
   const bool draw_target_recurring =
@@ -8919,6 +9145,10 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
   const bool vertex_shader_drawn = vertex_shader->is_drawn();
   if (!vertex_shader_drawn) {
     vertex_shader->set_drawn();
+  }
+  const bool pixel_shader_drawn = !pixel_shader || pixel_shader->is_drawn();
+  if (pixel_shader && !pixel_shader_drawn) {
+    pixel_shader->set_drawn();
   }
 
   // merge_tiling_bands: the multisampled render targets the first band draws
@@ -9202,10 +9432,13 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
       }
     }
     render_target_cache_->SetDrawSamplesAsPixels(false);
+    const bool was_retry = issue_draw_pipeline_retry_;
     issue_draw_pipeline_retry_ = true;
+    ++issue_draw_pipeline_wait_retries_;
     const bool issued = IssueDraw(prim_type, index_count, index_buffer_info,
                                   major_mode_explicit);
-    issue_draw_pipeline_retry_ = false;
+    --issue_draw_pipeline_wait_retries_;
+    issue_draw_pipeline_retry_ = was_retry;
     return issued;
   };
   VkPipeline current_pipeline = VK_NULL_HANDLE;
@@ -9216,8 +9449,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
   if (!memexport_only_compute && !using_shader_objects) {
     const char* pipeline_wait_reason = nullptr;
     // A pipeline whose creation failed stays unready, and its draws are dropped.
-    if (!issue_draw_pipeline_retry_ &&
-        !pipeline->creation_failed.load(std::memory_order_acquire)) {
+    if (!pipeline->creation_failed.load(std::memory_order_acquire)) {
       const VkPipeline configured_pipeline =
           pipeline->pipeline.load(std::memory_order_acquire);
       if (configured_pipeline == VK_NULL_HANDLE ||
@@ -9225,13 +9457,26 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
               pipeline->placeholder_pipeline.load(std::memory_order_acquire) ||
           !stage_bindings_ready[0] ||
           (pixel_shader && !stage_bindings_ready[1])) {
-        if (!memexport_ranges_.empty()) {
+        if (issue_draw_pipeline_retry_) {
+          // A retry after waiting can need a different pipeline variant than
+          // the one waited for: translation of an untranslated pixel shader
+          // (done while creating the first one) gives its bindings, changing
+          // the specialization constants and the pipeline layout in the
+          // description. Wait for that variant too rather than dropping the
+          // draw, which for a one-shot draw into a texture (such as Fable II's
+          // item card backdrop capture) would leave its output unrendered for
+          // good.
+          if (issue_draw_pipeline_wait_retries_ < kMaxPipelineWaitRetries) {
+            pipeline_wait_reason = "pipeline variant changed while waiting";
+          }
+        } else if (!memexport_ranges_.empty()) {
           pipeline_wait_reason = "memexport";
         } else if (bind_on_replay) {
           if (!cvars::vulkan_async_skip_draws ||
               (cvars::vulkan_async_wait_persistent_draws &&
                (render_target_cache_->IsLastUpdateDrawTargetSmall() ||
-                (!draw_target_recurring && !vertex_shader_drawn)))) {
+                (!draw_target_recurring &&
+                 (!vertex_shader_drawn || !pixel_shader_drawn))))) {
             replay_expedite_pipeline = true;
           }
         } else if (configured_pipeline == VK_NULL_HANDLE &&
@@ -9240,8 +9485,10 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
         } else if (cvars::vulkan_async_wait_persistent_draws) {
           if (render_target_cache_->IsLastUpdateDrawTargetSmall()) {
             pipeline_wait_reason = "small render target";
-          } else if (!draw_target_recurring && !vertex_shader_drawn) {
-            pipeline_wait_reason = "new VS, render target not drawn recently";
+          } else if (!draw_target_recurring &&
+                     (!vertex_shader_drawn || !pixel_shader_drawn)) {
+            pipeline_wait_reason =
+                "new shader, render target not drawn recently";
           }
         }
       }
@@ -9554,9 +9801,9 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
       dynamic_stencil_op_back_update_needed_ = true;
       dynamic_depth_clamp_enable_update_needed_ = true;
       dynamic_polygon_mode_update_needed_ = true;
-      dynamic_color_blend_enable_update_needed_ = true;
-      dynamic_color_blend_equation_update_needed_ = true;
-      dynamic_color_write_mask_update_needed_ = true;
+      dynamic_color_blend_enable_.Invalidate();
+      dynamic_color_blend_equation_.Invalidate();
+      dynamic_color_write_mask_.Invalidate();
       update_pipeline_layout(
           static_cast<const PipelineLayout*>(shader_object_config.pipeline_layout));
       return;
@@ -9658,8 +9905,16 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
       cvars::vulkan_allow_reverse_z, normalized_depth_control,
       host_render_targets_used &&
           (render_target_cache_->depth_float24_convert_in_pixel_shader() ||
+           render_target_cache_->IsDrawDepthFloat24Converted() ||
            cvars::vulkan_fable2_float24_depth),
-      host_render_targets_used, pixel_shader && pixel_shader->writes_depth());
+      host_render_targets_used, pixel_shader && pixel_shader->writes_depth(),
+      fractional_viewport_origin_supported_,
+      // Only matters with resolution scaling, and the scale of a 4x draw into
+      // the surface of its samples is not that.
+      (draw_resolution_scale_x > 1 || draw_resolution_scale_y > 1) &&
+          !depth_4x_as_1x &&
+          pipeline_cache_->UsesXenosSampleLocations(
+              render_target_cache_->last_update_render_pass_key()));
   gviargs.SetupRegisterValues(regs);
 
   if (gviargs == previous_viewport_info_args_) {
@@ -9725,7 +9980,8 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
     UpdateDynamicState(viewport_info, primitive_polygonal,
                        normalized_depth_control, draw_resolution_scale_x,
                        draw_resolution_scale_y, apply_host_depth_polygon_offset,
-                       active_dynamic_state, placeholder_writes_no_color);
+                       active_dynamic_state, placeholder_writes_no_color,
+                       configured_placeholder_bound);
   }
 
   auto vgt_draw_initiator = regs.Get<reg::VGT_DRAW_INITIATOR>();
@@ -9775,7 +10031,8 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
       primitive_polygonal, primitive_processing_result, shader_32bit_index_dma,
       viewport_info, used_texture_mask, normalized_depth_control,
       normalized_color_mask,
-      apply_host_depth_polygon_offset ? &host_depth_polygon_offset : nullptr);
+      apply_host_depth_polygon_offset ? &host_depth_polygon_offset : nullptr,
+      active_dynamic_state.alpha_7e3_companion_blends);
 
   bool bound_is_placeholder =
       !memexport_only_compute && !using_shader_objects &&
@@ -10412,6 +10669,8 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
                                     memexport_awaited);
         }
       } else if (memexport_readback && !memexport_deferred) {
+        HostWaitScope reason(blocking_packet_telemetry_.host_wait,
+                             kHostWaitReasonMemexportReadback);
         PushBufferMemoryBarrier(
             shared_memory_->buffer(), memexport_extent_start,
             memexport_extent_end - memexport_extent_start,
@@ -10452,7 +10711,8 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
     UpdateDynamicState(viewport_info, primitive_polygonal,
                        normalized_depth_control, draw_resolution_scale_x,
                        draw_resolution_scale_y, apply_host_depth_polygon_offset,
-                       active_dynamic_state, placeholder_writes_no_color);
+                       active_dynamic_state, placeholder_writes_no_color,
+                       configured_placeholder_bound);
     if (!UpdateBindings(vertex_shader, pixel_shader, stage_bindings_ready[0],
                         stage_bindings_ready[1], interpreter_placeholder,
                         placeholder_pixel_shader)) {
@@ -10515,7 +10775,8 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
     UpdateDynamicState(viewport_info, primitive_polygonal,
                        normalized_depth_control, draw_resolution_scale_x,
                        draw_resolution_scale_y, apply_host_depth_polygon_offset,
-                       active_dynamic_state, placeholder_writes_no_color);
+                       active_dynamic_state, placeholder_writes_no_color,
+                       configured_placeholder_bound);
     if (!UpdateBindings(vertex_shader, pixel_shader, stage_bindings_ready[0],
                         stage_bindings_ready[1], interpreter_placeholder,
                         placeholder_pixel_shader)) {
@@ -10541,7 +10802,8 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
     UpdateDynamicState(viewport_info, primitive_polygonal,
                        normalized_depth_control, draw_resolution_scale_x,
                        draw_resolution_scale_y, apply_host_depth_polygon_offset,
-                       active_dynamic_state, placeholder_writes_no_color);
+                       active_dynamic_state, placeholder_writes_no_color,
+                       configured_placeholder_bound);
     if (!UpdateBindings(vertex_shader, pixel_shader, stage_bindings_ready[0],
                         stage_bindings_ready[1], interpreter_placeholder,
                         placeholder_pixel_shader)) {
@@ -10744,6 +11006,8 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
     // Only the bytes the draw changed (against the snapshot taken before it)
     // are stored, byte by byte: the rest of a range is whatever the CPU has,
     // possibly newer than the buffer and written concurrently right now.
+    HostWaitScope reason(blocking_packet_telemetry_.host_wait,
+                         kHostWaitReasonMemexportReadback);
     PushBufferMemoryBarrier(
         shared_memory_->buffer(), memexport_extent_start,
         memexport_extent_end - memexport_extent_start,
@@ -10812,15 +11076,107 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
           GetCurrentSubmission(), cvars::vulkan_mid_frame_submission_draws,
           cvars::vulkan_drained_submission_draws);
   EndSubmissionIfTooLarge();
-  if (submission_draws && draws_since_submission_ >= submission_draws &&
-      submission_open_ && !scratch_buffer_used_ &&
-      CanEndSubmissionImmediately()) {
-    EndSubmission(false);
+  if (submission_draws && draws_since_submission_ >= submission_draws) {
+    if (ShouldSubmitAtDrawLimit(GetEarlySubmitInput(submission_draws))) {
+      EndSubmission(false);
+    }
   } else {
-    MaybeSplitSubmissionForRenderPasses();
+    EndSubmissionIfGpuStarved();
   }
+  MaybeSplitSubmissionForRenderPasses();
 
   return true;
+}
+
+uint64_t VulkanCommandProcessor::GetInFlightSubmissionCount() const {
+  const uint64_t current = GetCurrentSubmission();
+  const uint64_t completed = GetCompletedSubmission();
+  const uint64_t timeline_queued =
+      current > completed + 1u ? (current - completed - 1u) : 0u;
+  if (async_submit_worker_active_) {
+    return std::max<uint64_t>(timeline_queued, submit_ring_.PendingCount());
+  }
+  return timeline_queued;
+}
+
+TbdrEarlySubmitInput VulkanCommandProcessor::GetEarlySubmitInput(
+    uint32_t threshold_draws) const {
+  TbdrEarlySubmitInput input;
+  input.submission_open = submission_open_;
+  input.in_render_pass = in_render_pass_;
+  input.scratch_buffer_used = scratch_buffer_used_;
+  input.can_end_immediately = CanEndSubmissionImmediately();
+  input.draws_since_submission = draws_since_submission_;
+  input.threshold_draws = threshold_draws;
+  input.in_flight_submissions = GetInFlightSubmissionCount();
+  input.is_mali_or_panvk = is_mali_or_panvk_;
+  input.now_ns = SteadyNowNs();
+  input.last_mid_frame_submit_ns = last_mid_frame_submit_ns_;
+  return input;
+}
+
+bool VulkanCommandProcessor::SubmissionHasOutputForCpu() const {
+  // Resolves and memory exports, read back or written to guest RAM in place.
+  if (uma_readbacks_in_submission_ || memexport_readbacks_in_submission_ ||
+      memexport_last_submission_ >= GetCurrentSubmission() ||
+      (submission_work_.resolves &&
+       (shared_memory_->is_zero_copy() ||
+        shared_memory_->host_buffer() != VK_NULL_HANDLE))) {
+    return true;
+  }
+  // Query results.
+  return (zpd_host_query_pool_ &&
+          zpd_host_query_pool_->has_pending_resolve_batch()) ||
+         zpd_pending_retire_handle_ != kInvalidReportHandle ||
+         viz_pending_resolves_ != 0;
+}
+
+bool VulkanCommandProcessor::FlushPendingEarlySubmitIfSafe() {
+  if (!ShouldFlushArmedEarlySubmit(early_submit_pending_,
+                                   GetEarlySubmitInput(0u))) {
+    return false;
+  }
+  if (!EndSubmission(false)) {
+    return false;
+  }
+  ++vk_frame_sync_stats_.starved_early_submits;
+  return true;
+}
+
+void VulkanCommandProcessor::EndSubmissionIfGpuStarved() {
+  // After every draw, so with as little as possible for most of them.
+  if (draws_since_submission_ < kEarlySubmitMinDraws ||
+      draws_since_submission_ % kEarlySubmitDrawsPerCheck) {
+    return;
+  }
+  TbdrEarlySubmitInput input =
+      GetEarlySubmitInput(early_submit_pacer_.CurrentThresholdDraws());
+  if (ShouldPollForEarlySubmit(
+          input,
+          IsEarlySubmitPollAllowed(cvars::vulkan_early_submit_fence_poll,
+                                   is_fence_status_query_blocking_))) {
+    // The GPU starves when only the newest submission may be unfinished. The
+    // newer fences have no say in it, and querying them could wait for the
+    // whole queue.
+    PollCompletedSubmissionUpTo(GetCurrentSubmission() -
+                                kEarlySubmitMaxInFlight);
+    if (device_lost_) {
+      return;
+    }
+    input.in_flight_submissions = GetInFlightSubmissionCount();
+  }
+  switch (EvaluateEarlySubmit(input)) {
+    case EarlySubmitDecision::kSuppress:
+      break;
+    case EarlySubmitDecision::kArmPending:
+      early_submit_pending_ = true;
+      break;
+    case EarlySubmitDecision::kSubmitNow:
+      if (EndSubmission(false)) {
+        ++vk_frame_sync_stats_.starved_early_submits;
+      }
+      break;
+  }
 }
 
 double VulkanCommandProcessor::SubmissionWorkUnits(const SubmissionWork& work,
@@ -10838,13 +11194,18 @@ void VulkanCommandProcessor::UpdateSubmissionGpuCost(
 }
 
 void VulkanCommandProcessor::EndSubmissionIfTooLarge() {
-  if ((!submission_gpu_budget_ns_ && !submission_max_commands_) ||
+  if ((!submission_gpu_budget_ns_ && !submission_max_commands_ &&
+       !submission_max_resolves_) ||
       !submission_open_ || scratch_buffer_used_) {
     return;
   }
   const char* reason = nullptr;
   uint64_t cuts = 0;
-  if (submission_max_commands_ &&
+  if (submission_max_resolves_ && !in_render_pass_ &&
+      submission_work_.resolves >= submission_max_resolves_) {
+    reason = "vulkan_submission_max_resolves";
+    cuts = ++submission_resolve_cap_cuts_;
+  } else if (submission_max_commands_ &&
       draws_since_submission_ + submission_work_.resolves +
               submission_work_.texture_loads +
               submission_in_progress_.dispatch_count >=
@@ -10916,6 +11277,10 @@ void VulkanCommandProcessor::ConsumeSubmissionGpuTimes() {
 }
 
 void VulkanCommandProcessor::MaybeSplitSubmissionForRenderPasses() {
+  // Drivers fail or hang on command buffers with too many passes, so this one
+  // is not subject to the rate of submissions of Mali and PanVK: it's rare
+  // (1000 passes by default), and too many is worse than a few more
+  // submissions.
   if (wave7_spirv::ShouldSplitSubmissionForRenderPasses(
           render_passes_since_submission_,
           cvars::vulkan_max_render_passes_per_submission, submission_open_,
@@ -11330,6 +11695,19 @@ bool VulkanCommandProcessor::IssueCopy() {
   }
   ++submission_work_.resolves;
 
+  // A6 (v0.6.0): Split resolve bursts (>= 24 resolves/submission on Adreno
+  // 8xx / Turnip) once the resolve finishes outside any open render pass.
+  struct ResolveBurstSplitGuard {
+    VulkanCommandProcessor* cp;
+    ~ResolveBurstSplitGuard() {
+      if (cp->submission_max_resolves_ && !cp->in_render_pass_ &&
+          cp->submission_open_ && !cp->scratch_buffer_used_ &&
+          cp->submission_work_.resolves >= cp->submission_max_resolves_) {
+        cp->EndSubmissionIfTooLarge();
+      }
+    }
+  } resolve_burst_split_guard{this};
+
   // Push debug marker for resolve operation.
   if (debug_markers_enabled_) {
     PushDebugMarker("IssueCopy (Resolve)");
@@ -11435,6 +11813,9 @@ bool VulkanCommandProcessor::IssueCopy() {
   // output isn't overwritten with guest RAM by a later texture load.
   ClearMemexportPages(written_address, written_length);
 
+  // Nothing below waits for anything else.
+  HostWaitScope readback_reason(blocking_packet_telemetry_.host_wait,
+                                kHostWaitReasonResolveReadback);
   ReadbackResolveMode readback_mode = GetReadbackResolveMode();
   const bool zero_copy = shared_memory_->is_zero_copy();
   // Readback lands in guest RAM: the host buffer in two-buffer mode, or buffer_
@@ -11546,6 +11927,10 @@ bool VulkanCommandProcessor::IssueCopy() {
                 draw_cuts::IsUmaReadWatchProbeEligible(written_length,
                                                        uma_arm_min_bytes));
         cpu_read_observed = rw_decision.cpu_read_observed;
+        if (cpu_read_observed) {
+          uma_readback_cpu_read_destinations_.NoteCpuRead(written_address,
+                                                          frame_current_);
+        }
         if (rw_decision.clear_and_rearm) {
           ClearResolvePagesRead(written_address, written_length);
           memory_->EnablePhysicalMemoryAccessCallbacks(written_address,
@@ -11651,13 +12036,15 @@ bool VulkanCommandProcessor::IssueCopy() {
                                              written_length, resolve_submission,
                                              aspect);
       uma_readbacks_in_submission_ = true;
-      // Only hold guest signals for resolves the CPU has actually been
-      // observed reading for this aspect; GPU-only resolves (e.g. unwatched
-      // targets or opposite-aspect reuse) must never stall guest fences or
+      // Watched resolves the CPU was not seen reading for this aspect (GPU-only
+      // targets, opposite-aspect reuse) must never stall guest fences or
       // trigger vkGetFenceStatus polling. When readback_resolve_sync=false,
       // CPU-read resolves take this async path and still hold guest signals
       // until the readback drains.
-      if (cpu_read_observed) {
+      if (draw_cuts::ShouldHoldSignalsForUmaReadback(
+              written_length, uma_arm_min_bytes, cpu_read_observed,
+              uma_readback_cpu_read_destinations_.IsCpuRead(written_address,
+                                                            frame_current_))) {
         uma_readback_signal_submission_ =
             std::max(uma_readback_signal_submission_, resolve_submission);
       }
@@ -12293,7 +12680,10 @@ CommandProcessor::QueryOpenResult VulkanCommandProcessor::OpenZPDQuery(
         XELOGI("ZPD: Stall awaiting submission={} completed_before={}",
                wait_for, completed_submission);
       }
-      completion_timeline_.AwaitSubmissionAndUpdateCompleted(wait_for);
+      HostWaitScope reason(blocking_packet_telemetry_.host_wait,
+                           kHostWaitReasonQuery);
+      submission_waits::AwaitCompleted(completion_timeline_, wait_for,
+                                       blocking_packet_telemetry_.host_wait);
       DrainCompletedUmaReadbacks(GetCompletedSubmission());
       PumpQueryResolves();
     }
@@ -12564,12 +12954,16 @@ void VulkanCommandProcessor::AwaitSubmissionForHeldSignals(
   if (!submission || device_lost_) {
     return;
   }
+  HostWaitScope reason(blocking_packet_telemetry_.host_wait,
+                       kHostWaitReasonGuestSignal);
   EndSubmissionForHeldSignals(submission);
   if (device_lost_) {
     return;
   }
   if (async_submit_worker_active_ &&
       submission > completion_timeline_.GetSubmittedSubmission()) {
+    HostWaitScope wait(blocking_packet_telemetry_.host_wait,
+                       HostWait::kSubmitWorker, submission);
     const bool submitted_ok =
         completion_timeline_.WaitUntilSubmitted(submission);
     if (!submitted_ok || GetVulkanDevice()->IsLost() ||
@@ -12585,6 +12979,8 @@ void VulkanCommandProcessor::AwaitVIZQueryResolve(uint64_t submission) {
   if (submission == 0) {
     return;
   }
+  HostWaitScope reason(blocking_packet_telemetry_.host_wait,
+                       kHostWaitReasonQuery);
   if (submission >= GetCurrentSubmission() && submission_open_) {
     if (!CanEndSubmissionImmediately()) {
       pipeline_cache_->AwaitPipelineCompletion();
@@ -12622,6 +13018,8 @@ bool VulkanCommandProcessor::AwaitQueryResolve(ReportHandle report_handle,
   if (wait_for_submission == 0) {
     return false;
   }
+  HostWaitScope reason(blocking_packet_telemetry_.host_wait,
+                       kHostWaitReasonQuery);
 
   // Ensure the submission is flushed.
   if (wait_for_submission >= GetCurrentSubmission()) {
@@ -12650,6 +13048,8 @@ bool VulkanCommandProcessor::AwaitQueryResolve(ReportHandle report_handle,
     // handed to vkQueueSubmit before waiting on its completion timeline.
     if (async_submit_worker_active_ &&
         wait_for_submission > completion_timeline_.GetSubmittedSubmission()) {
+      HostWaitScope wait(blocking_packet_telemetry_.host_wait,
+                         HostWait::kSubmitWorker, wait_for_submission);
       const bool submitted_ok =
           completion_timeline_.WaitUntilSubmitted(wait_for_submission);
       if (!submitted_ok || GetVulkanDevice()->IsLost() ||
@@ -12722,6 +13122,90 @@ void VulkanCommandProcessor::LogRecentSubmissions(const char* context) {
         s.resolve_count, s.last_vs_hash, s.last_ps_hash,
         uint32_t(s.last_render_pass_key));
   }
+  WriteDeviceLostDiagnosticReport(context, FormatDeviceLostDiagnosticSummary());
+}
+
+std::string VulkanCommandProcessor::FormatDeviceLostDiagnosticSummary() const {
+  std::string out;
+  out.reserve(2048);
+  const ui::vulkan::VulkanDevice* const vulkan_device = GetVulkanDevice();
+  const uint32_t title_id = kernel_state_ ? kernel_state_->title_id() : 0u;
+  out += fmt::format(
+      "[GPU_DEVICE_LOST_REPORT]\n"
+      "title_id=0x{:08X}\n"
+      "frame={} submission_current={} submission_completed={}\n"
+      "async_submit_worker={} draw_resolution_scale={}x{} "
+      "submission_max_resolves={}\n",
+      title_id, frame_current_, GetCurrentSubmission(),
+      GetCompletedSubmission(), async_submit_worker_active_ ? 1 : 0,
+      render_target_cache_ ? render_target_cache_->draw_resolution_scale_x()
+                           : 0u,
+      render_target_cache_ ? render_target_cache_->draw_resolution_scale_y()
+                           : 0u,
+      submission_max_resolves_);
+  if (vulkan_device) {
+    const auto& props = vulkan_device->properties();
+    out += fmt::format(
+        "device_name={}\n"
+        "vendor_id=0x{:04X} device_id=0x{:04X} driver_id={} "
+        "driver_name={} driver_info={}\n"
+        "api_version=0x{:08X} driver_version=0x{:08X}\n",
+        props.deviceName, props.vendorID, props.deviceID,
+        uint32_t(props.driverID), props.driverName, props.driverInfo,
+        props.apiVersion, props.driverVersion);
+  }
+  out += fmt::format(
+      "render_target_path={} readback_resolve={} zerofg_fps_limit={}\n"
+      "recent_submissions:\n",
+      cvars::render_target_path, cvars::readback_resolve,
+      cvars::zerofg_fps_limit);
+  for (size_t i = 0; i < kSubmissionHistorySize; ++i) {
+    const SubmissionSummary& s =
+        submission_history_[(submission_history_next_ + i) %
+                            kSubmissionHistorySize];
+    if (!s.submission_index) {
+      continue;
+    }
+    out += fmt::format(
+        "  sub={} frame={} draws={} dispatches={} resolves={} "
+        "VS={:016X} PS={:016X} RP=0x{:08X}\n",
+        s.submission_index, s.frame_index, s.draw_count, s.dispatch_count,
+        s.resolve_count, s.last_vs_hash, s.last_ps_hash,
+        uint32_t(s.last_render_pass_key));
+  }
+  if (submission_open_) {
+    const SubmissionSummary& s = submission_in_progress_;
+    out += fmt::format(
+        "  sub={} frame={} (in-progress) draws={} dispatches={} resolves={} "
+        "VS={:016X} PS={:016X} RP=0x{:08X}\n",
+        s.submission_index, s.frame_index, s.draw_count, s.dispatch_count,
+        s.resolve_count, s.last_vs_hash, s.last_ps_hash,
+        uint32_t(s.last_render_pass_key));
+  }
+  return out;
+}
+
+void VulkanCommandProcessor::WriteDeviceLostDiagnosticReport(
+    const char* context, const std::string& summary) const {
+  if (cvars::storage_root.empty()) {
+    return;
+  }
+  const std::filesystem::path report_path =
+      cvars::storage_root / "gpu_device_lost_report.txt";
+  const std::string path_utf8 = xe::path_to_utf8(report_path);
+  FILE* f = std::fopen(path_utf8.c_str(), "wb");
+  if (!f) {
+    return;
+  }
+  if (context) {
+    const std::string header = fmt::format("context={}\n", context);
+    std::fwrite(header.data(), 1, header.size(), f);
+  }
+  if (!summary.empty()) {
+    std::fwrite(summary.data(), 1, summary.size(), f);
+  }
+  std::fflush(f);
+  std::fclose(f);
 }
 
 void VulkanCommandProcessor::CheckSubmissionCompletionAndDeviceLoss(
@@ -12744,8 +13228,14 @@ void VulkanCommandProcessor::CheckSubmissionCompletionAndDeviceLoss(
   if (cvars::log_gpu_frame_time_breakdown) {
     const uint64_t completed_before = GetCompletedSubmission();
     const uint64_t t0 = FrameStatsNow();
-    completion_timeline_.AwaitSubmissionAndUpdateCompleted(await_submission);
+    submission_waits::AwaitCompleted(completion_timeline_, await_submission,
+                                     blocking_packet_telemetry_.host_wait);
     const uint64_t t1 = FrameStatsNow();
+    if (await_submission > completed_before && t1 > t0) {
+      early_submit_pacer_.RecordWaitUs(
+          double(t1 - t0) * 1e-3, early_submit_pacer_.UnfinishedDraws(
+                                      completed_before, await_submission));
+    }
     if (memexport_await_reason_ && memexport_log_left_) {
       --memexport_log_left_;
       XELOGI(
@@ -12943,7 +13433,19 @@ void VulkanCommandProcessor::CheckSubmissionCompletionAndDeviceLoss(
       vk_submit_times_.pop_front();
     }
   } else {
-    completion_timeline_.AwaitSubmissionAndUpdateCompleted(await_submission);
+    const uint64_t completed_before = GetCompletedSubmission();
+    const uint64_t t0 =
+        await_submission > completed_before ? SteadyNowNs() : 0u;
+    submission_waits::AwaitCompleted(completion_timeline_, await_submission,
+                                     blocking_packet_telemetry_.host_wait);
+    if (t0) {
+      const uint64_t t1 = SteadyNowNs();
+      if (t1 > t0) {
+        early_submit_pacer_.RecordWaitUs(
+            double(t1 - t0) * 1e-3, early_submit_pacer_.UnfinishedDraws(
+                                        completed_before, await_submission));
+      }
+    }
     if (frame_timestamp_mapping_) {
       ConsumeSubmissionGpuTimes();
     }
@@ -13073,7 +13575,11 @@ bool VulkanCommandProcessor::BeginSubmission(bool is_guest_command) {
       is_opening_frame
           ? closed_frame_submissions_[frame_current_ % kMaxFramesInFlight]
           : 0;
-  CheckSubmissionCompletionAndDeviceLoss(await_submission);
+  {
+    HostWaitScope reason(blocking_packet_telemetry_.host_wait,
+                         kHostWaitReasonFrameLimit);
+    CheckSubmissionCompletionAndDeviceLoss(await_submission);
+  }
   const uint64_t completed_submission = GetCompletedSubmission();
   if (device_lost_ || completed_submission < await_submission) {
     return false;
@@ -13098,7 +13604,8 @@ bool VulkanCommandProcessor::BeginSubmission(bool is_guest_command) {
   if (!submission_open_) {
     if (async_submit_worker_active_) {
       size_t next_slot = 0;
-      if (!submit_ring_.AcquireWritableSlot(next_slot)) {
+      if (!submission_waits::AcquireWritableSlot(
+              submit_ring_, next_slot, blocking_packet_telemetry_.host_wait)) {
         return false;
       }
       active_chunk_index_ = next_slot;
@@ -13144,9 +13651,9 @@ bool VulkanCommandProcessor::BeginSubmission(bool is_guest_command) {
     dynamic_stencil_op_back_update_needed_ = true;
     dynamic_depth_clamp_enable_update_needed_ = true;
     dynamic_polygon_mode_update_needed_ = true;
-    dynamic_color_blend_enable_update_needed_ = true;
-    dynamic_color_blend_equation_update_needed_ = true;
-    dynamic_color_write_mask_update_needed_ = true;
+    dynamic_color_blend_enable_.Invalidate();
+    dynamic_color_blend_equation_.Invalidate();
+    dynamic_color_write_mask_.Invalidate();
     dynamic_shading_rate_update_needed_ = true;
     current_render_pass_ = VK_NULL_HANDLE;
     current_framebuffer_ = nullptr;
@@ -13416,11 +13923,13 @@ void VulkanCommandProcessor::DrainSubmitWorker() {
   if (!async_submit_worker_active_ || !submit_worker_thread_.joinable()) {
     return;
   }
-  submit_ring_.WaitUntilIdle();
+  submission_waits::AwaitIdle(submit_ring_,
+                              blocking_packet_telemetry_.host_wait);
   const uint64_t recorded = GetCurrentSubmission();
   if (recorded > 1 && !device_lost_ &&
       !completion_timeline_.HasWorkerSubmitError()) {
-    completion_timeline_.WaitUntilSubmitted(recorded - 1);
+    submission_waits::AwaitSubmitted(completion_timeline_, recorded - 1,
+                                     blocking_packet_telemetry_.host_wait);
   }
 }
 
@@ -13429,7 +13938,8 @@ void VulkanCommandProcessor::StopSubmitWorker() {
     return;
   }
   if (submit_worker_thread_.joinable()) {
-    submit_ring_.WaitUntilIdle();
+    submission_waits::AwaitIdle(submit_ring_,
+                                blocking_packet_telemetry_.host_wait);
     submit_ring_.RequestStop();
     submit_worker_thread_.join();
   }
@@ -13912,9 +14422,14 @@ void VulkanCommandProcessor::ExecuteAndSubmitChunkOnWorker(
   }
   submit_info.commandBufferCount = 1;
   submit_info.pCommandBuffers = &command_buffer.buffer;
-  const VkResult submit_result = completion_timeline_.SubmitReservedSubmission(
-      submission_index, vulkan_device->queue_family_graphics_compute(), 0, 1,
-      &submit_info);
+  VkResult submit_result;
+  {
+    HostWaitScope wait(blocking_packet_telemetry_.submit_worker_wait,
+                       HostWait::kQueue, submission_index);
+    submit_result = completion_timeline_.SubmitReservedSubmission(
+        submission_index, vulkan_device->queue_family_graphics_compute(), 0, 1,
+        &submit_info);
+  }
 
   flush_worker_wait_semaphores();
 
@@ -13939,6 +14454,8 @@ void VulkanCommandProcessor::ExecuteAndSubmitChunkOnWorker(
 }
 
 bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
+  early_submit_pending_ = false;
+  const uint64_t submit_begin_ns = SteadyNowNs();
   PassEndReasonScope pass_end_reason_scope(*this, PassEndReason::kSubmission);
   ui::vulkan::VulkanDevice* const vulkan_device = GetVulkanDevice();
   const ui::vulkan::VulkanDevice::Functions& dfn = vulkan_device->functions();
@@ -14057,6 +14574,8 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
 
       SubmissionWork submission_work = submission_work_;
       submission_work.draws = draws_since_submission_;
+      early_submit_pacer_.RecordSubmission(submission_index,
+                                           draws_since_submission_);
       submission_work_ = SubmissionWork();
       draws_since_submission_ = 0;
       render_passes_since_submission_ = 0;
@@ -14081,8 +14600,9 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
       // returning from the presenter refresher callback.
       if (is_swap) {
         const uint64_t wait_begin_ns = FrameStatsBegin();
-        const bool submitted_ok =
-            completion_timeline_.WaitUntilSubmitted(submission_index);
+        const bool submitted_ok = submission_waits::AwaitSubmitted(
+            completion_timeline_, submission_index,
+            blocking_packet_telemetry_.host_wait);
         if (wait_begin_ns) {
           vk_frame_sync_stats_.replay_ns += FrameStatsNow() - wait_begin_ns;
         }
@@ -14282,8 +14802,13 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
       }
       submit_info.commandBufferCount = 1;
       submit_info.pCommandBuffers = &command_buffer.buffer;
-      const VkResult submit_result = completion_timeline_.AcquireFenceAndSubmit(
-          vulkan_device->queue_family_graphics_compute(), 0, 1, &submit_info);
+      VkResult submit_result;
+      {
+        HostWaitScope wait(blocking_packet_telemetry_.host_wait,
+                           HostWait::kQueue, GetCurrentSubmission());
+        submit_result = completion_timeline_.AcquireFenceAndSubmit(
+            vulkan_device->queue_family_graphics_compute(), 0, 1, &submit_info);
+      }
       if (replay_begin_ns) {
         vk_frame_sync_stats_.replay_ns += FrameStatsNow() - replay_begin_ns;
       }
@@ -14343,6 +14868,8 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
       current_submission_has_deferred_pipelines_ = false;
       SubmissionWork submission_work = submission_work_;
       submission_work.draws = draws_since_submission_;
+      early_submit_pacer_.RecordSubmission(submission_index,
+                                           draws_since_submission_);
       submission_work_ = SubmissionWork();
       draws_since_submission_ = 0;
       render_passes_since_submission_ = 0;
@@ -14368,8 +14895,9 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
     // returning to VulkanPresenter / ZeroFG.
     const uint64_t last_recorded = GetCurrentSubmission() - 1;
     if (last_recorded > 0) {
-      const bool submitted_ok =
-          completion_timeline_.WaitUntilSubmitted(last_recorded);
+      const bool submitted_ok = submission_waits::AwaitSubmitted(
+          completion_timeline_, last_recorded,
+          blocking_packet_telemetry_.host_wait);
       if (!submitted_ok || vulkan_device->IsLost() ||
           completion_timeline_.HasWorkerSubmitError()) {
         LogRecentSubmissions("async-swap-drain-failure");
@@ -14395,6 +14923,15 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
     if (cache_clear_requested_) {
       FlushClearCachesNow();
     }
+  }
+
+  const uint64_t submit_end_ns = SteadyNowNs();
+  if (submit_end_ns > submit_begin_ns) {
+    early_submit_pacer_.RecordSubmitCostUs(
+        double(submit_end_ns - submit_begin_ns) * 1e-3);
+  }
+  if (!is_swap) {
+    last_mid_frame_submit_ns_ = submit_end_ns;
   }
 
   return true;
@@ -14556,7 +15093,7 @@ void VulkanCommandProcessor::UpdateDynamicState(
     uint32_t draw_resolution_scale_x, uint32_t draw_resolution_scale_y,
     bool depth_bias_in_pixel_shader,
     const VulkanPipelineCache::DynamicState& pipeline_dynamic_state,
-    bool color_writes_off) {
+    bool color_writes_off, bool placeholder_bound) {
 #if XE_GPU_FINE_GRAINED_DRAW_SCOPES
   SCOPE_profile_cpu_f("gpu");
 #endif  // XE_GPU_FINE_GRAINED_DRAW_SCOPES
@@ -14572,8 +15109,10 @@ void VulkanCommandProcessor::UpdateDynamicState(
   // Viewport.
   VkViewport viewport;
   if (viewport_info.xy_extent[0] && viewport_info.xy_extent[1]) {
-    viewport.x = float(viewport_info.xy_offset[0]);
-    viewport.y = float(viewport_info.xy_offset[1]);
+    viewport.x =
+        float(viewport_info.xy_offset[0]) + viewport_info.xy_offset_fraction[0];
+    viewport.y =
+        float(viewport_info.xy_offset[1]) + viewport_info.xy_offset_fraction[1];
     viewport.width = float(viewport_info.xy_extent[0]);
     viewport.height = float(viewport_info.xy_extent[1]);
   } else {
@@ -14692,7 +15231,11 @@ void VulkanCommandProcessor::UpdateDynamicState(
         regs.Get<float>(XE_GPU_REG_RB_BLEND_RED),
         regs.Get<float>(XE_GPU_REG_RB_BLEND_GREEN),
         regs.Get<float>(XE_GPU_REG_RB_BLEND_BLUE),
-        regs.Get<float>(XE_GPU_REG_RB_BLEND_ALPHA),
+        // The companions of 7e3 render targets take it over if the draw doesn't
+        // use it.
+        alpha_7e3::GetBlendConstantAlpha(
+            pipeline_dynamic_state.alpha_7e3_companion_blends,
+            regs.Get<float>(XE_GPU_REG_RB_BLEND_ALPHA)),
     };
     dynamic_blend_constants_update_needed_ |=
         std::memcmp(dynamic_blend_constants_, blend_constants,
@@ -14963,55 +15506,44 @@ void VulkanCommandProcessor::UpdateDynamicState(
       uint32_t color_rts_used = ds.color_rts_used;
       uint32_t attachment_count =
           color_rts_used ? (32 - xe::lzcnt(color_rts_used)) : 0;
-      if (attachment_count) {
-        if (eds_caps.color_blend_enable) {
-          bool changed = false;
-          for (uint32_t i = 0; i < attachment_count; ++i) {
-            if (dynamic_color_blend_enable_[i] != ds.color_blend_enable[i]) {
-              dynamic_color_blend_enable_[i] = ds.color_blend_enable[i];
-              changed = true;
-            }
-          }
-          dynamic_color_blend_enable_update_needed_ |= changed;
-          if (dynamic_color_blend_enable_update_needed_) {
-            deferred_command_buffer().CmdVkSetColorBlendEnableEXT(
-                0, attachment_count, dynamic_color_blend_enable_);
-            dynamic_color_blend_enable_update_needed_ = false;
-          }
+      if (eds_caps.color_blend_enable) {
+        const uint32_t set_count = dynamic_color_blend_enable_.Update(
+            attachment_count,
+            [&](uint32_t i) { return ds.color_blend_enable[i]; });
+        if (set_count) {
+          deferred_command_buffer().CmdVkSetColorBlendEnableEXT(
+              0, set_count, dynamic_color_blend_enable_.values());
         }
-        if (eds_caps.color_blend_equation) {
-          bool changed = false;
-          for (uint32_t i = 0; i < attachment_count; ++i) {
-            if (std::memcmp(&dynamic_color_blend_equation_[i],
-                            &ds.color_blend_equation[i],
-                            sizeof(VkColorBlendEquationEXT)) != 0) {
-              dynamic_color_blend_equation_[i] = ds.color_blend_equation[i];
-              changed = true;
-            }
-          }
-          dynamic_color_blend_equation_update_needed_ |= changed;
-          if (dynamic_color_blend_equation_update_needed_) {
-            deferred_command_buffer().CmdVkSetColorBlendEquationEXT(
-                0, attachment_count, dynamic_color_blend_equation_);
-            dynamic_color_blend_equation_update_needed_ = false;
-          }
+      }
+      if (eds_caps.color_blend_equation) {
+        const uint32_t set_count = dynamic_color_blend_equation_.Update(
+            attachment_count,
+            [&](uint32_t i) {
+              VkColorBlendEquationEXT equation = ds.color_blend_equation[i];
+              if (placeholder_bound) {
+                // The placeholder shaders have no second output.
+                MakeBlendSingleSource(equation);
+              }
+              return equation;
+            });
+        if (set_count) {
+          deferred_command_buffer().CmdVkSetColorBlendEquationEXT(
+              0, set_count, dynamic_color_blend_equation_.values());
         }
-        if (eds_caps.color_write_mask) {
-          bool changed = false;
-          for (uint32_t i = 0; i < attachment_count; ++i) {
-            VkColorComponentFlags color_write_mask =
-                color_writes_off ? 0 : ds.color_write_mask[i];
-            if (dynamic_color_write_mask_[i] != color_write_mask) {
-              dynamic_color_write_mask_[i] = color_write_mask;
-              changed = true;
-            }
-          }
-          dynamic_color_write_mask_update_needed_ |= changed;
-          if (dynamic_color_write_mask_update_needed_) {
-            deferred_command_buffer().CmdVkSetColorWriteMaskEXT(
-                0, attachment_count, dynamic_color_write_mask_);
-            dynamic_color_write_mask_update_needed_ = false;
-          }
+      }
+      if (eds_caps.color_write_mask) {
+        const uint32_t set_count = dynamic_color_write_mask_.Update(
+            attachment_count, [&](uint32_t i) {
+              // The placeholder shaders have no outputs for the companions.
+              return color_writes_off ||
+                             (placeholder_bound &&
+                              i >= xenos::kMaxColorRenderTargets)
+                         ? VkColorComponentFlags(0)
+                         : ds.color_write_mask[i];
+            });
+        if (set_count) {
+          deferred_command_buffer().CmdVkSetColorWriteMaskEXT(
+              0, set_count, dynamic_color_write_mask_.values());
         }
       }
     }
@@ -15037,7 +15569,8 @@ void VulkanCommandProcessor::UpdateSystemConstantValues(
     bool shader_32bit_index_dma, const draw_util::ViewportInfo& viewport_info,
     uint32_t used_texture_mask, reg::RB_DEPTHCONTROL normalized_depth_control,
     uint32_t normalized_color_mask,
-    const draw_util::HostDepthPolygonOffset* host_depth_polygon_offset) {
+    const draw_util::HostDepthPolygonOffset* host_depth_polygon_offset,
+    uint32_t alpha_7e3_companion_blends) {
 #if XE_GPU_FINE_GRAINED_DRAW_SCOPES
   SCOPE_profile_cpu_f("gpu");
 #endif  // XE_GPU_FINE_GRAINED_DRAW_SCOPES
@@ -15060,6 +15593,15 @@ void VulkanCommandProcessor::UpdateSystemConstantValues(
   const bool gamma_as_unorm16 =
       render_target_cache_->gamma_render_target_as_unorm16();
   const bool clamp_7e3_cvar = cvars::vulkan_clamp_7e3_render_targets;
+  const uint32_t alpha_7e3_companions =
+      render_target_cache_->last_update_alpha_7e3_companions();
+  const bool exact_render_target_colors =
+      render_target_cache_->exact_render_target_colors();
+  const uint32_t color_float16_as_unorm16 =
+      exact_render_target_colors
+          ? VulkanRenderTargetCache::GetFloat16AsUnorm16(
+                render_target_cache_->last_update_render_pass_key())
+          : 0;
   const bool a2c_as_test_cvar = cvars::alpha_to_coverage_as_alpha_test;
   const bool texture_point_snap = cvars::texture_point_snap;
   const bool host_builtin_index_dma =
@@ -15091,6 +15633,7 @@ void VulkanCommandProcessor::UpdateSystemConstantValues(
     }
     if (gamma_as_unorm16 != sysconst_memo_.gamma_as_unorm16 ||
         clamp_7e3_cvar != sysconst_memo_.clamp_7e3_render_targets ||
+        alpha_7e3_companions != sysconst_memo_.alpha_7e3_companions ||
         a2c_as_test_cvar != sysconst_memo_.alpha_to_coverage_as_test ||
         shader_32bit_index_dma != sysconst_memo_.shader_32bit_index_dma ||
         host_builtin_index_dma != sysconst_memo_.host_builtin_index_dma) {
@@ -15116,6 +15659,23 @@ void VulkanCommandProcessor::UpdateSystemConstantValues(
          zpd_fsi_counter_index != sysconst_memo_.zpd_fsi_counter_index ||
          zpd_fsi_counter_index_force_update_)) {
       dirty_groups |= draw_cuts::kSysConstGroupFsi;
+    }
+    if ((render_target_cache_->fixed16_separate_alpha_remap() ||
+         exact_render_target_colors) &&
+        normalized_color_mask != sysconst_memo_.normalized_color_mask) {
+      dirty_groups |= draw_cuts::kSysConstGroupColorExpBias;
+    }
+    if (alpha_7e3_companions != sysconst_memo_.alpha_7e3_companions ||
+        alpha_7e3_companion_blends !=
+            sysconst_memo_.alpha_7e3_companion_blends) {
+      dirty_groups |= draw_cuts::kSysConstGroupColorExpBias;
+    }
+    if (exact_render_target_colors &&
+        ((dirty_groups & draw_cuts::kSysConstGroupFsi) ||
+         color_float16_as_unorm16 !=
+             sysconst_memo_.color_float16_as_unorm16)) {
+      // RB_BLENDCONTROL, which only that group has.
+      dirty_groups |= draw_cuts::kSysConstGroupColorExpBias;
     }
     if (primitive_processing_result.host_shader_index_endian !=
         sysconst_memo_.host_shader_index_endian) {
@@ -15233,7 +15793,9 @@ void VulkanCommandProcessor::UpdateSystemConstantValues(
     }
     // Host RT 7e3 clamp (Kiwi360 BSD, opt-in via
     // vulkan_clamp_7e3_render_targets).
-    if (!edram_fragment_shader_interlock && clamp_7e3_cvar) {
+    // The exact conversion includes the clamping.
+    if (!edram_fragment_shader_interlock &&
+        (clamp_7e3_cvar || exact_render_target_colors)) {
       uint32_t raw_color_formats[xenos::kMaxColorRenderTargets];
       for (uint32_t i = 0; i < xenos::kMaxColorRenderTargets; ++i) {
         raw_color_formats[i] = uint32_t(color_infos[i].color_format);
@@ -15244,6 +15806,21 @@ void VulkanCommandProcessor::UpdateSystemConstantValues(
           uint32_t(
               xenos::ColorRenderTargetFormat::k_2_10_10_10_FLOAT_AS_16_16_16_16),
           SpirvShaderTranslator::kSysFlag_ClampColor0To7e3);
+    }
+    // With a 2-bit alpha companion, the shader clamps both 7e3 formats with
+    // that option without being told to, and the flag is for the conversion to
+    // 7e3 before blending. The exact conversion is for both, though.
+    if (alpha_7e3_companions && !exact_render_target_colors) {
+      const xenos::ColorRenderTargetFormat
+          color_formats[xenos::kMaxColorRenderTargets] = {
+              color_infos[0].color_format, color_infos[1].color_format,
+              color_infos[2].color_format, color_infos[3].color_format};
+      base_flags &=
+          ~(alpha_7e3_companions
+            << SpirvShaderTranslator::kSysFlag_ClampColor0To7e3_Shift);
+      base_flags |= alpha_7e3::GetConvertedBeforeBlending(alpha_7e3_companions,
+                                                          color_formats)
+                    << SpirvShaderTranslator::kSysFlag_ClampColor0To7e3_Shift;
     }
     sysconst_memo_.cached_base_flags = base_flags;
 
@@ -15536,7 +16113,37 @@ void VulkanCommandProcessor::UpdateSystemConstantValues(
       float color_exp_bias_scale;
       *reinterpret_cast<int32_t*>(&color_exp_bias_scale) =
           UINT32_C(0x3F800000) + (color_exp_bias << 23);
-      if (render_target_cache_->GetPath() ==
+      float color_alpha_exp_bias_scale = color_exp_bias_scale;
+      if (exact_render_target_colors || alpha_7e3_companions) {
+        uint32_t color_unorm_max =
+            uint32_t(
+                alpha_7e3::UnpackCompanionBlend(alpha_7e3_companion_blends, i))
+            << alpha_7e3::kCompanionBlendShift;
+        if (exact_render_target_colors) {
+          // The pixel shader does the remap itself, after the conversion.
+          color_unorm_max |=
+              (color_float16_as_unorm16 & (UINT32_C(1) << i))
+                  ? SpirvShaderTranslator::GetColorUnormMaxFloat16(
+                        color_info.color_format)
+                  : SpirvShaderTranslator::GetColorUnormMax(
+                        color_info.color_format,
+                        regs.Get<reg::RB_BLENDCONTROL>(
+                            reg::RB_BLENDCONTROL::rt_register_indices[i]),
+                        (normalized_color_mask >> (4 * i)) & 0b1111,
+                        gamma_as_unorm16,
+                        color_info.color_format ==
+                                xenos::ColorRenderTargetFormat::k_16_16_16_16
+                            ? render_target_cache_
+                                  ->IsFixedRGBA16TruncatedToMinus1To1()
+                            : render_target_cache_
+                                  ->IsFixedRG16TruncatedToMinus1To1(),
+                        render_target_cache_->fixed16_separate_alpha_remap());
+        }
+        dirty |= system_constants_.color_unorm_max[i] != color_unorm_max;
+        system_constants_.color_unorm_max[i] = color_unorm_max;
+      }
+      if (!exact_render_target_colors &&
+          render_target_cache_->GetPath() ==
               RenderTargetCache::Path::kHostRenderTargets &&
           (color_info.color_format == xenos::ColorRenderTargetFormat::k_16_16 &&
                !render_target_cache_->IsFixedRG16TruncatedToMinus1To1() ||
@@ -15546,10 +16153,20 @@ void VulkanCommandProcessor::UpdateSystemConstantValues(
         // Remap to -1...1 by scaling the output values by 1024/32767, losing
         // blending correctness, but getting the full range apart from -32,
         // which SNORM folds into -32767/1024.
-        color_exp_bias_scale *= 1024.0f / 32767.0f;
+        color_exp_bias_scale *= fixed16_remap::kRemap;
+        if (fixed16_remap::IsAlphaRemapped(
+                color_info.color_format,
+                (normalized_color_mask >> (4 * i)) & 0b1111)) {
+          color_alpha_exp_bias_scale *= fixed16_remap::kRemap;
+        }
       }
       dirty |= system_constants_.color_exp_bias[i] != color_exp_bias_scale;
       system_constants_.color_exp_bias[i] = color_exp_bias_scale;
+      if (render_target_cache_->fixed16_separate_alpha_remap()) {
+        dirty |= system_constants_.color_alpha_exp_bias[i] !=
+                 color_alpha_exp_bias_scale;
+        system_constants_.color_alpha_exp_bias[i] = color_alpha_exp_bias_scale;
+      }
     }
   }
 
@@ -15583,6 +16200,9 @@ void VulkanCommandProcessor::UpdateSystemConstantValues(
     sysconst_memo_.edram_fsi = edram_fragment_shader_interlock;
     sysconst_memo_.gamma_as_unorm16 = gamma_as_unorm16;
     sysconst_memo_.clamp_7e3_render_targets = clamp_7e3_cvar;
+    sysconst_memo_.alpha_7e3_companions = alpha_7e3_companions;
+    sysconst_memo_.alpha_7e3_companion_blends = alpha_7e3_companion_blends;
+    sysconst_memo_.color_float16_as_unorm16 = color_float16_as_unorm16;
     sysconst_memo_.alpha_to_coverage_as_test = a2c_as_test_cvar;
     sysconst_memo_.texture_point_snap = texture_point_snap;
     sysconst_memo_.primitive_polygonal = primitive_polygonal;

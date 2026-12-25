@@ -140,6 +140,29 @@ class ShaderCachesTest {
         assertFalse(lowerShare.exists())
     }
 
+    /** The files of vulkan_pipeline_binary follow the rules of the others of their game. */
+    @Test fun pipelineBinariesAreCountedTouchedTrimmedAndCleared() {
+        val cache = folder.newFolder("cache_pbin")
+        val names = listOf("pbin", "dbuf.pbin", "pbin.tmp", "rest.vk.bin")
+        val old = names.map { file(cache, "shaders/local/11111111.$it", 100).apply { setLastModified(1_000L) } }
+        val playing = names.map { file(cache, "shaders/local/22222222.$it", 100).apply { setLastModified(500L) } }
+        assertEquals(800L, ShaderCaches.measureAllCaches(cache).shadersBytes)
+
+        val trimmed = ShaderCaches.trimForLaunch(cache, "22222222", budgetBytes = 500L, nowMs = 9_000L)
+        assertEquals(ShaderCaches.Cleared(files = 4, bytes = 400, failed = 0), trimmed)
+        assertTrue(old.none { it.exists() })
+        assertTrue(playing.all { it.exists() && it.lastModified() == 9_000L })
+
+        val again = file(cache, "shaders/local/11111111.pbin", 300).apply { setLastModified(1_000L) }
+        assertEquals(
+            ShaderCaches.Cleared(files = 1, bytes = 300, failed = 0),
+            ShaderCaches.trimAllCachesToBudget(cache, budgetBytes = 500L, keepTitleId = "22222222"),
+        )
+        assertFalse(again.exists())
+        assertEquals(ShaderCaches.Cleared(files = 4, bytes = 400, failed = 0), ShaderCaches.clear(cache, "22222222"))
+        assertTrue(playing.none { it.exists() })
+    }
+
     @Test fun measureAllCachesSumsShadersUtilityDriveAndModules() {
         val storage = folder.newFolder("storage_measure")
         val cache = File(storage, "cache")

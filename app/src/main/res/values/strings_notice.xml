@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- In-game notices (GuestNotice). Keep the same keys in values-pt-rBR. -->
+    <string name="notice_achievement">Achievement unlocked</string>
+    <string name="notice_live_connected">Connected to Xbox Live</string>
+    <string name="notice_live_available">Xbox Live is available again</string>
+    <string name="notice_live_disconnected">Disconnected from Xbox Live</string>
+    <string name="notice_live_unavailable">Xbox Live is unavailable</string>
+    <string name="notice_invites_unsupported">Game invites aren\'t supported yet</string>
+    <string name="notice_host_player_one">Only player 1 can host an Xbox Live session</string>
+    <string name="notice_title_update_mismatch">This title update is for another version of the game</string>
+    <string name="notice_title_update_mismatch_text">The game may misbehave or close.</string>
+</resources>

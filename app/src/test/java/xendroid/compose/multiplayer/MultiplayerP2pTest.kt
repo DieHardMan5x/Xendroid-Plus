@@ -245,8 +245,11 @@ class MultiplayerP2pTest {
         val netplay = NativeNetworkStatus.parseNetplayStatus(
             """{"network_enabled":true,"network_mode":2,"init_state":"ready","connected":true,"api_address":"https://xenia.example/","online_ip":"10.0.0.1","player_port":3074,"nat_type":1,"upnp_enabled":true,"systemlink_active":true,"p2p_active":true,"nat":{"upnp_status":"mapped"}}"""
         )
-        val summary = NativeNetworkStatus.formatCompactSummary(p2p, netplay)
-        assertEquals("Xbox Live: Online (NAT Open) · P2P host: 1/1 peers (10.251.0.1)", summary)
+        val words = NativeNetworkStatus.SummaryWords({ "<$it>" }, "open", "moderate", "strict", { on, all, ip -> "$on of $all at $ip" }, "link")
+        assertEquals("Xbox Live: <connected> (open) · 1 of 1 at 10.251.0.1", NativeNetworkStatus.formatCompactSummary(p2p, netplay, words))
+        val waiting = netplay!!.copy(connected = false, initState = "pending", natType = 3, systemlinkActive = true)
+        assertEquals("Xbox Live: <pending> (strict) · link", NativeNetworkStatus.formatCompactSummary(null, waiting, words))
+        assertNull(NativeNetworkStatus.formatCompactSummary(null, null, words))
         assertNull(NativeNetworkStatus.parseNatProbe("bad"))
     }
 
@@ -304,6 +307,25 @@ class MultiplayerP2pTest {
             assertEquals("203.0.113.42", whoami.address)
             assertTrue(whoami.rttMs >= 1)
         }
+    }
+
+    /** The public server refuses requests that come as "okhttp/<version>" (#283). */
+    @Test fun xeniaWebServicesRequestsSayWhoIsAsking() = runTest {
+        val agents = mutableMapOf<String, String?>()
+        LocalHttpServer { req ->
+            agents[req.path] = req.headers["user-agent"]
+            when {
+                req.headers["user-agent"]?.startsWith("okhttp") != false -> 403 to "Forbidden"
+                req.path == "/v1/whoami" -> 200 to """{"address":"203.0.113.42"}"""
+                else -> 200 to "[]"
+            }
+        }.use { srv ->
+            val client = XeniaWebServicesClient()
+            assertTrue(client.testConnection(srv.baseUrl).isSuccess)
+            assertTrue(client.fetchSessions(srv.baseUrl).isSuccess)
+        }
+        val expected = "XenDroid-Plus/" + xendroid.compose.BuildConfig.VERSION_NAME
+        assertEquals(mapOf("/v1/whoami" to expected, "/v1/sessions" to expected), agents)
     }
 
     @Test fun nativeNetworkStatusParsesUpnpFieldsAndLastInvite() {

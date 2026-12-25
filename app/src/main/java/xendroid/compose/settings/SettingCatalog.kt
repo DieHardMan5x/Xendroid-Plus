@@ -2,6 +2,7 @@ package xendroid.compose.settings
 
 import android.content.Context
 import androidx.core.content.edit
+import xendroid.compose.driver.DirectDriverProbe
 
 /**
  * The redesign's view of the settings (docs/ui-redesign/bc, lote 1 and the game sheet): each
@@ -31,7 +32,7 @@ data class SettingMeta(
 
 data class Dependency(val key: String, val value: String)
 
-enum class Warning { NEEDS_BARYCENTRICS, NO_EFFECT_ON_TURNIP, NEEDS_MAX_CLOCKS }
+enum class Warning { NEEDS_BARYCENTRICS, NEEDS_MAX_CLOCKS }
 
 object SettingCatalog {
     private val E = SettingLevel.ESSENTIAL
@@ -91,6 +92,7 @@ object SettingCatalog {
                 warning = Warning.NEEDS_MAX_CLOCKS),
             e("Vulkan|vulkan_pipeline_creation_threads", A),
             e("Vulkan|vulkan_graphics_pipeline_library", A),
+            e("GPU|vulkan_pipeline_binary", A, isNew = true),
             e("Vulkan|vulkan_shader_object", A),
             e("Vulkan|vulkan_memexport_batch", A),
             e("Vulkan|vulkan_tight_render_area", A),
@@ -106,6 +108,7 @@ object SettingCatalog {
             e("CPU|enable_early_precompilation", A),
             e("CPU|jit_warmup_jprof", A, isNew = true),
             e("CPU|adpf_cpu_performance_hint", A, isNew = true),
+            e("CPU|spin_park_mode", A, isNew = true, dependsOn = "Kernel|guest_scheduler" to "true"),
             e("Memory|shm_coalesce_writewatch_pages", A),
             e("Storage|iso_stream_pread", A),
             e("GPU|vulkan_mid_frame_submission_draws", X),
@@ -114,6 +117,7 @@ object SettingCatalog {
             e("GPU|texture_cache_memory_limit_soft", X),
             e("GPU|texture_cache_memory_limit_hard", X),
             e("GPU|gpu_stall_spin_iterations", X),
+            e("GPU|gpu_skip_type2_nop_runs", X),
             e("Kernel|ignore_thread_affinities", X),
             e("Kernel|ignore_thread_priorities", X),
             e("General|time_scalar", X),
@@ -137,6 +141,7 @@ object SettingCatalog {
             e("HID|right_stick_deadzone_percentage", E),
             e("HID|guide_button", A, isNew = true),
             e("HID|jit_frame_start", A),
+            e("HID|input_press_latch", A),
             e("HID|hid", X),
         ),
         SettingGroup.COMPAT to listOf(
@@ -149,7 +154,7 @@ object SettingCatalog {
             e("GPU|precise_interpolation", A, isNew = true, warning = Warning.NEEDS_BARYCENTRICS),
             e("GPU|depth_bias_shader_offset", A, isNew = true),
             e("GPU|readback_resolve", X),
-            e("GPU|memexport_enable", X, isNew = true, warning = Warning.NO_EFFECT_ON_TURNIP),
+            e("GPU|memexport_enable", X, isNew = true),
             e("Vulkan|vulkan_allow_reverse_z", X, isNew = true),
             e("Kernel|stack_size_multiplier_hack", X, isNew = true),
             e("CPU|collapse_memory_delay_spins", X),
@@ -163,6 +168,7 @@ object SettingCatalog {
             e("GPU|texture_gradient_exp_bias", X),
             e("GPU|texture_integer_num_format", X),
             e("GPU|accurate_resolve_number_formats", X),
+            e("GPU|accurate_resolve_number_formats_auto", X),
             e("GPU|resolve_copy_dest_number_packing", X),
             e("GPU|mrt_edram_used_range_clamp_to_min", X),
             e("GPU|gpu_allow_invalid_fetch_constants", X),
@@ -186,12 +192,14 @@ object SettingCatalog {
         ),
         SettingGroup.DRIVER to listOf(
             e("Vulkan|vulkan_lib_path", E),
+            e("Vulkan|vulkan_mali_direct_icd", A, isNew = true),
             e("Vulkan|vulkan_xclipse_bc_transcode", A),
             e("Vulkan|vulkan_adreno_bcenabler", A),
             e("Vulkan|turnip_debug", X),
             e("Vulkan|vulkan_dynamic_rendering", X, isNew = true),
             e("Vulkan|vulkan_avoid_geometry_shaders", X, isNew = true),
             e("Vulkan|vulkan_depth_unorm24", X, isNew = true),
+            e("Vulkan|vulkan_force_api_1_1", X),
             e("Vulkan|vulkan_sparse_shared_memory", X),
             e("Vulkan|vulkan_dynamic_pipeline_state", X),
             e("Vulkan|vulkan_async_skip_draws", X),
@@ -236,7 +244,6 @@ object SettingCatalog {
             e("Live|api_address", A),
             e("Live|api_list", X),
             e("Live|upnp", A),
-            e("Live|xhttp", A),
             e("Live|log_mask_ips", X),
             e("Live|bind_interface", X),
             e("Live|xstorage_backend", X),
@@ -303,7 +310,7 @@ object SettingCatalog {
 
     /** [group]'s settings shown at [level], in screen order. */
     fun settings(group: SettingGroup, level: SettingLevel = SettingLevel.ALL): List<Setting> =
-        order.getValue(group).filter { it.level <= level }.mapNotNull { SettingsSchema.byKey[it.key] }
+        order.getValue(group).filter { it.level <= level && DirectDriverProbe.showsSetting(it.key) }.mapNotNull { SettingsSchema.byKey[it.key] }
 
     /** All settings shown at [level], group by group. */
     fun settings(level: SettingLevel): List<Setting> = groups.flatMap { settings(it, level) }

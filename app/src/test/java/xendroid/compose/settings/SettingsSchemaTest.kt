@@ -7,6 +7,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import xendroid.compose.settings.Setting
+import xendroid.compose.settings.SettingCatalog
 import xendroid.compose.settings.SettingsSchema
 
 /** Schema-integrity checks (no emulator / JNI needed). */
@@ -28,20 +29,24 @@ class SettingsSchemaTest {
     // and Storage|auto_disc_swap: 205,
     // plus System Link online relay Network|systemlink_relay and Network|systemlink_room: 207,
     // plus Xenolith v0.2-beta GPU|smart_30fps_lock: 208,
-    // plus v0.5.2 online/P2P Network (5) + Live (9) CVars: 222.
-    @Test fun total_entry_count_is_222() {
-        assertEquals(222, all.size)
+    // plus v0.5.2 online/P2P Network (5) + Live (9) CVars: 222,
+    // plus v0.6.0 Onda 1 CVars (5): 227.
+    // Minus the D24S8 aliasing fallback and Live|xhttp, which no longer do anything: 225.
+    // Plus the battery saver CPU|spin_park_mode: 226.
+    // Plus GPU|vulkan_pipeline_binary and Vulkan|vulkan_mali_direct_icd: 228.
+    @Test fun total_entry_count_is_228() {
+        assertEquals(228, all.size)
         assertEquals(
-            222,
+            228,
             all.count { it is Setting.Bool } + all.count { it is Setting.IntRange } +
                 all.count { it is Setting.ListChoice } + all.count { it is Setting.Action } + all.count { it is Setting.Text },
         )
     }
 
     @Test fun counts_by_type_match_verified_inventory() {
-        assertEquals(151, all.count { it is Setting.Bool })        // 144 + 7 Network/Live bools
+        assertEquals(156, all.count { it is Setting.Bool })        // 156 - D24S8 fallback - xhttp
         assertEquals(20, all.count { it is Setting.IntRange })     // 19 + Network|systemlink_port_offset
-        assertEquals(38, all.count { it is Setting.ListChoice })   // 36 + Network|systemlink_mode + Live|network_mode
+        assertEquals(39, all.count { it is Setting.ListChoice })   // 36 + Network|systemlink_mode + Live|network_mode + CPU|spin_park_mode
         assertEquals(2, all.count { it is Setting.Action })
         assertEquals(11, all.count { it is Setting.Text })          // 7 + systemlink_signaling_url, systemlink_stun_server, api_address, api_list
     }
@@ -242,6 +247,15 @@ class SettingsSchemaTest {
         assertNull(SettingsSchema.byKey["Kernel|kernel_delay0_backoff"])
     }
 
+    /** Off, or automatic (3): 1 does nothing without a quirk's list of functions and 2 only measures. */
+    @Test fun battery_saver_is_off_by_default_and_offers_only_the_automatic_mode() {
+        val saver = SettingsSchema.byKey["CPU|spin_park_mode"] as Setting.ListChoice
+        assertEquals("0", saver.default)
+        assertEquals(listOf("0", "3"), saver.options.map { it.value })
+        assertFalse(saver.key in SettingsSchema.playerKeys)
+        assertTrue(saver.desc.isNotBlank())
+    }
+
     @Test fun wave4_jprof_and_toml_only_contract() {
         val jprof = SettingsSchema.byKey["CPU|jit_warmup_jprof"] as? Setting.Bool
         assertNotNull("missing Wave 4 setting: CPU|jit_warmup_jprof", jprof)
@@ -295,7 +309,9 @@ class SettingsSchemaTest {
         assertEquals("https://xenia-netplay-2a0298c0e3f4.herokuapp.com/", (SettingsSchema.byKey["Live|api_address"] as Setting.Text).default)
         assertEquals("https://xenia-netplay-2a0298c0e3f4.herokuapp.com/,", (SettingsSchema.byKey["Live|api_list"] as Setting.Text).default)
         assertEquals(false, (SettingsSchema.byKey["Live|upnp"] as Setting.Bool).default)
-        assertEquals(false, (SettingsSchema.byKey["Live|xhttp"] as Setting.Bool).default)
+        // XHttpStartup always succeeds, like the console: a config.toml that still has the key is ignored.
+        assertNull(SettingsSchema.byKey["Live|xhttp"])
+        assertFalse("Live|xhttp" in SettingCatalog.placedKeys)
         assertEquals(true, (SettingsSchema.byKey["Live|log_mask_ips"] as Setting.Bool).default)
         assertEquals(false, (SettingsSchema.byKey["Live|bind_interface"] as Setting.Bool).default)
         assertEquals(true, (SettingsSchema.byKey["Live|xstorage_backend"] as Setting.Bool).default)

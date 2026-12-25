@@ -19,7 +19,10 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.hasScrollToNodeAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -117,7 +120,7 @@ class Ajustes2Shots {
 
     private fun menu(mode: InputMode, page: InGamePage, row: InGameAction? = null, chip: Int = 0) {
         val art = File(Fixture.context.cacheDir, "halo-cover.png").apply { writeBytes(SampleArt.coverPng(halo)) }
-        val state = InGameMenuState(open = true, page = page, developer = false).let { s ->
+        val state = InGameMenuState(open = true, page = page, developer = false, advanced = setOf(InGamePage.HUD)).let { s ->
             row?.let { s.select(s.actions().indexOf(it)).copy(chip = chip) } ?: s
         }
         compose.app(mode) {
@@ -199,6 +202,11 @@ class Ajustes2Shots {
         Fixture.settle(20)
         compose.waitForIdle()
         if (query != null) {
+            // By controller the search box only becomes a field once A is pressed on it.
+            if (mode == InputMode.CONTROLLER) {
+                compose.onNodeWithText(Fixture.context.getString(R.string.xd_set_search_in, ""), substring = true).performClick()
+                compose.waitForIdle()
+            }
             compose.onAllNodes(hasSetTextAction()).onFirst().performTextInput(query)
             compose.waitForIdle()
         }
@@ -389,13 +397,14 @@ class Ajustes2Shots {
     }
     @Config(qualifiers = Phone.LAND) @Test fun contentFoldersInstall() {
         contentInstall(InputMode.TOUCH)
-        compose.onNodeWithText(Fixture.context.getString(R.string.xd_cm_found_title), substring = true, ignoreCase = true).performScrollTo()
+        compose.onNode(hasScrollToNodeAction())
+            .performScrollToNode(hasText(Fixture.context.getString(R.string.xd_cm_found_title), substring = true, ignoreCase = true))
         compose.waitForIdle()
         compose.shot("ajustes-2/depois-conteudo-pastas")
     }
     @Config(qualifiers = Phone.LAND) @Test fun contentFoldersFound() {
         contentInstall(InputMode.TOUCH)
-        compose.onNodeWithText(Fixture.context.getString(R.string.xd_cm_install_again)).performScrollTo()
+        compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText(Fixture.context.getString(R.string.xd_cm_install_again)))
         compose.waitForIdle()
         compose.shot("ajustes-2/depois-conteudo-pacotes-encontrados")
     }

@@ -20,18 +20,45 @@ import zipfile
 
 CORE_LIBRARY = "lib/arm64-v8a/libe.so"
 LICENSES = {
+    "assets/engine-licenses/adrenotools-BSD-2-Clause.txt",
+    "assets/engine-licenses/boost-BSL-1.0.txt",
+    "assets/engine-licenses/capstone-BSD-3-Clause.txt",
+    "assets/engine-licenses/capstone-LLVM.txt",
+    "assets/engine-licenses/cxxopts-MIT.txt",
+    "assets/engine-licenses/date-MIT.txt",
+    "assets/engine-licenses/discord-rpc-MIT.txt",
+    "assets/engine-licenses/disruptorplus-MIT.txt",
     "assets/engine-licenses/dxbc-license.txt",
+    "assets/engine-licenses/ffmpeg-LGPL-2.1.txt",
+    "assets/engine-licenses/fidelityfx-cas-MIT.txt",
+    "assets/engine-licenses/fidelityfx-fsr-MIT.txt",
     "assets/engine-licenses/fidelityfx-notice.txt",
-    "assets/engine-licenses/lsfg-GPL-3.0.txt",
-    "assets/engine-licenses/mbedtls-license.txt",
+    "assets/engine-licenses/fmt-MIT.txt",
+    "assets/engine-licenses/fxaa-BSD-3-Clause.txt",
+    "assets/engine-licenses/glslang-license.txt",
+    "assets/engine-licenses/imgui-MIT.txt",
     "assets/engine-licenses/libjuice-MPL-2.0.txt",
+    "assets/engine-licenses/lsfg-GPL-3.0.txt",
+    "assets/engine-licenses/lz4-BSD-2-Clause.txt",
+    "assets/engine-licenses/mbedtls-license.txt",
     "assets/engine-licenses/miniupnpc-BSD-3-Clause.txt",
+    "assets/engine-licenses/mspack-LGPL-2.1.txt",
+    "assets/engine-licenses/pugixml-MIT.txt",
+    "assets/engine-licenses/rapidjson-license.txt",
     "assets/engine-licenses/sgsr-BSD-3-Clause.txt",
+    "assets/engine-licenses/snappy-BSD-3-Clause.txt",
+    "assets/engine-licenses/tomlplusplus-MIT.txt",
+    "assets/engine-licenses/vma-MIT.txt",
     "assets/engine-licenses/winfg-MIT.txt",
     "assets/engine-licenses/winfg-third-party.txt",
+    "assets/engine-licenses/xbyak-aarch64-Apache-2.0.txt",
     "assets/engine-licenses/xendroid-AGPL-3.0.txt",
     "assets/engine-licenses/xendroid-notices.txt",
+    "assets/engine-licenses/xxhash-BSD-2-Clause.txt",
+    "assets/engine-licenses/zarchive-license.txt",
     "assets/engine-licenses/zerofg-Apache-2.0.txt",
+    "assets/engine-licenses/zlib-ng-license.txt",
+    "assets/engine-licenses/zstd-BSD-3-Clause.txt",
     "assets/font-licenses/Barlow-OFL.txt",
     "assets/font-licenses/JetBrainsMono-OFL.txt",
     "assets/font-licenses/OpenSans-OFL.txt",
@@ -122,6 +149,11 @@ def main():
                 problems.append(f"{CORE_LIBRARY} is not an AArch64 shared object (machine {machine})")
             if "JNI_OnLoad" not in symbols:
                 problems.append(f"{CORE_LIBRARY} does not export JNI_OnLoad: no native method would be registered")
+        # Only the direct Mesa route of Mali loads these: without them it would fail
+        # there and nowhere else.
+        for library in ("lib/arm64-v8a/libvk_hwstub.so", "lib/arm64-v8a/libc++_shared.so"):
+            if library not in names:
+                problems.append(f"{library} missing")
         # Any native library for another ABI makes Android offer the app to devices
         # that have no emulator core for it: they install it and crash at the first load.
         abis = sorted({n.split("/")[1] for n in names if n.startswith("lib/") and n.count("/") >= 2})

@@ -11,9 +11,19 @@ import java.io.File
  */
 class GameOverridesIndex(
     private val dir: () -> File,
+    private val clearOf: ((titleId: String) -> String?)? = null,
+    private val restoreOf: ((titleId: String, text: String?) -> Unit)? = null,
     private val valuesOf: (titleId: String) -> Map<String, String>,
 ) {
-    constructor(store: ConfigStore) : this(store::perGameConfigDir, { id -> ownValues(store, id) })
+    constructor(store: ConfigStore) : this(store::perGameConfigDir,
+        { id -> store.clearGameConfig(id) }, { id, text -> store.restoreGameConfig(id, text) },
+        { id -> ownValues(store, id) })
+
+    /** Removes [titleId]'s whole override file; returns its previous text for Undo (null: none). */
+    fun clear(titleId: String): String? = clearOf?.invoke(titleId)
+
+    /** Puts back what [clear] removed. */
+    fun restore(titleId: String, previous: String?) { restoreOf?.invoke(titleId, previous) }
 
     /** Title ID to its own values (key to raw), for every game file with at least one. A file
      *  that can't be read is left out; an Error (the native library not loaded) reaches the caller. */

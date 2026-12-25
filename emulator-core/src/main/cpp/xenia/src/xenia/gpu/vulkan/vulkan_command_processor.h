@@ -23,6 +23,7 @@
 
 #include "xenia/gpu/page_watch_refcount.h"
 #include "xenia/gpu/recent_resolve_sig_set.h"
+#include "xenia/gpu/vulkan/tbdr_early_submit.h"
 
 #if defined(__ARM_NEON) || defined(__aarch64__)
 #include <arm_neon.h>
@@ -851,6 +852,42 @@ inline bool ShouldSkipUnreadUmaResolve(uint32_t written_length,
          !force_reseed && prev_write && !cpu_read_observed;
 }
 
+// Destinations whose watched resolves the CPU was seen reading, by address
+// alone: a title bakes textures of several sizes in one scratch buffer, and the
+// resolves below uma_arm_min_bytes have no watch of their own to tell.
+class UmaCpuReadDestinations {
+ public:
+  void NoteCpuRead(uint32_t address, uint64_t current_frame) {
+    last_read_frames_[address] = current_frame;
+  }
+  // For as long as a watch keeps its credit without a new read.
+  bool IsCpuRead(uint32_t address, uint64_t current_frame) const {
+    const auto it = last_read_frames_.find(address);
+    return it != last_read_frames_.end() &&
+           current_frame - it->second <=
+               kUmaCpuReadProbeIntervalFrames + kUmaCpuReadProbeGraceFrames;
+  }
+  void Clear() { last_read_frames_.clear(); }
+
+ private:
+  std::unordered_map<uint32_t, uint64_t> last_read_frames_;
+};
+
+// Whether guest fences and interrupts issued after this resolve wait for its
+// asynchronous copy into guest RAM. A resolve the CPU was not seen reading does
+// not hold them (GPU-only targets must never stall the guest). One below
+// uma_arm_min_bytes is not watched: it holds them where the CPU reads the larger
+// ones (Fable II's morph mips of 208, 72 and 4 KB at 0x12704000). Holding them
+// for every small one costs a wait for the GPU in each frame of the titles that
+// have such resolves for the GPU alone (GTA IV: 20 ms, half of its frame rate).
+inline bool ShouldHoldSignalsForUmaReadback(uint32_t written_length,
+                                            uint32_t uma_arm_min_bytes,
+                                            bool cpu_read_observed,
+                                            bool destination_cpu_read) {
+  return cpu_read_observed ||
+         (written_length < uma_arm_min_bytes && destination_cpu_read);
+}
+
 // Post-drain submission kickstart window and per-frame cooldown (BUG-10):
 // After an infrequent full-queue drain (cold start, flush, savestate restore),
 // slice at most kDrainedSubmissionPrimeWindow (2) subsequent submissions to
@@ -1171,6 +1208,7 @@ inline PrepareForWaitFlushAction EvaluatePrepareForWaitFlush(
 #include "xenia/base/assert.h"
 #include "xenia/base/hash.h"
 #include "../../../../../xe_wave5_perf_logic.h"
+#include "xenia/gpu/alpha_7e3_companion.h"
 #include "xenia/gpu/command_processor.h"
 #include "xenia/gpu/draw_util.h"
 #include "xenia/gpu/gpu_flags.h"
@@ -1178,6 +1216,7 @@ inline PrepareForWaitFlushAction EvaluatePrepareForWaitFlush(
 #include "xenia/gpu/registers.h"
 #include "xenia/gpu/smart_frame_pacer.h"
 #include "xenia/gpu/spirv_shader_translator.h"
+#include "xenia/gpu/vulkan/color_attachment_dynamic_state.h"
 #include "xenia/gpu/vulkan/deferred_command_buffer.h"
 #include "xenia/gpu/vulkan/thermal_vrs_controller.h"
 #include "xenia/gpu/vulkan/vulkan_descriptor_buffer.h"
@@ -1329,6 +1368,8 @@ class VulkanCommandProcessor final : public CommandProcessor {
 
   void PrepareForWait() override;
   void PollCompletedSubmission() override;
+  // The same without querying the fences of the submissions after the specified.
+  void PollCompletedSubmissionUpTo(uint64_t last_submission);
 
   ui::vulkan::VulkanDevice* GetVulkanDevice() const {
     return static_cast<const ui::vulkan::VulkanProvider*>(
@@ -1512,10 +1553,15 @@ class VulkanCommandProcessor final : public CommandProcessor {
       bool minimal_rasterizer_discard_pass = false);
   // Overload for transfer operations with dynamic rendering.
   // transfer_dest_view is the destination render target view for the transfer.
+  // The undefined layout is the one color render targets are drawn to in.
+  // resume_occlusion_query is false if the draws in the render pass must not be
+  // counted by the query of the guest.
   void SubmitBarriersAndEnterRenderTargetCacheRenderPass(
       VkRenderPass render_pass,
       const VulkanRenderTargetCache::Framebuffer* framebuffer,
-      VkImageView transfer_dest_view, bool transfer_dest_is_depth);
+      VkImageView transfer_dest_view, bool transfer_dest_is_depth,
+      VkImageLayout transfer_dest_color_layout = VK_IMAGE_LAYOUT_UNDEFINED,
+      bool resume_occlusion_query = true);
   // Must be called before doing anything outside the render pass scope,
   // including adding pipeline barriers that are not a part of the render pass
   // scope. Submission must be open.
@@ -1619,6 +1665,11 @@ class VulkanCommandProcessor final : public CommandProcessor {
   void ShutdownContext() override;
   void OnPause() override;
   void OnResume() override;
+  HostSubmissionProgress GetHostSubmissionProgress() const override {
+    return {completion_timeline_.GetRecordedSubmission(),
+            completion_timeline_.GetSubmittedSubmission(),
+            completion_timeline_.GetCompletedSubmissionCached()};
+  }
   void ResetVkFrameSyncStatsAfterResume();
   XE_FORCEINLINE
   void WriteRegister(uint32_t index, uint32_t value) override;
@@ -1668,6 +1719,10 @@ class VulkanCommandProcessor final : public CommandProcessor {
   // Set while IssueDraw issues a draw again after waiting for its pipeline
   // (it was already numbered and dumped the first time).
   bool issue_draw_pipeline_retry_ = false;
+  // Depth of issue_draw_again() calls, to bound waiting for pipeline variants
+  // that a retry can resolve to after the shaders are translated.
+  static constexpr uint8_t kMaxPipelineWaitRetries = 3;
+  uint8_t issue_draw_pipeline_wait_retries_ = 0;
   bool IssueCopy() override;
   // vulkan_depth_4x_as_1x: the guest's 4x MSAA surface info rewritten for the
   // current draw (IssueDraw restores it) to the 1x surface of the samples, for
@@ -1878,12 +1933,22 @@ class VulkanCommandProcessor final : public CommandProcessor {
   // opposed to simply resuming after mid-frame synchronization). Returns
   // whether a submission is open currently and the device is not lost.
   void FlushClearCachesNow();
-
   bool BeginSubmission(bool is_guest_command);
   // If is_swap is true, a full frame is closed - with, if needed, cache
   // clearing and stopping capturing. Returns whether the submission was done
   // successfully, if it has failed, leaves it open.
   bool EndSubmission(bool is_swap);
+  // TBDR-aware pass-boundary early submit (49f7b298d + ARMSX2 1d39ca93c + A5).
+  // Never splits an open render pass; arms early_submit_pending_, and the first
+  // draw to begin outside a pass flushes it. Not the end of the pass: whoever
+  // ends one goes on recording commands that have to be outside it.
+  void EndSubmissionIfGpuStarved();
+  bool FlushPendingEarlySubmitIfSafe();
+  TbdrEarlySubmitInput GetEarlySubmitInput(uint32_t threshold_draws) const;
+  // Whether the guest's CPU may be waiting for something that the submission
+  // being recorded writes to guest memory.
+  bool SubmissionHasOutputForCpu() const;
+  uint64_t GetInFlightSubmissionCount() const;
   // Checks if ending a submission right now would not cause potentially more
   // delay than it would reduce - such as when there are unfinished graphics
   // pipeline creation requests.
@@ -1915,6 +1980,8 @@ class VulkanCommandProcessor final : public CommandProcessor {
     if (memexport_compute_batch_.size && !memexport_batch_flushing_) {
       FlushMemExportBatch();
     }
+    HostWaitScope reason(blocking_packet_telemetry_.host_wait,
+                         kHostWaitReasonMemexportReadback);
     CheckSubmissionCompletionAndDeviceLoss(submission);
     return !device_lost_ && GetCompletedSubmission() >= submission;
   }
@@ -1978,14 +2045,15 @@ class VulkanCommandProcessor final : public CommandProcessor {
       uint32_t draw_resolution_scale_x, uint32_t draw_resolution_scale_y,
       bool depth_bias_in_pixel_shader,
       const VulkanPipelineCache::DynamicState& pipeline_dynamic_state,
-      bool color_writes_off = false);
+      bool color_writes_off, bool placeholder_bound);
   void UpdateSystemConstantValues(
       bool primitive_polygonal,
       const PrimitiveProcessor::ProcessingResult& primitive_processing_result,
       bool shader_32bit_index_dma, const draw_util::ViewportInfo& viewport_info,
       uint32_t used_texture_mask, reg::RB_DEPTHCONTROL normalized_depth_control,
       uint32_t normalized_color_mask,
-      const draw_util::HostDepthPolygonOffset* host_depth_polygon_offset);
+      const draw_util::HostDepthPolygonOffset* host_depth_polygon_offset,
+      uint32_t alpha_7e3_companion_blends);
   // *_bindings_ready is IssueDraw's per-draw readiness snapshot, the same one
   // the sampler collection used - re-reading bindings_ready() here would race
   // translation finishing mid-draw.
@@ -2030,6 +2098,9 @@ class VulkanCommandProcessor final : public CommandProcessor {
   SubmissionSummary submission_in_progress_{};
 
   void LogRecentSubmissions(const char* context);
+  std::string FormatDeviceLostDiagnosticSummary() const override;
+  void WriteDeviceLostDiagnosticReport(const char* context,
+                                       const std::string& summary) const;
 
   bool cache_clear_requested_ = false;
 
@@ -2137,6 +2208,9 @@ class VulkanCommandProcessor final : public CommandProcessor {
     // In-pass render target transfers inside an open native occlusion query
     // segment, which was closed around them.
     uint64_t zpd_transfer_suspends = 0;
+    // Early mid-frame submits triggered at TBDR pass boundaries by
+    // EndSubmissionIfGpuStarved().
+    uint64_t starved_early_submits = 0;
     uint64_t last_report_ns = 0;
   };
   VkFrameSyncStats vk_frame_sync_stats_;
@@ -2278,6 +2352,8 @@ class VulkanCommandProcessor final : public CommandProcessor {
   uint64_t submission_gpu_budget_cuts_ = 0;
   uint32_t submission_max_commands_ = 0;
   uint64_t submission_command_cap_cuts_ = 0;
+  uint32_t submission_max_resolves_ = 0;
+  uint64_t submission_resolve_cap_cuts_ = 0;
   static double SubmissionWorkUnits(const SubmissionWork& work,
                                     uint32_t draws);
   void UpdateSubmissionGpuCost(const SubmissionWork& work, uint64_t exec_ns);
@@ -2321,6 +2397,13 @@ class VulkanCommandProcessor final : public CommandProcessor {
   // Post-drain kickstart window & per-frame cooldown state for
   // vulkan_drained_submission_draws (BUG-10).
   draw_cuts::DrainedSubmissionPrimeState drained_submission_prime_;
+  // TBDR Pass-Boundary Early Submit + A5 Mali/PanVK rate cap state.
+  AdaptiveEarlySubmitPacer early_submit_pacer_;
+  bool early_submit_pending_ = false;
+  bool is_mali_or_panvk_ = false;
+  uint64_t last_mid_frame_submit_ns_ = 0;
+  // Whether querying a pending fence waits for it with this driver.
+  bool is_fence_status_query_blocking_ = false;
   // Host TID of the GPU Commands thread registered as pinned in
   // GuestScheduler's ADPF boost session on Android (BUG-16).
   int32_t gpu_commands_adpf_tid_ = 0;
@@ -2778,11 +2861,15 @@ class VulkanCommandProcessor final : public CommandProcessor {
   VkStencilOpState dynamic_stencil_op_back_ = {};
   VkBool32 dynamic_depth_clamp_enable_ = VK_FALSE;
   VkPolygonMode dynamic_polygon_mode_ = VK_POLYGON_MODE_MAX_ENUM;
-  VkBool32 dynamic_color_blend_enable_[xenos::kMaxColorRenderTargets] = {};
-  VkColorBlendEquationEXT
-      dynamic_color_blend_equation_[xenos::kMaxColorRenderTargets] = {};
-  VkColorComponentFlags
-      dynamic_color_write_mask_[xenos::kMaxColorRenderTargets] = {};
+  // With the 2-bit alpha companions of 7e3 render targets.
+  ColorAttachmentDynamicState<VkBool32, alpha_7e3::kMaxColorAttachments>
+      dynamic_color_blend_enable_;
+  ColorAttachmentDynamicState<VkColorBlendEquationEXT,
+                              alpha_7e3::kMaxColorAttachments>
+      dynamic_color_blend_equation_;
+  ColorAttachmentDynamicState<VkColorComponentFlags,
+                              alpha_7e3::kMaxColorAttachments>
+      dynamic_color_write_mask_;
   bool dynamic_primitive_topology_update_needed_;
   bool dynamic_primitive_restart_enable_update_needed_;
   bool dynamic_cull_mode_update_needed_;
@@ -2795,9 +2882,6 @@ class VulkanCommandProcessor final : public CommandProcessor {
   bool dynamic_stencil_op_back_update_needed_;
   bool dynamic_depth_clamp_enable_update_needed_;
   bool dynamic_polygon_mode_update_needed_;
-  bool dynamic_color_blend_enable_update_needed_;
-  bool dynamic_color_blend_equation_update_needed_;
-  bool dynamic_color_write_mask_update_needed_;
   // vulkan_shading_rate: the rate the current draw wants and the one set in
   // the command buffer - bit 0: 2 pixels wide, bit 1: 2 pixels tall.
   uint32_t draw_shading_rate_ = 0;
@@ -3113,6 +3197,9 @@ class VulkanCommandProcessor final : public CommandProcessor {
     bool edram_fsi = false;
     bool gamma_as_unorm16 = false;
     bool clamp_7e3_render_targets = false;
+    uint32_t alpha_7e3_companions = 0;
+    uint32_t alpha_7e3_companion_blends = 0;
+    uint32_t color_float16_as_unorm16 = 0;
     bool alpha_to_coverage_as_test = false;
     bool texture_point_snap = false;
     bool primitive_polygonal = false;
@@ -3142,6 +3229,14 @@ class VulkanCommandProcessor final : public CommandProcessor {
   // from stay the same.
   draw_util::GetViewportInfoArgs previous_viewport_info_args_{};
   draw_util::ViewportInfo previous_viewport_info_{};
+  // has207/xenia-edge 96ae4318c: VkPhysicalDeviceLimits::viewportSubPixelBits
+  // queried once on init; fractional VkViewport origin is enabled when >= 4.
+  uint32_t viewport_subpixel_bits_ = 0;
+  bool fractional_viewport_origin_supported_ = false;
+  // has207/xenia-edge cbefe2b6e: memoized must-write color-target masks keyed
+  // by pixel shader ucode hash, consulted only when >= 2 active color targets
+  // alias at the same EDRAM base.
+  std::unordered_map<uint64_t, uint32_t> ps_writes_color_every_path_cache_;
 
   // Temporary storage for memexport stream constants used in the draw.
   std::vector<draw_util::MemExportRange> memexport_ranges_;
@@ -3276,6 +3371,7 @@ class VulkanCommandProcessor final : public CommandProcessor {
   // permanent sync stalls.
   std::unordered_map<uint64_t, draw_cuts::UmaReadWatchState>
       uma_readback_read_watch_state_;
+  draw_cuts::UmaCpuReadDestinations uma_readback_cpu_read_destinations_;
   // Pending async UMA resolves waiting for submission retirement (#163).
   draw_cuts::PendingUmaReadbackQueue pending_uma_readbacks_;
   // True when the open submission recorded at least one pending UMA resolve

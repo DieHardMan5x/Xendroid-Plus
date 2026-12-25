@@ -12,6 +12,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <thread>
 
 namespace xe {
 
@@ -68,6 +69,12 @@ inline uint64_t ClockMulDiv64(uint64_t value, uint64_t num, uint64_t den) {
     return value;
   }
 #if defined(__SIZEOF_INT128__)
+  // One hardware division when the product fits in 64 bits, rather than the
+  // library's 128-bit one.
+  uint64_t prod64;
+  if (!__builtin_mul_overflow(value, num, &prod64)) {
+    return prod64 / den;
+  }
   const unsigned __int128 prod = static_cast<unsigned __int128>(value) *
                                  static_cast<unsigned __int128>(num);
   const unsigned __int128 quot = prod / static_cast<unsigned __int128>(den);
@@ -101,6 +108,111 @@ inline uint64_t ClockMulDiv64(uint64_t value, uint64_t num, uint64_t den) {
   return quot;
 #endif
 }
+
+// Guest tick count as a line over the host tick count, which every guest thread
+// reads without a lock:
+//
+//   guest = anchor.guest + (host - anchor.host) * numerator / denominator
+//
+// Only a change of the line itself (rate, hold, restored state) moves the
+// anchor. Advancing it at every read would drop the remainder of every
+// conversion, which slows the guest clock down as reads get more frequent, and
+// would count an interval twice when a thread is preempted between sampling the
+// host clock and storing its sample.
+class GuestTickLine {
+ public:
+  struct Anchor {
+    uint64_t host = 0;
+    uint64_t guest = 0;
+    uint64_t numerator = 1;
+    uint64_t denominator = 1;
+    bool held = false;
+
+    uint64_t GuestTicksAt(uint64_t host_now) const {
+      // A sample older than the anchor comes from a read that raced with its
+      // change, or from another clock source.
+      if (held || host_now <= host) {
+        return guest;
+      }
+      return guest + ClockMulDiv64(host_now - host, numerator, denominator);
+    }
+
+    void MoveTo(uint64_t host_now) {
+      guest = GuestTicksAt(host_now);
+      host = host_now;
+    }
+  };
+
+  explicit GuestTickLine(const Anchor& anchor) { StoreFields(anchor); }
+
+  // The host clock must be sampled before this call. With a sample taken after
+  // it, a thread could compute a time past the one another thread has held the
+  // clock at in between, and then see it go back.
+  Anchor Load() const {
+    while (true) {
+      const uint32_t sequence = sequence_.load(std::memory_order_acquire);
+      if (!(sequence & 1)) {
+        const Anchor anchor = LoadFields();
+        std::atomic_thread_fence(std::memory_order_acquire);
+        if (sequence_.load(std::memory_order_relaxed) == sequence) {
+          return anchor;
+        }
+      }
+      std::this_thread::yield();
+    }
+  }
+
+  // Exclusive access to the anchor, published at destruction. The caller
+  // serializes writers, and samples the host clock while this is alive: readers
+  // wait by then, so none computes a later time from the previous anchor.
+  class Writer {
+   public:
+    explicit Writer(GuestTickLine& line)
+        : anchor(line.LoadFields()), line_(line) {
+      line_.sequence_.fetch_add(1, std::memory_order_relaxed);
+      std::atomic_thread_fence(std::memory_order_seq_cst);
+    }
+    ~Writer() {
+      line_.StoreFields(anchor);
+      line_.sequence_.fetch_add(1, std::memory_order_release);
+    }
+    Writer(const Writer&) = delete;
+    Writer& operator=(const Writer&) = delete;
+
+    Anchor anchor;
+
+   private:
+    GuestTickLine& line_;
+  };
+
+ private:
+  Anchor LoadFields() const {
+    Anchor anchor;
+    anchor.host = host_.load(std::memory_order_relaxed);
+    anchor.guest = guest_.load(std::memory_order_relaxed);
+    anchor.numerator = numerator_.load(std::memory_order_relaxed);
+    anchor.denominator = denominator_.load(std::memory_order_relaxed);
+    anchor.held = held_.load(std::memory_order_relaxed);
+    return anchor;
+  }
+
+  void StoreFields(const Anchor& anchor) {
+    host_.store(anchor.host, std::memory_order_relaxed);
+    guest_.store(anchor.guest, std::memory_order_relaxed);
+    numerator_.store(anchor.numerator, std::memory_order_relaxed);
+    denominator_.store(anchor.denominator, std::memory_order_relaxed);
+    held_.store(anchor.held, std::memory_order_relaxed);
+  }
+
+  // On a cache line of its own: written a few times a session, read by every
+  // core on every guest time base read.
+  alignas(64) std::atomic<uint32_t> sequence_{0};
+  std::atomic<bool> held_{false};
+  std::atomic<uint64_t> host_{0};
+  std::atomic<uint64_t> guest_{0};
+  std::atomic<uint64_t> numerator_{1};
+  std::atomic<uint64_t> denominator_{1};
+};
 
 // Tracks active-guest wait slices for infinite host-wait deadlock tripwires
 // (XObject::Wait / XObject::WaitMultiple). Suppresses false-positive deadlock
@@ -203,7 +315,11 @@ class Clock {
   // and scaling.
   static uint64_t QueryGuestTickCount();
 
+#if XE_ARCH_AMD64
+  // The count as of the last QueryGuestTickCount by any thread, which x64 code
+  // compiled with --inline_loadclock reads instead of calling it.
   static uint64_t* GetGuestTickCountPointer();
+#endif
   // Queries the guest time, in FILETIME format, accounting for scaling.
   static uint64_t QueryGuestSystemTime();
   // Queries the milliseconds since the guest began, accounting for scaling.

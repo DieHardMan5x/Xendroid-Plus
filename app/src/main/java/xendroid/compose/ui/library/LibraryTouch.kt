@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -26,6 +27,7 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
@@ -51,13 +53,17 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import xendroid.compose.ui.design.xdBackdrop
 import xendroid.compose.R
+import xendroid.compose.compatibility.CompatStatus
 import xendroid.compose.data.Game
+import xendroid.compose.sessions.TitleActivity
 import xendroid.compose.ui.design.BBottomBar
 import xendroid.compose.ui.design.BRail
 import xendroid.compose.ui.design.GameCover
@@ -114,9 +120,11 @@ fun LibraryTouch(
     notices: @Composable () -> Unit,
     detail: @Composable (Game) -> Unit,
     area: XdArea = XdArea.GAMES,
+    /** The filtered games, null while a long library is still being ordered. */
+    shown: List<Game>? = rememberShown(data, filter, query),
 ) {
     val c = Xd.colors
-    val shown = remember(data, filter, query) { data.shown(filter, query) }
+    val visible = shown.orEmpty()
     val covers = remember { FocusRequester() }
     val pickedCover = remember { FocusRequester() }
     // The key of the chosen game's card while it is composed (it carries pickedCover).
@@ -125,32 +133,34 @@ fun LibraryTouch(
         val key = pickedKey
         when {
             key != null && gridState.layoutInfo.visibleItemsInfo.any { it.key == key } -> pickedCover
-            shown.isNotEmpty() -> covers
+            visible.isNotEmpty() -> covers
             else -> null
         }
     }) {
-        val portrait = maxHeight > maxWidth
+        val phone = XdLayout.phonePortrait(maxWidth.value, maxHeight.value)
+        // Upright, a tablet has the rail but not the width for the game's panel: a tap opens the game, as on a phone.
+        val beside = XdLayout.detailBeside(maxWidth.value, maxHeight.value)
         val main: @Composable (Modifier) -> Unit = { m ->
             Column(
                 m.windowInsetsPadding(
                     WindowInsets.safeDrawing.part(
                         top = true,
-                        bottom = !portrait,
-                        start = portrait,
-                        end = portrait,
+                        bottom = !phone,
+                        start = phone,
+                        end = !beside,
                     )
                 ).fillMaxHeight()
             ) {
                 Row(
                     Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(if (portrait) 6.dp else 8.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(if (phone) 6.dp else 8.dp),
                 ) {
                     XdSearchField(query, onQuery, stringResource(R.string.lib_search), Modifier.weight(1f))
-                    if (!portrait) XdSelect(LibrarySort.entries.map { it to sortText(it) }, data.sort, onSort)
+                    if (!phone) XdSelect(LibrarySort.entries.map { it to sortText(it) }, data.sort, onSort)
                     XdSegmented(
                         listOf(CoverDensity.SMALL to stringResource(R.string.xd_lib_density_s), CoverDensity.MEDIUM to stringResource(R.string.xd_lib_density_m),
                             CoverDensity.LARGE to stringResource(R.string.xd_lib_density_l)),
-                        density, onDensity, compact = portrait,
+                        density, onDensity, compact = phone,
                     )
                     XdIconButton(XdIcons.more, stringResource(R.string.lib_more), onMenu)
                 }
@@ -159,6 +169,8 @@ fun LibraryTouch(
                     XdChip(stringResource(R.string.xd_lib_all), filter == LibraryFilter.All, { onFilter(LibraryFilter.All) }, count = data.games.size)
                     XdChip(stringResource(R.string.lib_favorites), filter == LibraryFilter.Favorites, { onFilter(LibraryFilter.Favorites) },
                         count = data.count(LibraryFilter.Favorites), icon = XdIcons.star)
+                    if (data.showsOnline(filter)) XdChip(stringResource(R.string.xd_lib_online), filter == LibraryFilter.OnlineNow,
+                        { onFilter(LibraryFilter.OnlineNow) }, count = data.count(LibraryFilter.OnlineNow), icon = XdIcons.wifi)
                     for (col in data.collections) {
                         val f = LibraryFilter.Collection(col.name)
                         XdChip(col.name, filter == f, { onFilter(f) }, count = col.members.size)
@@ -170,12 +182,18 @@ fun LibraryTouch(
                             XdChip(formatLabel(fmt), filter == f, { onFilter(f) }, count = data.count(f))
                         }
                     }
-                    if (portrait) {
+                    if (data.compat.isNotEmpty() || filter is LibraryFilter.Compat) {
+                        XdChipSeparator()
+                        CompatSelect(filter, onFilter)
+                    }
+                    if (phone) {
                         XdChipSeparator()
                         XdSelect(LibrarySort.entries.map { it to sortText(it) }, data.sort, onSort)
                     }
                 }
-                if (shown.isEmpty()) {
+                if (shown == null) {
+                    Box(Modifier.weight(1f).fillMaxWidth())
+                } else if (shown.isEmpty()) {
                     XdEmpty(stringResource(R.string.lib_no_match)) {
                         XdLink(stringResource(R.string.lib_clear_search), { onQuery(""); onFilter(LibraryFilter.All) })
                     }
@@ -188,19 +206,22 @@ fun LibraryTouch(
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                         modifier = Modifier.weight(1f).fillMaxWidth().focusRequester(covers),
                     ) {
-                        items(shown, key = { it.stableId }) { game ->
-                            val picked = !portrait && game.stableId == selected?.stableId
+                        items(visible, key = { it.stableId }) { game ->
+                            val picked = beside && game.stableId == selected?.stableId
                             if (picked) DisposableEffect(game.stableId) {
                                 pickedKey = game.stableId
                                 // The cards are composed apart: the next pick may have come first.
                                 onDispose { if (pickedKey == game.stableId) pickedKey = null }
                             }
+                            // The card takes its own facts, not the whole library: a room count moving redraws one card.
                             LibraryCard(
-                                game, data, artOf(game), picked = picked, small = density == CoverDensity.SMALL,
+                                game, artOf(game), favorite = data.favorite(game), liveCount = data.liveCount(game),
+                                status = data.status(game), played = data.played(game), badge = data.badge(game),
+                                picked = picked, small = density == CoverDensity.SMALL,
                                 modifier = if (picked) Modifier.focusRequester(pickedCover) else Modifier,
-                                onClick = { if (portrait || game.stableId == selected?.stableId) onOpen(game) else onSelect(game) },
+                                onClick = { if (!beside || game.stableId == selected?.stableId) onOpen(game) else onSelect(game) },
                                 onLongClick = { onOpen(game) },
-                                onFocused = { if (!portrait) onSelect(game) },
+                                onFocused = { if (beside) onSelect(game) },
                                 onPad = { b ->
                                     when (b) {
                                         PadButton.Y -> { onFavorite(game); true }
@@ -214,8 +235,10 @@ fun LibraryTouch(
                 }
             }
         }
-        if (portrait) {
+        if (phone) {
             Column(Modifier.fillMaxSize()) { main(Modifier.weight(1f)); BBottomBar(area) }
+        } else if (!beside) {
+            Row(Modifier.fillMaxSize()) { BRail(area); main(Modifier.weight(1f)) }
         } else {
             val detailWidth = XdLayout.detailPanelWidthDp(maxWidth.value).dp
             Row(Modifier.fillMaxSize()) {
@@ -258,8 +281,12 @@ private val DPAD = setOf(FocusDirection.Up, FocusDirection.Down, FocusDirection.
 @Composable
 private fun LibraryCard(
     game: Game,
-    data: LibraryData,
     art: CoverArt,
+    favorite: Boolean,
+    liveCount: Int,
+    status: CompatStatus?,
+    played: TitleActivity?,
+    badge: LibraryBadge?,
     picked: Boolean,
     small: Boolean,
     onClick: () -> Unit,
@@ -271,12 +298,14 @@ private fun LibraryCard(
     val c = Xd.colors
     var focused by remember { mutableStateOf(false) }
     val radius = xdRound(c.coverRadius)
+    // The dot says the rating by colour alone: a screen reader gets the words.
+    val rating = compatShortText(status)
     Column(
         modifier
             .onFocusChanged { focused = it.isFocused; if (it.isFocused) onFocused() }
             .onPreviewKeyEvent { e -> padButtonOf(e)?.let(onPad) ?: false }
             .combinedClickable(onClick = onClick, onLongClick = onLongClick)
-            .semantics { contentDescription = game.name },
+            .semantics { contentDescription = game.name; stateDescription = rating },
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Box(
@@ -288,17 +317,42 @@ private fun LibraryCard(
                 }
             ).padding(if (focused || picked) 2.dp else 0.dp)
         ) {
-            GameCover(art.model, game.name, art.smart, favorite = data.favorite(game), discLabel = discBadge(game), liveCount = data.liveCount(game))
+            GameCover(art.model, game.name, art.smart, favorite = favorite, discLabel = discBadge(game), liveCount = liveCount)
         }
         Text(game.name, style = XdText.labelSm.copy(fontSize = if (small) 11.5.sp else 12.5.sp, lineHeight = 15.sp), color = c.fg,
             maxLines = 2, overflow = TextOverflow.Ellipsis)
         if (!small) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-            val status = data.status(game)
             XdDot(status.tone())
-            Text(listOfNotNull(compatShortText(status), playedAgo(data.played(game)) ?: stringResource(R.string.xd_lib_never)).joinToString(" · "),
+            Text(playedAgo(played) ?: stringResource(R.string.xd_lib_never), Modifier.weight(1f, fill = false),
                 style = XdText.tiny.copy(fontSize = 11.sp), color = c.fg3, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            BadgeIcon(badge)
         }
     }
+}
+
+/** The card's one icon: a recommended profile, or how many patches and plugins are on. */
+@Composable
+private fun BadgeIcon(badge: LibraryBadge?) {
+    val c = Xd.colors
+    when (badge) {
+        LibraryBadge.Recommended -> Icon(XdIcons.sliders, stringResource(R.string.xd_lib_badge_profile), Modifier.size(12.dp), tint = c.acc)
+        is LibraryBadge.Active -> {
+            val spoken = stringResource(R.string.xd_lib_badge_active_cd, badge.count)
+            Text(stringResource(R.string.xd_lib_badge_active, badge.count), Modifier.semantics { contentDescription = spoken },
+                style = XdText.tiny.copy(fontSize = 11.sp, fontWeight = FontWeight.Bold), color = c.fg2, maxLines = 1)
+        }
+        null -> Unit
+    }
+}
+
+/** One compatibility rating as a filter; "any" goes back to everything. */
+@Composable
+internal fun CompatSelect(filter: LibraryFilter, onFilter: (LibraryFilter) -> Unit) {
+    val options = buildList<Pair<LibraryFilter, String>> {
+        add(LibraryFilter.All to stringResource(R.string.xd_lib_any_compat))
+        for (tier in CompatStatus.entries.reversed()) add(LibraryFilter.Compat(tier) to compatShortText(tier))
+    }
+    XdSelect(options, filter as? LibraryFilter.Compat ?: LibraryFilter.All, onFilter)
 }
 
 /**
@@ -372,4 +426,7 @@ fun sortText(sort: LibrarySort): String = when (sort) {
     LibrarySort.NAME_DESC -> stringResource(R.string.lib_sort_name_desc)
     LibrarySort.FORMAT -> stringResource(R.string.lib_sort_format)
     LibrarySort.RECENT -> stringResource(R.string.lib_sort_recent)
+    LibrarySort.MOST_PLAYED -> stringResource(R.string.xd_lib_sort_most)
+    LibrarySort.ONLINE_ROOMS -> stringResource(R.string.xd_lib_sort_online)
+    LibrarySort.COMPATIBILITY -> stringResource(R.string.xd_lib_sort_compat)
 }

@@ -61,6 +61,10 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -70,7 +74,6 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import coil.transform.Transformation
-import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -81,14 +84,19 @@ import xendroid.compose.data.CoverStore
 import xendroid.compose.data.Game
 import xendroid.compose.data.SteamGridDb
 import xendroid.compose.gamepad.NavRepeat
+import xendroid.compose.ui.design.FitRow
 import xendroid.compose.ui.design.InputMode
 import xendroid.compose.ui.design.LocalInputMode
 import xendroid.compose.ui.design.LocalSwapConfirm
 import xendroid.compose.ui.design.LocalXdToast
+import xendroid.compose.ui.design.MetroSheetFoot
 import xendroid.compose.ui.design.PadButton
 import xendroid.compose.ui.design.XdIcons
+import xendroid.compose.ui.design.hintRank
 import xendroid.compose.ui.design.padButtonOf
 import xendroid.compose.ui.library.CoverArt
+
+private val ArtIconGrey = Color(0xFF7D8280)
 
 /** Where the game art screen looks: two places online, or the player's own files. */
 private enum class ArtSource(val label: Int, val icon: ImageVector) {
@@ -472,13 +480,11 @@ private fun ArtBand(m: X360Metrics, title: String, subtitle: String) {
     }
 }
 
-private fun Modifier.tap(onClick: () -> Unit): Modifier = pointerInput(onClick) { detectTapGestures { onClick() } }
-
 /** A bumper as the console draws it: a grey pill. */
 @Composable
 private fun PadBumper(m: X360Metrics, text: String, onClick: () -> Unit) {
     Box(
-        Modifier.height(m.px(28f)).clip(RoundedCornerShape(m.px(7f))).background(Color(0xFF8A8F8D)).tap(onClick)
+        Modifier.height(m.px(28f)).clip(RoundedCornerShape(m.px(7f))).background(BumperGrey).x360Tap(tap = onClick)
             .padding(horizontal = m.px(10f)),
         contentAlignment = Alignment.Center,
     ) { Text(text, style = x360Style(m.px(15f).coerceAtLeast(10.dp), FontWeight.SemiBold), color = Color.White, maxLines = 1) }
@@ -494,12 +500,13 @@ private fun SourceTab(m: X360Metrics, source: ArtSource, selected: Boolean, onRo
                 if (selected && onRow) m.px(3f).coerceAtLeast(2.dp) else 1.dp,
                 if (selected && onRow) Color.White else if (selected) X360Colors.greenDeep else Color(0x26000000),
             )
-            .tap(onClick)
+            .semantics { this.selected = selected; role = Role.Tab }
+            .x360Tap(tap = onClick)
             .padding(horizontal = m.px(4f)),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        Icon(source.icon, null, Modifier.size(m.px(24f)), tint = if (selected) Color.White else Color(0xFF7D8280))
+        Icon(source.icon, null, Modifier.size(m.px(24f)), tint = if (selected) Color.White else ArtIconGrey)
         Text(
             stringResource(source.label), style = x360Style(m.px(15f).coerceAtLeast(10.dp), if (selected) FontWeight.SemiBold else FontWeight.Normal),
             color = if (selected) Color.White else X360Colors.inkSoft, maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -510,7 +517,7 @@ private fun SourceTab(m: X360Metrics, source: ArtSource, selected: Boolean, onRo
 
 /** One of the game's pictures: what it is now (or an empty frame), its name along the foot, and where it is used under it; a green frame while the pad is on it. */
 @Composable
-private fun PictureSlot(
+internal fun PictureSlot(
     m: X360Metrics,
     focused: Boolean,
     label: String,
@@ -528,19 +535,19 @@ private fun PictureSlot(
         Box(
             Modifier.fillMaxWidth().height(height)
                 .graphicsLayer { scaleX = grow; scaleY = grow }
-                .background(Color(0xFFD5D9D8))
+                .background(MetroSheetFoot)
                 .border(
                     if (focused) m.px(4f).coerceAtLeast(2.dp) else 1.dp,
                     if (focused) X360Colors.green else Color(0x30000000),
                 )
-                .tap(onTap),
+                .x360Tap(tap = onTap),
         ) {
             if (image != null) {
                 AsyncImage(image, null, Modifier.fillMaxSize(), contentScale = fill)
             } else {
                 Icon(
                     icon, null, Modifier.align(Alignment.Center).padding(bottom = m.px(26f)).size(m.px(46f)),
-                    tint = Color(0xFF7D8280),
+                    tint = ArtIconGrey,
                 )
             }
             if (image != null) {
@@ -550,13 +557,13 @@ private fun PictureSlot(
                     Modifier.align(Alignment.TopStart).padding(m.px(8f))
                         .clip(RoundedCornerShape(m.px(13f)))
                         .background(Color.White.copy(alpha = 0.92f))
-                        .tap(onClear)
+                        .x360Tap(tap = onClear)
                         .padding(horizontal = m.px(8f), vertical = m.px(4f)),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(m.px(5f)),
                 ) {
                     if (controllerMode) Text("X", style = x360Style(m.px(14f).coerceAtLeast(10.dp), FontWeight.SemiBold), color = Color(0xFF2F63B8))
-                    Icon(XdIcons.trash, null, Modifier.size(m.px(15f)), tint = Color(0xFFC1372F))
+                    Icon(XdIcons.trash, stringResource(R.string.x360_art_clear) + " · " + label, Modifier.size(m.px(15f)), tint = Color(0xFFC1372F))
                 }
             }
             Text(
@@ -588,12 +595,12 @@ private fun KeyField(m: X360Metrics, value: String, reveal: Boolean, focused: Bo
                 if (focused) m.px(3f).coerceAtLeast(2.dp) else 1.dp,
                 if (focused) X360Colors.green else Color(0x30000000),
             )
-            .tap(onOpen)
+            .x360Tap(tap = onOpen)
             .padding(start = m.px(12f), end = m.px(6f)),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(m.px(10f)),
     ) {
-        Icon(XdIcons.key, null, Modifier.size(m.px(20f)), tint = Color(0xFF7D8280))
+        Icon(XdIcons.key, null, Modifier.size(m.px(20f)), tint = ArtIconGrey)
         Text(
             when {
                 value.isEmpty() -> stringResource(R.string.x360_art_key_empty)
@@ -604,7 +611,7 @@ private fun KeyField(m: X360Metrics, value: String, reveal: Boolean, focused: Bo
             color = if (value.isEmpty()) X360Colors.inkSoft else X360Colors.ink,
             maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
         )
-        Box(Modifier.size(m.px(36f)).tap(onToggle), contentAlignment = Alignment.Center) {
+        Box(Modifier.size(m.px(36f)).x360Tap(tap = onToggle), contentAlignment = Alignment.Center) {
             Icon(
                 if (reveal) XdIcons.eyeOff else XdIcons.eye,
                 stringResource(if (reveal) R.string.x360_art_key_hide else R.string.x360_art_key_show),
@@ -625,20 +632,18 @@ private fun ArtLegend(
     extra: Triple<String, String, () -> Unit>? = null,
     onSource: (() -> Unit)? = null,
 ) {
-    Row(
-        Modifier.fillMaxWidth().padding(top = m.px(12f)).padding(horizontal = m.px(6f), vertical = m.px(4f)),
-        horizontalArrangement = Arrangement.spacedBy(m.px(26f)), verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(Modifier.tap(onSelect)) { GuideHint(m, if (swap) "B" else "A", stringResource(R.string.x360_select)) }
-        Box(Modifier.tap(onBack)) { GuideHint(m, if (swap) "A" else "B", stringResource(R.string.x360_back)) }
-        if (onClear != null) Box(Modifier.tap(onClear)) { GuideHint(m, "X", stringResource(R.string.x360_art_clear)) }
-        if (extra != null) Box(Modifier.tap(extra.third)) { GuideHint(m, extra.first, extra.second) }
+    val shown = listOfNotNull("A", "B", if (onClear != null) "X" else null, extra?.first, if (onSource != null) "LB/RB" else null)
+    FitRow(shown.map(::hintRank), m.px(26f), Modifier.fillMaxWidth().padding(top = m.px(12f)).padding(horizontal = m.px(6f), vertical = m.px(4f))) {
+        Box(Modifier.x360Tap(tap = onSelect)) { GuideHint(m, if (swap) "B" else "A", stringResource(R.string.x360_select)) }
+        Box(Modifier.x360Tap(tap = onBack)) { GuideHint(m, if (swap) "A" else "B", stringResource(R.string.x360_back)) }
+        if (onClear != null) Box(Modifier.x360Tap(tap = onClear)) { GuideHint(m, "X", stringResource(R.string.x360_art_clear)) }
+        if (extra != null) Box(Modifier.x360Tap(tap = extra.third)) { GuideHint(m, extra.first, extra.second) }
         if (onSource != null) Row(
-            Modifier.tap(onSource),
+            Modifier.x360Tap(tap = onSource),
             horizontalArrangement = Arrangement.spacedBy(m.px(6f)), verticalAlignment = Alignment.CenterVertically,
         ) {
             for (bumper in listOf("LB", "RB")) Box(
-                Modifier.height(m.px(24f)).clip(RoundedCornerShape(m.px(7f))).background(Color(0xFF8A8F8D)).padding(horizontal = m.px(8f)),
+                Modifier.height(m.px(24f)).clip(RoundedCornerShape(m.px(7f))).background(BumperGrey).padding(horizontal = m.px(8f)),
                 contentAlignment = Alignment.Center,
             ) { Text(bumper, style = x360Style(m.px(14f).coerceAtLeast(10.dp), FontWeight.SemiBold), color = Color.White, maxLines = 1) }
             Text(stringResource(R.string.x360_art_source).capitalized(), style = x360Style(m.px(18f).coerceAtLeast(11.dp)), color = Color.White, maxLines = 1)
@@ -874,7 +879,7 @@ private fun ChoiceCard(
             .graphicsLayer { scaleX = grow; scaleY = grow }
             .background(Color.White)
             .border(if (focused) m.px(4f).coerceAtLeast(2.dp) else 1.dp, if (focused) X360Colors.green else Color(0x26000000))
-            .tap(onTap)
+            .x360Tap(tap = onTap)
             .padding(m.px(6f)),
     ) {
         Box(Modifier.size(imgW, imgH).background(Color(0xFF9EA3A2))) {

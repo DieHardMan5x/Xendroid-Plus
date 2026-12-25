@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -59,6 +60,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -66,6 +68,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import xendroid.compose.R
@@ -81,6 +84,9 @@ import xendroid.compose.ui.design.Xd
 import xendroid.compose.ui.design.XdArea
 import xendroid.compose.ui.design.XdButton
 import xendroid.compose.ui.design.XdButtonKind
+import xendroid.compose.ui.design.XdChip
+import xendroid.compose.ui.design.XdChipRow
+import xendroid.compose.ui.design.XdSelect
 import xendroid.compose.ui.design.XdEmpty
 import xendroid.compose.ui.design.XdHint
 import xendroid.compose.ui.design.XdIconButton
@@ -89,6 +95,7 @@ import xendroid.compose.ui.design.XdMotion
 import xendroid.compose.ui.design.XdSearchField
 import xendroid.compose.ui.design.XdSheet
 import xendroid.compose.ui.design.XdStatusPill
+import xendroid.compose.ui.design.XdLayout
 import xendroid.compose.ui.design.XdText
 import xendroid.compose.ui.design.GameCover
 import xendroid.compose.ui.design.focusRing
@@ -98,9 +105,18 @@ import xendroid.compose.ui.design.rememberReducedMotion
 import kotlin.math.abs
 import xendroid.compose.ui.design.xdRound
 
-/** The controller tabs: recents, favourites, everything, then each collection. */
-fun controllerTabs(data: LibraryData): List<LibraryFilter> =
-    listOf(LibraryFilter.Recent, LibraryFilter.Favorites, LibraryFilter.All) + data.collections.map { LibraryFilter.Collection(it.name) }
+/**
+ * The controller tabs: recents, favourites, everything, "online" while there are rooms, then each
+ * collection. A format or rating picked in the search sheet ([current]) gets a tab of its own.
+ */
+fun controllerTabs(data: LibraryData, current: LibraryFilter = LibraryFilter.All): List<LibraryFilter> = buildList {
+    add(LibraryFilter.Recent)
+    add(LibraryFilter.Favorites)
+    add(LibraryFilter.All)
+    if (data.showsOnline(current)) add(LibraryFilter.OnlineNow)
+    addAll(data.collections.map { LibraryFilter.Collection(it.name) })
+    if (current is LibraryFilter.Format || current is LibraryFilter.Compat) add(current)
+}
 
 @Composable
 private fun tabTitle(f: LibraryFilter): String = when (f) {
@@ -109,6 +125,8 @@ private fun tabTitle(f: LibraryFilter): String = when (f) {
     LibraryFilter.All -> stringResource(R.string.xd_lib_all)
     is LibraryFilter.Collection -> f.name
     is LibraryFilter.Format -> formatLabel(f.format)
+    LibraryFilter.OnlineNow -> stringResource(R.string.xd_lib_online)
+    is LibraryFilter.Compat -> compatShortText(f.tier)
 }
 
 /**
@@ -133,12 +151,11 @@ fun LibraryController(
     gamertag: String?,
     preparing: Boolean,
     onMenu: (() -> Unit)? = null,
+    onSort: (LibrarySort) -> Unit = {},
 ) {
-    val tabs = controllerTabs(data)
+    val tabs = controllerTabs(data, tab)
     val current = tabs.firstOrNull { it == tab } ?: LibraryFilter.All
-    val games = remember(data, current) {
-        data.shown(current, "").let { if (current == LibraryFilter.All) data.sorted(it, LibrarySort.NAME_ASC) else it }
-    }
+    val games = rememberShown(data, current, "").orEmpty()
     val index = games.indexOfFirst { it.stableId == focusedId }.coerceAtLeast(0)
     val game = games.getOrNull(index)
     val art = game?.let(artOf)
@@ -180,6 +197,7 @@ fun LibraryController(
         ) { openGuide ->
             BoxWithConstraints(Modifier.fillMaxSize()) {
                 val portrait = maxHeight > maxWidth
+                val phone = XdLayout.phonePortrait(maxWidth.value, maxHeight.value)
                 Column(Modifier.fillMaxSize()) {
                     val tabScroll = rememberScrollState()
                     val guideDesc = stringResource(R.string.xd_hint_menu)
@@ -209,17 +227,44 @@ fun LibraryController(
                             Box(Modifier.size(28.dp).clip(CircleShape).background(c.s3), contentAlignment = Alignment.Center) {
                                 Icon(XdIcons.user, null, Modifier.size(16.dp), tint = c.fg2)
                             }
-                            if (!portrait) Text(gamertag ?: nav.gamertag.orEmpty(), style = XdText.labelSm, color = c.fg2, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            if (!phone) Text(gamertag ?: nav.gamertag.orEmpty(), style = XdText.labelSm, color = c.fg2, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
-                    Column(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.Center) {
+                    BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
                         if (games.isEmpty()) {
-                            XdEmpty(stringResource(R.string.xd_lib_empty_tab))
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                XdEmpty(stringResource(R.string.xd_lib_empty_tab))
+                            }
                         } else {
-                            Carousel(games, index, artOf, data, portrait, carousel,
-                                onIndex = { onFocusedId(games[it].stableId) },
-                                onPlay = onPlay, onOpen = onOpen)
-                            if (game != null) GameInfo(game, data, lastSession(game), patches(game), portrait, preparing, onPlay, onOpen)
+                            // Landscape has little height between the tabs and the hints, so on a wide
+                            // screen the game's information sits beside the cover instead of under it.
+                            val beside = !portrait && maxWidth >= 600.dp
+                            if (beside) {
+                                val carouselHeight = (maxHeight - 8.dp).coerceIn(140.dp, 254.dp)
+                                Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
+                                    Carousel(games, index, artOf, data, portrait, carousel, carouselHeight,
+                                        onIndex = { onFocusedId(games[it].stableId) },
+                                        onPlay = onPlay, onOpen = onOpen, modifier = Modifier.weight(0.5f))
+                                    if (game != null) GameInfo(game, data, lastSession(game), patches(game), portrait, preparing, onPlay, onOpen,
+                                        modifier = Modifier.weight(0.5f), stacked = true)
+                                }
+                            } else {
+                                // Narrow landscape: shrink the carousel to what the information leaves.
+                                val density = LocalDensity.current
+                                var infoHeightPx by remember { mutableStateOf(0) }
+                                val infoHeight = with(density) { infoHeightPx.toDp() }
+                                val carouselHeight = if (portrait) 350.dp
+                                else (maxHeight - infoHeight - 8.dp).coerceIn(140.dp, 254.dp)
+                                Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center) {
+                                    Carousel(games, index, artOf, data, portrait, carousel, carouselHeight,
+                                        onIndex = { onFocusedId(games[it].stableId) },
+                                        onPlay = onPlay, onOpen = onOpen, modifier = Modifier.fillMaxWidth())
+                                    if (game != null) GameInfo(game, data, lastSession(game), patches(game), portrait, preparing, onPlay, onOpen,
+                                        // Its natural height, not what the carousel leaves this pass.
+                                        modifier = Modifier.wrapContentHeight(Alignment.Top, unbounded = true)
+                                            .onSizeChanged { infoHeightPx = it.height })
+                                }
+                            }
                         }
                     }
                 }
@@ -227,9 +272,9 @@ fun LibraryController(
         }
     }
     LaunchedEffect(current, games.isNotEmpty()) { if (games.isNotEmpty()) runCatching { carousel.requestFocus() } }
-    if (searching) SearchSheet(data, artOf, onDismiss = { searching = false }) { g ->
+    if (searching) SearchSheet(data, artOf, onDismiss = { searching = false }, onTab = onTab, onSort = onSort) { g, filter ->
         searching = false
-        onTab(LibraryFilter.All)
+        onTab(filter)
         onFocusedId(g.stableId)
     }
 }
@@ -268,14 +313,17 @@ private fun Carousel(
     data: LibraryData,
     portrait: Boolean,
     focusRequester: FocusRequester,
+    height: Dp,
     onIndex: (Int) -> Unit,
     onPlay: (Game) -> Unit,
     onOpen: (Game) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val c = Xd.colors
     val reduced = rememberReducedMotion()
-    val itemW = if (portrait) 240.dp else 178.dp
-    val step = itemW - (if (portrait) 72.dp else 44.dp)
+    // The cover is 3:4; keep the card inside the carousel when landscape has to make it shorter.
+    val itemW = if (portrait) 240.dp else ((height - 16.dp) * 0.75f).coerceIn(96.dp, 178.dp)
+    val step = if (portrait) itemW - 72.dp else itemW * (134f / 178f)
     val animated by animateFloatAsState(
         index.toFloat(),
         animationSpec = if (reduced) snap() else tween(XdMotion.CAROUSEL_MS),
@@ -285,7 +333,7 @@ private fun Carousel(
     var focused by remember { mutableStateOf(false) }
     val stepPx = with(LocalDensity.current) { step.toPx() }
     Box(
-        Modifier.fillMaxWidth().height(if (portrait) 350.dp else 254.dp)
+        modifier.height(height)
             .focusRequester(focusRequester)
             .onFocusChanged { focused = it.isFocused }
             .onPreviewKeyEvent { e ->
@@ -351,6 +399,8 @@ private fun GameInfo(
     preparing: Boolean,
     onPlay: (Game) -> Unit,
     onOpen: (Game) -> Unit,
+    modifier: Modifier = Modifier,
+    stacked: Boolean = portrait,
 ) {
     val c = Xd.colors
     val played = data.played(game)
@@ -367,8 +417,9 @@ private fun GameInfo(
             }
         }
     }
-    if (portrait) {
-        Column(Modifier.fillMaxWidth().padding(start = 22.dp, end = 22.dp, top = 14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    if (stacked) {
+        Column(modifier.fillMaxWidth().padding(start = if (portrait) 22.dp else 12.dp, end = 24.dp, top = if (portrait) 14.dp else 0.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)) {
             content()
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 XdButton(stringResource(R.string.lib_play), { onPlay(game) }, kind = XdButtonKind.PRIMARY, icon = XdIcons.play, enabled = !preparing, modifier = Modifier.weight(1f))
@@ -376,7 +427,7 @@ private fun GameInfo(
             }
         }
     } else {
-        Row(Modifier.fillMaxWidth().heightIn(min = 58.dp).padding(start = 24.dp, end = 24.dp, top = 4.dp),
+        Row(modifier.fillMaxWidth().heightIn(min = 58.dp).padding(start = 24.dp, end = 24.dp, top = 4.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(18.dp)) {
             Box(Modifier.weight(1f)) { content() }
             XdButton(stringResource(R.string.lib_play), { onPlay(game) }, kind = XdButtonKind.PRIMARY, icon = XdIcons.play, enabled = !preparing)
@@ -385,18 +436,40 @@ private fun GameInfo(
     }
 }
 
+/** Search, filter and order in one sheet; a filter or order picked here is applied to the library at once. */
 @Composable
-private fun SearchSheet(data: LibraryData, artOf: (Game) -> CoverArt, onDismiss: () -> Unit, onPick: (Game) -> Unit) {
+private fun SearchSheet(
+    data: LibraryData,
+    artOf: (Game) -> CoverArt,
+    onDismiss: () -> Unit,
+    onTab: (LibraryFilter) -> Unit,
+    onSort: (LibrarySort) -> Unit,
+    onPick: (Game, LibraryFilter) -> Unit,
+) {
     var query by remember { mutableStateOf("") }
-    val shown = remember(data, query) { data.shown(LibraryFilter.All, query) }
+    var filter by remember { mutableStateOf<LibraryFilter>(LibraryFilter.All) }
+    val shown = rememberShown(data, filter, query)
+    val apply: (LibraryFilter) -> Unit = { filter = it; onTab(it) }
     XdSheet(onDismiss = onDismiss, title = stringResource(R.string.xd_lib_search_title), wide = true) {
         XdSearchField(query, { query = it }, stringResource(R.string.lib_search), Modifier.fillMaxWidth())
-        if (shown.isEmpty()) XdEmpty(stringResource(R.string.lib_no_match))
+        XdChipRow {
+            XdChip(stringResource(R.string.xd_lib_all), filter == LibraryFilter.All, { apply(LibraryFilter.All) })
+            XdChip(stringResource(R.string.lib_favorites), filter == LibraryFilter.Favorites, { apply(LibraryFilter.Favorites) })
+            if (data.showsOnline(filter)) XdChip(stringResource(R.string.xd_lib_online), filter == LibraryFilter.OnlineNow,
+                { apply(LibraryFilter.OnlineNow) })
+            if (data.formats.size > 1) for (fmt in data.formats) {
+                XdChip(formatLabel(fmt), filter == LibraryFilter.Format(fmt), { apply(LibraryFilter.Format(fmt)) })
+            }
+            if (data.compat.isNotEmpty()) CompatSelect(filter, apply)
+            XdSelect(LibrarySort.entries.map { it to sortText(it) }, data.sort, onSort)
+        }
+        if (shown == null) Unit
+        else if (shown.isEmpty()) XdEmpty(stringResource(R.string.lib_no_match))
         else LazyVerticalGrid(GridCells.Adaptive(86.dp), Modifier.fillMaxWidth().heightIn(max = 420.dp),
             contentPadding = PaddingValues(0.dp), verticalArrangement = Arrangement.spacedBy(12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             items(shown, key = { it.stableId }) { g ->
                 val art = artOf(g)
-                Column(Modifier.clip(xdRound(8.dp)).clickable { onPick(g) }, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Column(Modifier.clip(xdRound(8.dp)).clickable { onPick(g, filter) }, verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     GameCover(art.model, g.name, art.smart, favorite = data.favorite(g), liveCount = data.liveCount(g))
                     Text(g.name, style = XdText.tiny.copy(fontSize = 11.5.sp), color = Xd.colors.fg, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }

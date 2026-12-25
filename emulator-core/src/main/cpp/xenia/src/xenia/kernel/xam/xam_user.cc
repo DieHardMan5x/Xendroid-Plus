@@ -16,6 +16,7 @@
 #include "xenia/kernel/XLiveAPI.h"
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/util/shim_utils.h"
+#include "xenia/kernel/xam/gamerpic_tile.h"
 #include "xenia/kernel/xam/user_profile.h"
 #include "xenia/kernel/xam/user_settings.h"
 #include "xenia/kernel/xam/user_signin_util.h"
@@ -1281,19 +1282,19 @@ dword_result_t XamParseGamerTileKey_entry(pointer_t<X_USER_DATA> key_ptr,
     return X_ERROR_SUCCESS;
   }
 
-  const GamerPictureKey* gamer_picture_key =
-      reinterpret_cast<const GamerPictureKey*>(tile_key.data());
+  const GamerTileIds ids = ParseGamerTileKey(
+      std::u16string_view(tile_key_data.data(), tile_key_data.size()));
 
   if (title_id_ptr) {
-    *title_id_ptr = gamer_picture_key->GetTitleId();
+    *title_id_ptr = ids[0];
   }
 
   if (big_tile_id_ptr) {
-    *big_tile_id_ptr = gamer_picture_key->GetBigTileId();
+    *big_tile_id_ptr = ids[1];
   }
 
   if (small_tile_id_ptr) {
-    *small_tile_id_ptr = gamer_picture_key->GetSmallTileId();
+    *small_tile_id_ptr = ids[2];
   }
 
   if (title_id_ptr) {
@@ -1306,11 +1307,39 @@ dword_result_t XamParseGamerTileKey_entry(pointer_t<X_USER_DATA> key_ptr,
 }
 DECLARE_XAM_EXPORT1(XamParseGamerTileKey, kUserProfiles, kImplemented);
 
+// The gamer picture |image_id| of |title_id| of a signed-in profile.
+static std::span<const uint8_t> GetGamerPictureByImageId(uint32_t title_id,
+                                                         uint64_t image_id) {
+  auto* const xam_state = kernel_state()->xam_state();
+  return FindGamerPictureByImageId(
+      title_id, image_id, XUserMaxUserCount,
+      [xam_state](uint32_t slot) -> std::optional<std::u16string> {
+        UserProfile* const user = xam_state->GetUserProfile(slot);
+        if (!user) {
+          return std::nullopt;
+        }
+        const auto setting = xam_state->user_tracker()->GetSetting(
+            user, kDashboardID,
+            static_cast<uint32_t>(
+                UserSettingId::XPROFILE_GAMERCARD_PICTURE_KEY));
+        if (!setting) {
+          return std::nullopt;
+        }
+        const auto data = setting->get_host_data();
+        const auto* const key = std::get_if<std::u16string>(&data);
+        return key ? std::make_optional(*key) : std::nullopt;
+      },
+      [xam_state](uint32_t slot, bool small) {
+        return xam_state->GetUserProfile(slot)->GetProfileIcon(
+            small ? XTileType::kGamerTileSmall : XTileType::kGamerTile);
+      });
+}
+
 dword_result_t XamReadTileToTextureEx_entry(
     dword_t tile_type, dword_t title_id, qword_t tile_id, dword_t user_index,
     dword_t fsmall, pointer_t<X_USER_DATA> key_ptr, lpvoid_t buffer_ptr,
     dword_t stride, dword_t tile_height, dword_t overlapped_ptr) {
-  if (!buffer_ptr) {
+  if (!buffer_ptr || stride > kMaxGamerTileStride) {
     return X_ERROR_INVALID_PARAMETER;
   }
 
@@ -1333,14 +1362,24 @@ dword_result_t XamReadTileToTextureEx_entry(
 
     std::vector<uint8_t> gamerpic_icon = {};
 
+    // Read by image ID, the picture belongs to no user in particular.
+    const bool by_image_id =
+        !key_ptr && xtile_type == XTileType::kGamerTileByImageId;
+    if (by_image_id) {
+      const auto picture = GetGamerPictureByImageId(title_id, tile_id);
+      gamerpic_icon.assign(picture.begin(), picture.end());
+    }
+
     // 5454084E
-    if (user_index == -1) {
+    if (user_index == -1 && !by_image_id) {
       extended_error = X_E_NO_SUCH_USER;
       return X_ERROR_FUNCTION_FAILED;
     }
 
     // Local user
-    if (user_index < XUserMaxUserCount) {
+    if (!gamerpic_icon.empty()) {
+      // Found above.
+    } else if (user_index < XUserMaxUserCount) {
       auto user = kernel_state()->xam_state()->GetUserProfile(user_index);
       if (!user) {
         // 5841091E expects failure
@@ -1370,7 +1409,7 @@ dword_result_t XamReadTileToTextureEx_entry(
       } else {
         // Profile does not have a gamerpic.
       }
-    } else if (user_index == XUserIndexNone) {
+    } else if (user_index == XUserIndexNone || by_image_id) {
       // Remote user
 
       xe::be<uint32_t> title_id_ = 0;
@@ -1414,10 +1453,17 @@ dword_result_t XamReadTileToTextureEx_entry(
       }
     }
 
-    std::fill_n(reinterpret_cast<uint8_t*>(buffer_ptr.host_address()),
-                buffer_size, 0);
+    int width = 0, height = 0, channels = 0;
+    unsigned char* const imageData =
+        gamerpic_icon.empty()
+            ? nullptr
+            : stbi_load_from_memory(
+                  gamerpic_icon.data(),
+                  static_cast<int>(gamerpic_icon.size()), &width, &height,
+                  &channels, STBI_rgb_alpha);
 
-    if (gamerpic_icon.empty()) {
+    // No picture, or one that doesn't decode.
+    if (!imageData) {
       std::span<uint8_t> black_texture = std::span<uint8_t>(
           reinterpret_cast<uint8_t*>(buffer_ptr.host_address()), buffer_size);
 
@@ -1429,40 +1475,10 @@ dword_result_t XamReadTileToTextureEx_entry(
       return X_ERROR_SUCCESS;
     }
 
-    int width, height, channels;
-    unsigned char* imageData = stbi_load_from_memory(
-        gamerpic_icon.data(), static_cast<int>(gamerpic_icon.size()), &width,
-        &height, &channels, STBI_rgb_alpha);
-
-    const size_t icon_dimmension_size = size_t(width) * size_t(height);
-
-    // Efficent RGBA -> ARGB conversion:
-    // This moves R,G,B left by 8 bits and places A into the low byte.
-    uint32_t* pixels = reinterpret_cast<uint32_t*>(imageData);
-
-    for (size_t i = 0; i < icon_dimmension_size; i++) {
-      uint32_t pixel = pixels[i];
-      pixels[i] = ((pixel & 0x00FFFFFFu) << 8) | (pixel >> 24);
-    }
-
-    const size_t row_size_bytes = width * sizeof(uint32_t);
-    std::vector<uint8_t> final_tile(buffer_size, 0);
-
-    /*
-     Process image rows to include stride padding
-
-     Row (32px) = 128 Bytes
-     Stride = 256 Bytes
-     Padding Bytes = Stride - Row
-    */
-    for (int y = 0; y < height; ++y) {
-      const unsigned char* src_row_start = &imageData[y * row_size_bytes];
-      uint8_t* dest_row_start = final_tile.data() + (y * stride);
-
-      memcpy(dest_row_start, src_row_start, row_size_bytes);
-    }
-
-    memcpy(buffer_ptr, final_tile.data(), buffer_size);
+    WriteGamerTileTexture(
+        imageData, width, height,
+        reinterpret_cast<uint8_t*>(buffer_ptr.host_address()), stride,
+        valid_tile_height);
 
     stbi_image_free(imageData);
 

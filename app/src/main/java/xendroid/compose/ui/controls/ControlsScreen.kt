@@ -330,7 +330,7 @@ private fun Slot(index: Int, pad: TestedDevice?, rumble: PadRumbleState, options
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        Text("P${index + 1}", style = XdText.monoNum, color = if (pad != null || touchP1) c.acc else c.fg3)
+        Text("P${index + 1}", style = XdText.monoNum, color = if (pad != null || touchP1) c.accText else c.fg3)
         val name = when {
             pad != null -> pad.name
             touchP1 -> stringResource(R.string.xd_ctl_slot_touch)
@@ -393,7 +393,7 @@ private fun Pads(devices: InputDevicesNow, rumble: PadRumbleState, options: Cont
             XdCard(Modifier.fillMaxWidth()) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Icon(XdIcons.gamepad, null, Modifier.size(18.dp), tint = c.fg3)
-                    Text(slot?.let { "P${it + 1}" } ?: "—", style = XdText.monoNum, color = c.acc)
+                    Text(slot?.let { "P${it + 1}" } ?: "—", style = XdText.monoNum, color = c.accText)
                     Text(pad.name, style = XdText.label, color = c.fg, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                 }
                 XdKv(listOf(

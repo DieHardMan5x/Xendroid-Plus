@@ -26,9 +26,7 @@
     <string name="xd_pf_trash_empty">The trash is empty.</string>
     <string name="xd_pf_trash_note">Everything stays in this device\'s trash until you remove it for good, and can be restored with its saves.</string>
     <string name="xd_pf_form_note">1 to 15 letters or digits, starting with a letter. This profile\'s language and region apply in the games it signs into.</string>
-    <string name="xd_pf_avatar_new">New avatar chosen</string>
     <string name="xd_pf_saves_of">Saves of %1$s</string>
-    <string name="xd_pf_busy">Working…</string>
     <string name="xd_sv_sec_here">On this device</string>
     <string name="xd_sv_here_title">Saves on this device</string>
     <string name="xd_sv_sec_sync">Sync</string>
@@ -51,8 +49,6 @@
     <string name="xd_sv_restore_ellipsis">Restore…</string>
     <string name="xd_sv_restore_from">Restore saves of %1$s?</string>
     <string name="xd_sv_folder_chosen">Folder chosen.</string>
-    <string name="xd_sv_kb">%1$s KB</string>
-    <string name="xd_playas_sub">%1$s · who signs in at this launch</string>
     <plurals name="xd_pf_count">
         <item quantity="one">%1$d profile</item>
         <item quantity="other">%1$d profiles</item>
@@ -74,4 +70,8 @@
         <item quantity="other">%1$d profiles with saves</item>
     </plurals>
     <string name="xd_sv_trashed_profile">Profile in the trash</string>
+    <string name="xd_sv_memory_unit">Memory Unit</string>
+    <string name="xd_sv_restore_memory_unit">Memory Unit saves go back to the Memory Unit.</string>
+    <string name="ud_mu_profile_data">Memory Unit · profile %1$s</string>
+    <string name="ud_mu_console_data">Memory Unit · shared content</string>
 </resources>

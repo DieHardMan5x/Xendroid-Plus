@@ -77,6 +77,10 @@ std::u16string to_utf16(const std::string_view source) {
   return utfcpp::utf8to16(source);
 }
 
+std::u16string to_utf16_lossy(const std::string_view source) {
+  return utfcpp::utf8to16(utfcpp::replace_invalid(source));
+}
+
 std::string utf8_to_win1252(const std::string_view source) {
 #if XE_PLATFORM_WIN32
   std::string input_str(source);

@@ -53,7 +53,7 @@ object SanitizedSessionExport {
     /** How far an archived entry is read looking for its end; sessions shelve 64 MB at most. */
     private const val MAX_ARCHIVED_ENTRY_CHARS = 96L * 1024 * 1024
     private const val MIDDLE_OMITTED = "[log middle omitted]\n"
-    private val allowedName = Regex("(?:(?:previous-[0-9-]+-)?(?:xe\\.log|logcat\\.txt)|logcat-current\\.txt|context\\.json|exit-info(?:-live)?\\.txt|exit-trace-\\d+(?:-summary)?\\.txt)")
+    private val allowedName = Regex("(?:(?:previous-[0-9-]+-)?(?:xe\\.log|logcat\\.txt)|logcat-current\\.txt|context\\.json|exit-info(?:-live)?\\.txt|exit-trace-\\d+(?:-summary)?\\.txt|gpu_device_lost_report\\.txt)")
 
     fun create(
         destination: File,

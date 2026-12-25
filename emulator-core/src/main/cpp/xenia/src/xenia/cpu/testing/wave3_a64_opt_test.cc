@@ -195,10 +195,11 @@ TEST_CASE("WAVE3_STACK_NO_PHYSICAL_SKEW", "[wave3][stack]") {
 
   // Case B: r1 outside stack range (0xE0000000 physical window).
   // Must fall back cleanly on 16 KB hosts so TranslateVirtual and JIT agree.
+  // The first 16 MB of physical memory are reserved for the GPU writeback.
   uint32_t phys_addr = 0;
   auto* pheap = test.memory->LookupHeap(0xE0000000u);
   REQUIRE(pheap != nullptr);
-  REQUIRE(pheap->AllocRange(0xE0000000u, 0xE1000000u, 0x10000u, 0x10000u,
+  REQUIRE(pheap->AllocRange(0xE1000000u, 0xE2000000u, 0x10000u, 0x10000u,
                             kMemoryAllocationReserve | kMemoryAllocationCommit,
                             kMemoryProtectRead | kMemoryProtectWrite, false,
                             &phys_addr));
@@ -305,7 +306,8 @@ TEST_CASE("WAVE3_HLE_MEMCPY_WRITEWATCH", "[wave3][hle]") {
     REQUIRE(dst_host[i] == 0x5Au);
   }
 
-  // Overlapping virtual aliases (0xA0000000 + phys vs 0xE0000000 + phys):
+  // Overlapping virtual aliases (0xA0000000 + phys vs 0xE0000000 + phys, which
+  // is 0x1000 bytes ahead of the physical address):
   // When shared_memory_preserve_gpu_writes is false, memmove handles alias overlap safely.
   const bool prev_preserve = cvars::shared_memory_preserve_gpu_writes;
   cvars::shared_memory_preserve_gpu_writes = false;
@@ -313,7 +315,8 @@ TEST_CASE("WAVE3_HLE_MEMCPY_WRITEWATCH", "[wave3][hle]") {
     src_host[i] = static_cast<uint8_t>(i);
   }
   const uint32_t alias_a = 0xA0000000u + src_phys;
-  const uint32_t alias_e = 0xE0000000u + src_phys;
+  REQUIRE(src_phys >= 0x1000u);
+  const uint32_t alias_e = 0xE0000000u + (src_phys - 0x1000u);
   std::array<uint8_t, 64> expected_overlap = {};
   std::memcpy(expected_overlap.data(), src_host, 64u);
   ctx->r[3] = alias_e + 16u;
@@ -531,6 +534,7 @@ TEST_CASE("WAVE3_STACK_SKEW_ANALYSIS_ADVERSARIAL", "[wave3][stack]") {
   // Safe single-block frame stays inside +-1 MiB and has no calls.
   {
     HIRBuilder b;
+    b.MakeCurrent();
     auto* r1_adj = make_r1_sub(b, 0x80);
     b.StoreOffset(r1_adj, b.LoadConstantInt64(0x10), b.LoadConstantUint32(1u),
                   LOAD_STORE_NO_PHYSICAL_SKEW);
@@ -548,6 +552,7 @@ TEST_CASE("WAVE3_STACK_SKEW_ANALYSIS_ADVERSARIAL", "[wave3][stack]") {
   // P4-1: Loop subtracting r1 must be flagged unsafe.
   {
     HIRBuilder b;
+    b.MakeCurrent();
     auto* loop_lbl = b.NewLabel();
     auto* exit_lbl = b.NewLabel();
     b.Branch(loop_lbl);
@@ -572,6 +577,7 @@ TEST_CASE("WAVE3_STACK_SKEW_ANALYSIS_ADVERSARIAL", "[wave3][stack]") {
   // P4-2: Multi-block acyclic drift exceeding 1 MiB cumulative delta -> unsafe.
   {
     HIRBuilder b;
+    b.MakeCurrent();
     for (int i = 0; i < 4; ++i) {
       auto* next_lbl = b.NewLabel();
       make_r1_sub(b, 0x60000);  // 4 * 0x60000 = 0x180000 > 1 MiB
@@ -593,6 +599,7 @@ TEST_CASE("WAVE3_STACK_SKEW_ANALYSIS_ADVERSARIAL", "[wave3][stack]") {
   // P4-3: CALL_EXTERN before LOAD_STORE_NO_PHYSICAL_SKEW -> unsafe.
   {
     HIRBuilder b;
+    b.MakeCurrent();
     BuiltinFunction fn(nullptr, 0x82001000u);
     b.CallExtern(&fn);
     auto r1_cur = b.LoadContext(kR1ContextOffset, INT64_TYPE);
@@ -614,6 +621,8 @@ TEST_CASE("WAVE3_STRIP_NO_PHYSICAL_SKEW_PRESERVES_NON_LOAD_STORE_FLAGS",
   using xe::cpu::backend::a64::StripNoPhysicalSkewFlags;
 
   HIRBuilder b;
+
+  b.MakeCurrent();
   auto* next_lbl = b.NewLabel();
   auto* r1 = b.LoadContext(kR1ContextOffset, INT64_TYPE);
   auto* loaded = b.LoadOffset(r1, b.LoadConstantInt64(0x10), INT32_TYPE,
@@ -622,7 +631,7 @@ TEST_CASE("WAVE3_STRIP_NO_PHYSICAL_SKEW_PRESERVES_NON_LOAD_STORE_FLAGS",
                 LOAD_STORE_NO_PHYSICAL_SKEW);
   auto* vec = b.LoadConstantVec128(vec128q(0, 1));
   b.Swizzle(vec, INT32_TYPE, MakeSwizzleMask(3, 2, 1, 0));
-  b.Extract(vec, uint8_t{0}, INT64_TYPE);
+  b.Permute(b.LoadConstantVec128(vec128i(0, 1, 2, 3)), vec, vec, INT16_TYPE);
   b.Branch(next_lbl, BRANCH_LIKELY);
   b.MarkLabel(next_lbl);
   b.CallIndirect(b.LoadConstantUint64(0x82001000u),
@@ -634,7 +643,7 @@ TEST_CASE("WAVE3_STRIP_NO_PHYSICAL_SKEW_PRESERVES_NON_LOAD_STORE_FLAGS",
   int load_count = 0;
   int store_count = 0;
   int swizzle_count = 0;
-  int extract_count = 0;
+  int permute_count = 0;
   int branch_count = 0;
   int call_count = 0;
   for (hir::Block* block = b.first_block(); block; block = block->next) {
@@ -652,9 +661,9 @@ TEST_CASE("WAVE3_STRIP_NO_PHYSICAL_SKEW_PRESERVES_NON_LOAD_STORE_FLAGS",
           ++swizzle_count;
           REQUIRE(instr->flags == INT32_TYPE);
           break;
-        case OPCODE_EXTRACT:
-          ++extract_count;
-          REQUIRE(instr->flags == INT64_TYPE);
+        case OPCODE_PERMUTE:
+          ++permute_count;
+          REQUIRE(instr->flags == INT16_TYPE);
           break;
         case OPCODE_BRANCH:
           ++branch_count;
@@ -672,7 +681,7 @@ TEST_CASE("WAVE3_STRIP_NO_PHYSICAL_SKEW_PRESERVES_NON_LOAD_STORE_FLAGS",
   REQUIRE(load_count == 1);
   REQUIRE(store_count == 1);
   REQUIRE(swizzle_count == 1);
-  REQUIRE(extract_count == 1);
+  REQUIRE(permute_count == 1);
   REQUIRE(branch_count == 1);
   REQUIRE(call_count == 1);
 }
@@ -929,7 +938,8 @@ TEST_CASE("WAVE7_INDIRECT_TAIL_CALL_AND_VSCR_CENSUS_EXEC",
     ctx->v[5] = vec128b(120, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
     ctx->vscr_sat = 0u;
     REQUIRE(processor->Execute(ts.get(), vscr_fn));
-    REQUIRE(ctx->v[3].i8[0] == 127);
+    // vec128b puts guest byte 0 in the host byte 3 of its word.
+    REQUIRE(ctx->v[3].i8[3] == 127);
     REQUIRE(ctx->vscr_sat != 0u);
   }
 

@@ -12,6 +12,8 @@
 //   6. 20x cycles + TSan stress for DescriptorBufferRing, PendingUmaReadbackQueue,
 //      and XsavMemorySlotStore (including UndoLastRestore)
 //   7. Cross-track integration source contracts (core <-> gpu-tools seams)
+//   8. Socket records of 0.5.0 and 0.5.1, shorter than the ones since 0.5.2 in a
+//      save state of the same version
 
 #include <algorithm>
 #include <array>
@@ -54,6 +56,7 @@
 #define XENIA_GPU_DRAW_CUTS_PURE_LOGIC_ONLY 1
 #include "xenia/gpu/vulkan/vulkan_command_processor.h"
 #include "xenia/gpu/vulkan/vulkan_descriptor_buffer.h"
+#include "xenia/kernel/xsocket_state.h"
 
 namespace {
 
@@ -818,9 +821,8 @@ void TestRingsUmaAndSlotStore20xAndTsan() {
     std::vector<uint8_t> undo(512, static_cast<uint8_t>(c ^ 0xA5u));
     slot_store.StorePrimary(std::vector<uint8_t>(snap));
     slot_store.StoreUndo(std::vector<uint8_t>(undo));
-    std::vector<uint8_t> out;
-    ADV_CHECK(slot_store.CopyPrimary(out) && out == snap);
-    ADV_CHECK(slot_store.CopyUndo(out) && out == undo);
+    ADV_CHECK(slot_store.Primary() && *slot_store.Primary() == snap);
+    ADV_CHECK(slot_store.Undo() && *slot_store.Undo() == undo);
   }
 
   // Concurrent TSan stress on XsavMemorySlotStore (primary + undo + clear).
@@ -836,13 +838,12 @@ void TestRingsUmaAndSlotStore20xAndTsan() {
     done.store(true, std::memory_order_release);
   });
   std::thread t_reader([&]() {
-    std::vector<uint8_t> tmp;
     while (!done.load(std::memory_order_acquire)) {
-      if (slot_store.CopyPrimary(tmp)) {
-        ADV_CHECK(!tmp.empty());
+      if (const auto primary = slot_store.Primary()) {
+        ADV_CHECK(!primary->empty());
       }
-      if (slot_store.CopyUndo(tmp)) {
-        ADV_CHECK(!tmp.empty());
+      if (const auto undo = slot_store.Undo()) {
+        ADV_CHECK(!undo->empty());
       }
     }
   });
@@ -1750,15 +1751,14 @@ void TestEmulatorConcurrencyAndStatusContracts(const fs::path& cpp_root) {
 
     // ZERO Pause/Resume calls occurred and Undo stayed byte-exact!
     ADV_CHECK(m.pause_calls == 0u && m.resume_calls == 0u);
-    std::vector<uint8_t> undo_after;
-    ADV_CHECK(m.slots.CopyUndo(undo_after) && undo_after == original_undo);
+    ADV_CHECK(m.slots.Undo() && *m.slots.Undo() == original_undo);
 
     // Valid restore executes EXACTLY ONE Pause + Undo update + ONE Resume.
     ADV_CHECK(m.RestoreFromBufferWithUndo(valid_reloc, true) ==
               xe::XsavOpStatus::kOk);
     ADV_CHECK(m.pause_calls == 1u && m.resume_calls == 1u);
-    ADV_CHECK(m.slots.CopyUndo(undo_after) &&
-              undo_after == std::vector<uint8_t>({0xAA, 0xBB, 0xCC}));
+    ADV_CHECK(m.slots.Undo() &&
+              *m.slots.Undo() == std::vector<uint8_t>({0xAA, 0xBB, 0xCC}));
 
     // P2-4: Shutdown while paused releases guest time hold early.
     m.Pause();
@@ -1807,6 +1807,202 @@ void TestEmulatorConcurrencyAndStatusContracts(const fs::path& cpp_root) {
   }
 }
 
+// What follows a socket's packets: the next object of the save state.
+void WriteNextObject(xe::ByteStream* stream, uint32_t type,
+                     uint32_t guest_ptr) {
+  stream->Write<uint32_t>(type);
+  stream->Write<uint32_t>(0);  // allocated_guest_object
+  stream->Write<uint32_t>(guest_ptr);
+  stream->Write<bool>(false);  // host_object
+  stream->Write(std::string());
+  stream->Write<uint32_t>(0);  // priority_increment
+  stream->Write<bool>(false);  // signal_ring_quiet
+  stream->Write<uint32_t>(1);
+  stream->Write<uint32_t>(0xF8000088);
+}
+
+void WritePacket(xe::ByteStream* stream, uint16_t length) {
+  stream->Write<uint32_t>(0x0100007F);
+  stream->Write<uint16_t>(3074);
+  stream->Write<uint16_t>(length);
+  const std::vector<uint8_t> data(length, 0xCD);
+  stream->Write(data.data(), data.size());
+}
+
+// XSocket::Save of 0.5.0 and 0.5.1, where bound_port_ was the host's port.
+void WriteOldSocketState(xe::ByteStream* stream,
+                         const xe::kernel::XSocketState& state) {
+  stream->Write<uint32_t>(state.address_family);
+  stream->Write<uint32_t>(state.type);
+  stream->Write<uint32_t>(state.protocol);
+  stream->Write<bool>(state.secure);
+  stream->Write<bool>(state.bound);
+  stream->Write<uint16_t>(state.host_bound_port);
+  stream->Write<bool>(state.port_shifted);
+  stream->Write<bool>(state.non_blocking);
+  stream->Write<uint32_t>(state.recv_timeout_ms);
+  stream->Write<uint32_t>(state.send_timeout_ms);
+  stream->Write<uint32_t>(state.last_error);
+  stream->Write<bool>(state.is_open);
+  stream->Write<uint32_t>(state.event_select_handle);
+  stream->Write<uint32_t>(state.event_select_flags);
+  stream->Write<uint32_t>(state.packet_count);
+}
+
+void TestSocketStateLayouts(const fs::path& cpp_root) {
+  using xe::kernel::ReadXSocketState;
+  using xe::kernel::WriteXSocketState;
+  using xe::kernel::XSocketState;
+
+  // The sockets of a system link title: its VDP one, a TCP listener and a UDP
+  // one, bound, then a TCP one it has not bound, one it has closed, one whose
+  // port was taken and one it tried to bind again, to a port below 1024.
+  XSocketState vdp;
+  vdp.address_family = 2;
+  vdp.type = 2;
+  vdp.protocol = 254;
+  vdp.secure = true;
+  vdp.bound = true;
+  vdp.bound_port = 1000;
+  vdp.host_bound_port = 11000;
+  vdp.port_shifted = true;
+  vdp.non_blocking = true;
+  vdp.is_open = true;
+  XSocketState tcp;
+  tcp.address_family = 2;
+  tcp.type = 1;
+  tcp.secure = true;
+  tcp.bound = true;
+  tcp.bound_port = 25006;
+  tcp.host_bound_port = 25006;
+  tcp.is_open = true;
+  XSocketState udp = vdp;
+  udp.protocol = 17;
+  udp.bound_port = 1001;
+  udp.host_bound_port = 11001;
+  udp.recv_timeout_ms = 250;
+  udp.last_error = 10035;
+  udp.event_select_handle = 0xF8000040;
+  udp.event_select_flags = 1;
+  XSocketState unbound = tcp;
+  unbound.secure = false;
+  unbound.bound = false;
+  unbound.bound_port = 0;
+  unbound.host_bound_port = 0;
+  XSocketState closed = unbound;
+  closed.recv_timeout_ms = 500;
+  closed.is_open = false;
+  XSocketState taken = unbound;
+  taken.port_shifted = true;
+  XSocketState rebound = tcp;
+  rebound.port_shifted = true;
+
+  // Read back from either layout, with packets or not, before an object with a
+  // guest pointer or without, and at the end of the objects, where the number
+  // of notification listeners is next.
+  constexpr uint32_t kListener = 0;
+  constexpr uint32_t kNoListeners = ~0u;
+  for (const bool old_layout : {false, true}) {
+    for (const bool system_link : {false, true}) {
+      for (const XSocketState& written :
+           {vdp, tcp, udp, unbound, closed, taken, rebound}) {
+        for (const uint32_t packets : {0u, 1u, 3u}) {
+          for (const uint32_t next :
+               {2u, 8u, 10u, 13u, kListener, kNoListeners}) {
+            if (next == kNoListeners && old_layout && !written.bound) {
+              // Nothing but zeros from the socket's address on: either layout.
+              continue;
+            }
+            for (const uint32_t guest_ptr : {0u, 0x30012340u}) {
+              XSocketState state = written;
+              state.packet_count = packets;
+              if (!old_layout) {
+                state.vdp = state.protocol == 254;
+                state.protocol = state.vdp ? 17 : state.protocol;
+                state.host_bound_port = state.bound ? 41000 : 0;
+                state.broadcast = state.type == 2;
+                state.listening = state.type == 1 && state.bound;
+              }
+              std::vector<uint8_t> data;
+              xe::ByteStream writer(&data);
+              old_layout ? WriteOldSocketState(&writer, state)
+                         : WriteXSocketState(&writer, state);
+              const size_t packets_at = writer.offset();
+              for (uint32_t i = 0; i < packets; ++i) {
+                WritePacket(&writer, uint16_t(i * 700));
+              }
+              if (next == kListener) {
+                writer.Write<uint32_t>(1);
+                writer.Write<uint32_t>(0xF8000014);
+              } else if (next != kNoListeners) {
+                WriteNextObject(&writer, next, guest_ptr);
+              }
+              for (uint32_t i = 0; i < 4; ++i) {
+                writer.Write<uint32_t>(0);
+              }
+
+              xe::ByteStream reader(data.data(), data.size());
+              XSocketState read;
+              ADV_CHECK(ReadXSocketState(&reader, system_link, &read));
+              ADV_CHECK(reader.offset() == packets_at);
+              ADV_CHECK(read.packet_count == packets);
+              ADV_CHECK(read.address_family == state.address_family);
+              ADV_CHECK(read.type == state.type);
+              ADV_CHECK(read.vdp == (written.protocol == 254));
+              ADV_CHECK(read.protocol == (read.vdp ? 17 : state.protocol));
+              ADV_CHECK(read.secure == state.secure);
+              ADV_CHECK(read.bound == state.bound);
+              ADV_CHECK(read.bound_port == state.bound_port);
+              ADV_CHECK(read.host_bound_port == state.host_bound_port);
+              ADV_CHECK(read.port_shifted == state.port_shifted);
+              // 0.5.1 let every UDP socket broadcast with system link.
+              ADV_CHECK(read.broadcast ==
+                        (old_layout ? system_link && state.type == 2
+                                    : state.broadcast));
+              ADV_CHECK(read.listening == state.listening);
+              ADV_CHECK(read.connect_error == 0);
+              ADV_CHECK(!read.shutdown_receive && !read.shutdown_send);
+              ADV_CHECK(read.non_blocking == state.non_blocking);
+              ADV_CHECK(read.recv_timeout_ms == state.recv_timeout_ms);
+              ADV_CHECK(read.send_timeout_ms == state.send_timeout_ms);
+              ADV_CHECK(read.last_error == state.last_error);
+              ADV_CHECK(read.is_open == state.is_open);
+              ADV_CHECK(read.event_select_handle == state.event_select_handle);
+              ADV_CHECK(read.event_select_flags == state.event_select_flags);
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // In neither layout: refused before anything is allocated for the packets.
+  XSocketState corrupt = vdp;
+  corrupt.packet_count = 0x40000000;
+  std::vector<uint8_t> data;
+  xe::ByteStream writer(&data);
+  WriteXSocketState(&writer, corrupt);
+  WriteNextObject(&writer, 2, 0);
+  xe::ByteStream reader(data.data(), data.size());
+  XSocketState read;
+  ADV_CHECK(!ReadXSocketState(&reader, true, &read));
+  ADV_CHECK(reader.has_error());
+  ADV_CHECK(read.packet_count == 0);
+  // Cut short.
+  data.resize(20);
+  xe::ByteStream short_reader(data.data(), data.size());
+  ADV_CHECK(!ReadXSocketState(&short_reader, true, &read));
+  ADV_CHECK(short_reader.has_error());
+
+  // XSocket goes through these.
+  const std::string xsocket_cc = ReadFileTextNormalized(
+      cpp_root / "xenia" / "src" / "xenia" / "kernel" / "xsocket.cc");
+  ADV_CHECK(xsocket_cc.find("WriteXSocketState(stream, state);") !=
+            std::string::npos);
+  ADV_CHECK(xsocket_cc.find("ReadXSocketState(stream, systemlink::Enabled(), "
+                            "&state)") != std::string::npos);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -1821,6 +2017,7 @@ int main(int argc, char** argv) {
   TestCrossTrackIntegrationContracts(fs::path(argv[1]));
   TestChainedLoadSaveLoadDormantFiberContracts(fs::path(argv[1]));
   TestEmulatorConcurrencyAndStatusContracts(fs::path(argv[1]));
+  TestSocketStateLayouts(fs::path(argv[1]));
   std::printf("xsav_v2_adversarial_test: ok\n");
   return 0;
 }

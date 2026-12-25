@@ -432,6 +432,17 @@ void TestItem5ComputeWorkgroup64x1() {
   assert(gx == 5 && gy == 512);
 }
 
+void TestItem6RawCopyInPass() {
+  // Raw copies are taken on tile only if the shader stores the source bits as
+  // they are.
+  assert(IsInPassRawCopyExact(/*is_2x_average=*/false, /*exp_bias=*/0,
+                              /*converts_7e3=*/false));
+  assert(!IsInPassRawCopyExact(true, 0, false));
+  assert(!IsInPassRawCopyExact(false, 1, false));
+  assert(!IsInPassRawCopyExact(false, -1, false));
+  assert(!IsInPassRawCopyExact(false, 0, true));
+}
+
 void TestSourceContracts(const std::string& cpp_root) {
   const std::string rtc_cc = ReadFileText(
       cpp_root + "/xenia/src/xenia/gpu/vulkan/vulkan_render_target_cache.cc");
@@ -507,6 +518,14 @@ void TestSourceContracts(const std::string& cpp_root) {
   assert(inpass_shader.find("resolve_info.dest_exp_bias_factor != 1.0f") !=
          std::string::npos);
 
+  // Item 6: checked for raw copies before anything is recorded on tile.
+  const size_t raw_exact_pos = rtc_cc.find("resolve_opts::IsInPassRawCopyExact(");
+  assert(raw_exact_pos != std::string::npos);
+  assert(rtc_cc.rfind("copy_command == xenos::CopyCommand::kRaw",
+                      raw_exact_pos) != std::string::npos);
+  assert(raw_exact_pos < rtc_cc.find("return reject(\"multiple source "
+                                     "rectangles\")"));
+
   // Item 3 shader flag: PWL gamma encode from UNORM16.
   assert(host_color_shader.find(
              "XE_RESOLVE_HOST_COLOR_FLAG_SOURCE_GAMMA_UNORM16") !=
@@ -537,6 +556,7 @@ int main(int argc, char** argv) {
   TestItem3DirectHostGammaAlias();
   TestItem4TrackedStencilSkip();
   TestItem5ComputeWorkgroup64x1();
+  TestItem6RawCopyInPass();
   TestSourceContracts(argv[1]);
   std::printf("gpu_resolve_opts_test: PASS\n");
   return 0;

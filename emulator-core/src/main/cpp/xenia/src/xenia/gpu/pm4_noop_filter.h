@@ -74,6 +74,7 @@ namespace pm4_noop {
 
 // Canonical Xenos register indices (static_asserted against XE_GPU_REG_* in
 // command_processor.cc).
+constexpr uint32_t kRegCpPerfmonCntl = 0x01F5u;
 constexpr uint32_t kRegScratchReg0 = 0x0578u;
 constexpr uint32_t kRegScratchReg7 = 0x057Fu;
 constexpr uint32_t kRegCoherStatusHost = 0x0A31u;
@@ -95,7 +96,8 @@ constexpr uint32_t kRegPaClUcp5W = 0x239Fu;
 // Returns true iff writing `reg_index` has a mandatory hardware/emulator side
 // effect that MUST execute even when `new_value == old_value`.
 constexpr bool HasMandatoryWriteSideEffect(uint32_t reg_index) noexcept {
-  return (reg_index - kRegScratchReg0 < 8u) ||
+  return (reg_index == kRegCpPerfmonCntl) ||
+         (reg_index - kRegScratchReg0 < 8u) ||
          (reg_index == kRegCoherStatusHost) ||
          ((reg_index - kRegDcLutRwIndex) <=
           (kRegDcLut30Color - kRegDcLutRwIndex));
@@ -113,7 +115,8 @@ constexpr bool RangeHasMandatoryWriteSideEffect(uint32_t start_index,
   auto overlaps = [lo, hi](uint32_t a, uint32_t b_incl) {
     return lo <= b_incl && hi > a;
   };
-  return overlaps(kRegScratchReg0, kRegScratchReg7) ||
+  return overlaps(kRegCpPerfmonCntl, kRegCpPerfmonCntl) ||
+         overlaps(kRegScratchReg0, kRegScratchReg7) ||
          overlaps(kRegCoherStatusHost, kRegCoherStatusHost) ||
          overlaps(kRegDcLutRwIndex, kRegDcLut30Color);
 }
@@ -379,10 +382,13 @@ inline NoopFilterWriteResult FilterWritePossiblySpecialRegisters(
     }
   };
 
-  // Partition in ascending order around the three mandatory side-effect islands:
+  // Partition in ascending order around the four mandatory side-effect islands:
+  //   [0x01F5..0x01F5] CP_PERFMON_CNTL
   //   [0x0578..0x057F] SCRATCH_REG0..7
   //   [0x0A31..0x0A31] COHER_STATUS_HOST
   //   [0x1922..0x1925] DC_LUT_RW_INDEX..DC_LUT_30_COLOR
+  run_regular_until(kRegCpPerfmonCntl);
+  run_special_until(kRegCpPerfmonCntl + 1u);
   run_regular_until(kRegScratchReg0);
   run_special_until(kRegScratchReg7 + 1u);
   run_regular_until(kRegCoherStatusHost);
@@ -503,6 +509,8 @@ inline NoopFilterWriteResult DispatchChangedRegisters4WideHostEndian(
     return result;
   }
 
+  run_regular_until(kRegCpPerfmonCntl);
+  run_special_until(kRegCpPerfmonCntl + 1u);
   run_regular_until(kRegScratchReg0);
   run_special_until(kRegScratchReg7 + 1u);
   run_regular_until(kRegCoherStatusHost);

@@ -18,6 +18,16 @@ class DriverIdentityTest {
         assertEquals(12, identity.key.length)
     }
 
+    @Test fun theCompatibilityModeIsReadWithoutChangingWhichDriverItIs() {
+        val plain = DriverIdentity.parse(line)!!
+        assertFalse(plain.minimal)
+        assertFalse(DriverIdentity.parse("$line;minimal=false")!!.minimal)
+        val minimal = DriverIdentity.parse("$line;minimal=true")!!
+        assertTrue(minimal.minimal)
+        assertEquals(plain.key, minimal.key)
+        assertEquals(plain.label, minimal.label)
+    }
+
     @Test fun keySeparatesDriverBuildsButNotTheirNames() {
         val identity = DriverIdentity.parse(line)!!
         assertEquals(identity.key, identity.copy(driverName = "renamed", gpu = "other label").key)

@@ -16,6 +16,13 @@ object CustomDrivers {
     /** The screen tests draw an Adreno phone on the JVM, which has no GPU; null = ask the device. */
     @Volatile var forced: Boolean? = null
 
+    /** The same for the GPU's family, to draw an Arm phone. */
+    @Volatile var forcedFamily: VendorFamily? = null
+
+    private val XCLIPSE_SOC = Regex("(?i)^s5e(9925|9945|9955|8845|8855)")
+    /** Exynos 1280 and 1380: named like the Xclipse chips, but their GPU is a Mali-G68. */
+    private val MALI_SOC = Regex("(?i)^s5e(8825|8835)")
+
     fun detectVendor(
         gpuName: String?,
         hasKgsl: Boolean = false,
@@ -28,10 +35,9 @@ object CustomDrivers {
         return when {
             hasKgsl || gpu.contains("Adreno", ignoreCase = true) || gpu.contains("Turnip", ignoreCase = true) ->
                 VendorFamily.ADRENO
-            hasXclipseNode || gpu.contains("Xclipse", ignoreCase = true) ||
-                Regex("(?i)^s5e(9925|9945|9955|8825|8835|8845|8855)").containsMatchIn(soc) ->
+            hasXclipseNode || gpu.contains("Xclipse", ignoreCase = true) || XCLIPSE_SOC.containsMatchIn(soc) ->
                 VendorFamily.XCLIPSE
-            hasMaliNode || gpu.contains("Mali", ignoreCase = true) ||
+            hasMaliNode || MALI_SOC.containsMatchIn(soc) || gpu.contains("Mali", ignoreCase = true) ||
                 gpu.contains("Immortalis", ignoreCase = true) || gpu.contains("PanVK", ignoreCase = true) ->
                 VendorFamily.MALI
             else -> VendorFamily.OTHER
@@ -41,7 +47,7 @@ object CustomDrivers {
     fun isSupportedVendor(family: VendorFamily): Boolean = family != VendorFamily.OTHER
 
     val vendorFamily: VendorFamily
-        get() = runCatching {
+        get() = forcedFamily ?: runCatching {
             val kgsl = File("/dev/kgsl-3d0").exists()
             val mali = File("/dev/mali0").exists() || File("/sys/class/misc/mali0").exists()
             val xclipse = File("/dev/sgpu").exists() ||

@@ -1,6 +1,14 @@
 add_library(xenia-ui-vulkan STATIC)
 xe_platform_sources(xenia-ui-vulkan ${CMAKE_CURRENT_SOURCE_DIR})
 xe_platform_sources(xenia-ui-vulkan ${CMAKE_CURRENT_SOURCE_DIR}/functions)
+# Mesa drivers without the system's Vulkan loader (vulkan_mali_direct_icd).
+if(ANDROID)
+  target_sources(xenia-ui-vulkan PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/vulkan_frame_check_android.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/vulkan_mesa_icd_android.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/vulkan_wsi_android.cc
+  )
+endif()
 target_sources(xenia-ui-vulkan PRIVATE
   ${PROJECT_SOURCE_DIR}/../zerofg/integration/xenia/zerofg_xenia_adapter.cc
 )

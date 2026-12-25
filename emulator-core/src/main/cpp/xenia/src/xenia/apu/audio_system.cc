@@ -163,8 +163,9 @@ X_STATUS AudioSystem::Setup(kernel::KernelState* kernel_state) {
 class AudioPerformanceHint {
  public:
   AudioPerformanceHint()
-      : session_(AudioSystem::kAudioPumpInterval * int64_t(1000),
-                 BuildAndroidOps()) {}
+      // Exact 5,333,333 ns (16,000,000 / 3 ns) replacing the truncated
+      // AudioSystem::kAudioPumpInterval * int64_t(1000) (5,333,000 ns).
+      : session_(AudioSystem::kAudioPumpIntervalNs, BuildAndroidOps()) {}
 
   void ReportPump(const xendroid::CallbackTimeBreakdown& breakdown) {
     session_.SyncAndReportBreakdown(cvars::apu_performance_hint, breakdown,
@@ -474,32 +475,28 @@ void AudioSystem::WorkerThreadMain() {
       }
     }
 
-    const uint64_t now = static_cast<uint64_t>(
-        std::chrono::duration_cast<std::chrono::microseconds>(
+    const uint64_t now_ns = static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(
             std::chrono::steady_clock::now().time_since_epoch())
             .count());
 
     size_t client_index = kMaximumClientCount;
-    uint64_t earliest_pump_us = std::numeric_limits<uint64_t>::max();
+    uint64_t earliest_pump_ns = std::numeric_limits<uint64_t>::max();
     {
       std::lock_guard<std::mutex> clients_lock(clients_mutex_);
 
       for (size_t i = 0; i < kMaximumClientCount; ++i) {
         if (!clients_[i].in_use ||
-            clients_[i].next_pump_us >= earliest_pump_us) {
+            clients_[i].pump_pacer.next_pump_ns >= earliest_pump_ns) {
           continue;
         }
-        earliest_pump_us = clients_[i].next_pump_us;
+        earliest_pump_ns = clients_[i].pump_pacer.next_pump_ns;
         client_index = i;
       }
 
       if (client_index != kMaximumClientCount) {
         const double scalar = xe::Clock::guest_time_scalar();
-        const uint64_t min_us =
-            scalar > 0.0 ? static_cast<uint64_t>(kAudioPumpInterval / scalar)
-                         : kAudioPumpInterval;
-        clients_[client_index].next_pump_us =
-            (earliest_pump_us > now ? earliest_pump_us : now) + min_us;
+        clients_[client_index].pump_pacer.Advance(now_ns, scalar);
       }
     }
 
@@ -526,7 +523,7 @@ void AudioSystem::WorkerThreadMain() {
       {
         std::lock_guard<std::mutex> clients_lock(clients_mutex_);
         for (size_t i = 0; i < kMaximumClientCount; ++i) {
-          clients_[i].next_pump_us = 0;
+          clients_[i].pump_pacer.Reset();
           adaptive_queues[i] = xendroid::AudioAdaptiveState{};
         }
       }
@@ -539,12 +536,12 @@ void AudioSystem::WorkerThreadMain() {
       continue;
     }
 
-    // Pace to kAudioIntervalSlack ahead of the deadline.
-    const uint64_t wake_target_us = earliest_pump_us > kAudioIntervalSlack
-                                        ? earliest_pump_us - kAudioIntervalSlack
-                                        : 0;
-    if (wake_target_us > now) {
-      const std::chrono::milliseconds timeout((wake_target_us - now) / 1000);
+    // Pace to kAudioIntervalSlackNs ahead of the exact nanosecond deadline.
+    const uint64_t wake_target_ns =
+        AudioPumpPacer::WakeTargetNs(earliest_pump_ns);
+    if (wake_target_ns > now_ns) {
+      const std::chrono::milliseconds timeout(
+          (wake_target_ns - now_ns) / 1000000);
       auto result =
           xe::threading::Wait(pending_work_event_.get(), true, timeout);
       if (result == xe::threading::WaitResult::kSuccess) {
@@ -554,24 +551,24 @@ void AudioSystem::WorkerThreadMain() {
         continue;
       }
 
-      const uint64_t now_precise = static_cast<uint64_t>(
-          std::chrono::duration_cast<std::chrono::microseconds>(
+      const uint64_t now_precise_ns = static_cast<uint64_t>(
+          std::chrono::duration_cast<std::chrono::nanoseconds>(
               std::chrono::steady_clock::now().time_since_epoch())
               .count());
-      if (wake_target_us > now_precise) {
-        xe::threading::NanoSleepPrecise((wake_target_us - now_precise) * 1000);
+      if (wake_target_ns > now_precise_ns) {
+        xe::threading::NanoSleepPrecise(wake_target_ns - now_precise_ns);
       }
     }
     // How late this pump is, for apu_adaptive_queue and the statistics. A new
     // client's first deadline is 0 - not late, just unset.
     uint64_t pump_late_us = 0;
     {
-      const uint64_t pump_us = static_cast<uint64_t>(
-          std::chrono::duration_cast<std::chrono::microseconds>(
+      const uint64_t pump_ns = static_cast<uint64_t>(
+          std::chrono::duration_cast<std::chrono::nanoseconds>(
               std::chrono::steady_clock::now().time_since_epoch())
               .count());
-      if (earliest_pump_us && pump_us > earliest_pump_us) {
-        pump_late_us = pump_us - earliest_pump_us;
+      if (earliest_pump_ns && pump_ns > earliest_pump_ns) {
+        pump_late_us = (pump_ns - earliest_pump_ns) / 1000;
       }
     }
     pump_stats.late_us_max = std::max(pump_stats.late_us_max, pump_late_us);
@@ -730,7 +727,7 @@ void AudioSystem::WorkerThreadMain() {
                                    driver->ReportsQueuedFrameCount();
       const auto adaptive_step = xendroid::StepAudioAdaptiveQueue(
           adaptive_queues[client_index], adaptive_active,
-          earliest_pump_us != 0, submitted, depth, topup_base, deepest,
+          earliest_pump_ns != 0, submitted, depth, topup_base, deepest,
           stall_us, kAudioPumpInterval, adapt_now_ms);
       if (adaptive_step.grew) {
         XELOGI(
@@ -876,7 +873,7 @@ X_STATUS AudioSystem::RegisterClient(uint32_t callback, uint32_t callback_arg,
   clients_[index].callback_arg = callback_arg;
   clients_[index].wrapped_callback_arg = ptr;
   clients_[index].in_use = true;
-  clients_[index].next_pump_us = 0;
+  clients_[index].pump_pacer.Reset();
   clients_[index].last_frame_silent = true;
   clients_[index].frames_submitted.store(0);
   clients_[index].frames_processed.store(0);
@@ -987,7 +984,7 @@ void AudioSystem::UnregisterClient(size_t index) {
     clients_[index].callback_arg = 0;
     clients_[index].wrapped_callback_arg = 0;
     clients_[index].in_use = false;
-    clients_[index].next_pump_us = 0;
+    clients_[index].pump_pacer.Reset();
     clients_[index].frames_submitted.store(0);
     clients_[index].frames_processed.store(0);
     clients_[index].frames_dropped.store(0);
@@ -1139,7 +1136,7 @@ bool AudioSystem::Restore(ByteStream* stream) {
       return false;
     }
 
-    client.next_pump_us = 0;
+    client.pump_pacer.Reset();
     client.last_frame_silent = true;
     client.in_use = true;
 

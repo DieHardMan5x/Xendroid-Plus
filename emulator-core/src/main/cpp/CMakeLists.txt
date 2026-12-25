@@ -28,7 +28,7 @@ else()
   message(FATAL_ERROR
       "Invalid XENDROID_ARM64_MARCH='${XENDROID_ARM64_MARCH}' (expected 'armv8-a' or 'armv8.2-a')")
 endif()
-add_compile_options(-stdlib=libc++)
+add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-stdlib=libc++>)
 add_compile_options(-fno-omit-frame-pointer)
 add_compile_options(-funwind-tables)
 
@@ -59,6 +59,24 @@ add_library(hardware_ProcessorInfo SHARED hardware_ProcessorInfo.cpp)
 # XENDROID_ARM64_MARCH so startup CPU/GPU probes never SIGILL on ARMv8.0 CPUs.
 target_compile_options(hardware_ProcessorInfo PRIVATE -march=armv8-a -moutline-atomics -UXENDROID_REQUIRES_ARMV82_LSE)
 target_link_libraries(hardware_ProcessorInfo PRIVATE vulkan)
+
+# Loaded only to open a Mesa driver without the system's Vulkan loader
+# (vulkan_mali_direct_icd): see vk_hwstub.c for the soname. It needs
+# libc++_shared.so for the drivers built with the NDK, so both come together, and
+# the APK gets it from here: Gradle packages the .so files that a target links
+# to, except for those inside the NDK, hence the copy.
+set(XENDROID_CXX_SHARED "${CMAKE_CURRENT_BINARY_DIR}/mesa_icd/libc++_shared.so")
+configure_file(
+  "${CMAKE_SYSROOT}/usr/lib/aarch64-linux-android/libc++_shared.so"
+  "${XENDROID_CXX_SHARED}" COPYONLY)
+add_library(xendroid_cxx_shared SHARED IMPORTED)
+set_target_properties(xendroid_cxx_shared PROPERTIES
+  IMPORTED_LOCATION "${XENDROID_CXX_SHARED}")
+add_library(vk_hwstub SHARED vk_hwstub.c)
+set_target_properties(vk_hwstub PROPERTIES NO_SONAME TRUE SKIP_BUILD_RPATH TRUE)
+target_link_options(vk_hwstub PRIVATE
+  "-Wl,-soname,libhardware.so" "-Wl,--no-as-needed")
+target_link_libraries(vk_hwstub PRIVATE xendroid_cxx_shared)
 
 # Optional Release Profile-Guided Optimization (PGO). Default OFF so standard
 # :app:assembleRelease and Debug builds stay 100% unchanged.
@@ -124,6 +142,7 @@ target_sources(emu
         xe_android_hid.cpp
         xe_android_input_driver.cpp
         xe_android_message_box.cpp
+        xe_android_notification.cpp
         xe_android_text_input.cpp
         xe_android_util.cpp
         xe_opensles_audio_driver.cpp
@@ -239,8 +258,11 @@ target_include_directories(emu PRIVATE
         xenia
         xenia/src
         xenia/third_party
+        xenia/third_party/Vulkan-Headers/include
         xenia/..
 )
+# As the core's own targets (xe_target_defaults) see vulkan.hpp.
+target_compile_definitions(emu PRIVATE VULKAN_HPP_NO_TO_STRING)
 
 target_link_libraries(emu
         PRIVATE

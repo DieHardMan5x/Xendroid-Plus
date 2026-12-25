@@ -10,7 +10,9 @@
 #ifndef XENIA_KERNEL_XAM_USER_TRACKER_H_
 #define XENIA_KERNEL_XAM_USER_TRACKER_H_
 
+#include <algorithm>
 #include <chrono>
+#include <cstdint>
 #include <mutex>
 #include <set>
 #include <span>
@@ -18,6 +20,7 @@
 
 #include "xenia/xbox.h"
 
+#include "xenia/kernel/net/session_heartbeat_scheduler.h"
 #include "xenia/kernel/net/xlive_init_controller.h"
 #include "xenia/kernel/xam/user_profile.h"
 #include "xenia/kernel/xam/user_settings.h"
@@ -190,6 +193,9 @@ class UserTracker {
 
   const std::chrono::seconds periodic_maintenance_interval_ = 5s;
   mutable net::XLiveMaintenanceController live_maintenance_;
+
+  using SessionHeartbeatScheduler = net::SessionHeartbeatScheduler;
+  mutable SessionHeartbeatScheduler session_heartbeat_scheduler_;
 
   struct CaseInsensitive {
     bool operator()(const std::u16string lhs, const std::u16string rhs) const {

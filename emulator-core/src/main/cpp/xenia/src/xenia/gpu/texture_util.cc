@@ -14,6 +14,7 @@
 
 #include "xenia/base/assert.h"
 #include "xenia/base/math.h"
+#include "xenia/gpu/gpu_accuracy_helpers.h"
 #include "xenia/gpu/texture_address.h"
 
 namespace xe {
@@ -91,10 +92,10 @@ void GetSubresourcesFromFetchConstant(
     mip_min_level = 0;
     mip_max_level = 0;
   } else {
-    mip_min_level = std::min(uint32_t(fetch.mip_min_level), size_mip_max_level);
-    mip_max_level =
-        std::max(std::min(uint32_t(fetch.mip_max_level), size_mip_max_level),
-                 mip_min_level);
+    // has207/xenia-edge d4406a27a: when MipMinLevel > MipMaxLevel, Xenos reads
+    // MipMaxLevel rather than expanding the mip range past MipMaxLevel.
+    mip_max_level = std::min(uint32_t(fetch.mip_max_level), size_mip_max_level);
+    mip_min_level = ClampMipMinToMax(uint32_t(fetch.mip_min_level), mip_max_level);
   }
   if (mip_max_level != 0) {
     if (mip_min_level != 0 && base_page == mip_page) {

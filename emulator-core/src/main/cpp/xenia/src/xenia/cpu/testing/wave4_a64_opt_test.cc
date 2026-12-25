@@ -13,6 +13,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <vector>
 
 #include "xenia/base/byte_order.h"
@@ -91,6 +92,18 @@ void BuiltinVecClobber(PPCContext* ctx, void* arg0, void* /*arg1*/) {
   ctx->r[3] = 0x123456789ABCDEF0ULL;
 }
 
+// Builds and runs `build` once with context_promote_vec128 set to `promote`.
+// The code cache and the indirection table live at fixed addresses, so only one
+// backend can exist at a time, and the passes read the cvar when Run compiles
+// the function: each variant has to be destroyed before the next one is built.
+void RunWithVec128Promotion(bool promote,
+                            const std::function<void(HIRBuilder&)>& build,
+                            const std::function<void(TestFunction&)>& run) {
+  cvars::context_promote_vec128 = promote;
+  TestFunction test(build);
+  run(test);
+}
+
 }  // namespace
 
 // =============================================================================
@@ -113,6 +126,7 @@ TEST_CASE("WAVE4_CTX_PROMOTE_VEC128_MEMORY_FAULT_PRESERVATION",
   // StoreVR(4) so a guest DataFaultHook during Load sees stale v[4]!
   {
     HIRBuilder b;
+    b.MakeCurrent();
     auto addr = LoadGPR(b, 4);
     StoreVR(b, 4, b.LoadConstantVec128(vec128i(0x11111111u, 0x22222222u,
                                                 0x33333333u, 0x44444444u)));
@@ -137,6 +151,7 @@ TEST_CASE("WAVE4_CTX_PROMOTE_VEC128_MEMORY_FAULT_PRESERVATION",
   // Same check for OPCODE_LVL (also OPCODE_FLAG_MEMORY).
   {
     HIRBuilder b;
+    b.MakeCurrent();
     auto addr = LoadGPR(b, 4);
     StoreVR(b, 4, b.LoadConstantVec128(vec128i(1, 2, 3, 4)));
     auto lvl = b.LoadVectorLeft(addr);
@@ -168,42 +183,26 @@ TEST_CASE("WAVE4_CTX_PROMOTE_VEC128_MEMORY_FAULT_PRESERVATION",
                                                   0xBEEF0003u, 0xBEEF0004u)));
       b.Return();
     };
-    cvars::context_promote_vec128 = false;
-    TestFunction ref_test(build_fn);
-    cvars::context_promote_vec128 = true;
-    TestFunction opt_test(build_fn);
-
-    opt_test.processors[0]->set_data_fault_hook(
-        [](PPCContext* /*ctx*/, uint32_t /*pc*/, bool /*is_store*/,
-           uint32_t /*addr*/) -> uint32_t { return 0u; });
-
-    uint32_t guest_va_ref = ref_test.memory->SystemHeapAlloc(64u, 16u);
-    uint32_t guest_va_opt = opt_test.memory->SystemHeapAlloc(64u, 16u);
-    REQUIRE(guest_va_ref != 0u);
-    REQUIRE(guest_va_opt != 0u);
-    *reinterpret_cast<uint32_t*>(ref_test.memory->TranslateVirtual(guest_va_ref)) =
-        0x13572468u;
-    *reinterpret_cast<uint32_t*>(opt_test.memory->TranslateVirtual(guest_va_opt)) =
-        0x13572468u;
-
-    vec128_t ref_v4 = {}, opt_v4 = {};
-    uint64_t ref_r3 = 0, opt_r3 = 0;
-    ref_test.Run(
-        [&](PPCContext* ctx) { ctx->r[4] = guest_va_ref; },
-        [&](PPCContext* ctx) {
-          ref_v4 = ctx->v[4];
-          ref_r3 = ctx->r[3];
-        });
-    opt_test.Run(
-        [&](PPCContext* ctx) { ctx->r[4] = guest_va_opt; },
-        [&](PPCContext* ctx) {
-          opt_v4 = ctx->v[4];
-          opt_r3 = ctx->r[3];
-        });
-    REQUIRE(ref_r3 == opt_r3);
-    REQUIRE(ref_v4 == opt_v4);
-    ref_test.memory->SystemHeapFree(guest_va_ref);
-    opt_test.memory->SystemHeapFree(guest_va_opt);
+    for (bool promote : {false, true}) {
+      RunWithVec128Promotion(promote, build_fn, [&](TestFunction& test) {
+        if (promote) {
+          test.processors[0]->set_data_fault_hook(
+              [](PPCContext* /*ctx*/, uint32_t /*pc*/, bool /*is_store*/,
+                 uint32_t /*addr*/) -> uint32_t { return 0u; });
+        }
+        const uint32_t guest_va = test.memory->SystemHeapAlloc(64u, 16u);
+        REQUIRE(guest_va != 0u);
+        *reinterpret_cast<uint32_t*>(test.memory->TranslateVirtual(guest_va)) =
+            0x13572468u;
+        test.Run([&](PPCContext* ctx) { ctx->r[4] = guest_va; },
+                 [&](PPCContext* ctx) {
+                   REQUIRE(ctx->r[3] == 0x13572468u);
+                   REQUIRE(ctx->v[4] == vec128i(0xBEEF0001u, 0xBEEF0002u,
+                                                0xBEEF0003u, 0xBEEF0004u));
+                 });
+        test.memory->SystemHeapFree(guest_va);
+      });
+    }
   }
 }
 
@@ -217,6 +216,8 @@ TEST_CASE("WAVE4_CTX_PROMOTE_CONTEXT_BARRIER_SYNC", "[wave4][vec128]") {
   const uint32_t v4_off = static_cast<uint32_t>(offsetof(PPCContext, v[4]));
 
   HIRBuilder b;
+
+  b.MakeCurrent();
   b.StoreContext(msr_off, b.LoadConstantUint64(0x8000ULL));
   StoreVR(b, 4, b.LoadConstantVec128(vec128i(10, 20, 30, 40)));
   b.ContextBarrier();
@@ -251,6 +252,7 @@ TEST_CASE("WAVE4_VEC128_PROMOTED_EXTRACT_INSERT_PERMUTE", "[wave4][vec128]") {
   // Direct Value::Insert out-of-range index masking invariant check.
   {
     HIRBuilder b;
+    b.MakeCurrent();
     Value* v_i8 = b.LoadConstantVec128(
         vec128b(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15));
     Value* idx_19 = b.LoadConstantUint8(19);  // 19 & 0xF == 3 -> 3 ^ 3 == 0
@@ -316,28 +318,25 @@ TEST_CASE("WAVE4_VEC128_PROMOTED_EXTRACT_INSERT_PERMUTE", "[wave4][vec128]") {
     b.Return();
   };
 
-  cvars::context_promote_vec128 = false;
-  TestFunction ref_test(build_fn);
-  cvars::context_promote_vec128 = true;
-  TestFunction opt_test(build_fn);
-
   std::array<vec128_t, 10> ref_v = {}, opt_v = {};
   uint64_t ref_r3 = 0, ref_r4 = 0, opt_r3 = 0, opt_r4 = 0;
 
-  ref_test.Run(
-      [](PPCContext*) {},
-      [&](PPCContext* ctx) {
-        ref_r3 = ctx->r[3];
-        ref_r4 = ctx->r[4];
-        for (size_t i = 0; i < 10; ++i) ref_v[i] = ctx->v[i];
-      });
-  opt_test.Run(
-      [](PPCContext*) {},
-      [&](PPCContext* ctx) {
-        opt_r3 = ctx->r[3];
-        opt_r4 = ctx->r[4];
-        for (size_t i = 0; i < 10; ++i) opt_v[i] = ctx->v[i];
-      });
+  RunWithVec128Promotion(false, build_fn, [&](TestFunction& test) {
+    test.Run([](PPCContext*) {},
+             [&](PPCContext* ctx) {
+               ref_r3 = ctx->r[3];
+               ref_r4 = ctx->r[4];
+               for (size_t i = 0; i < 10; ++i) ref_v[i] = ctx->v[i];
+             });
+  });
+  RunWithVec128Promotion(true, build_fn, [&](TestFunction& test) {
+    test.Run([](PPCContext*) {},
+             [&](PPCContext* ctx) {
+               opt_r3 = ctx->r[3];
+               opt_r4 = ctx->r[4];
+               for (size_t i = 0; i < 10; ++i) opt_v[i] = ctx->v[i];
+             });
+  });
 
   REQUIRE(ref_r3 == opt_r3);
   REQUIRE(ref_r4 == opt_r4);
@@ -391,28 +390,25 @@ TEST_CASE("WAVE4_VEC128_PROMOTED_ALU_SCRATCH_AND_SELECT", "[wave4][vec128]") {
     b.Return();
   };
 
-  cvars::context_promote_vec128 = false;
-  TestFunction ref_test(build_fn);
-  cvars::context_promote_vec128 = true;
-  TestFunction opt_test(build_fn);
-
   std::array<vec128_t, 17> ref_v = {}, opt_v = {};
   double ref_f3 = 0.0, ref_f4 = 0.0, opt_f3 = 0.0, opt_f4 = 0.0;
 
-  ref_test.Run(
-      [](PPCContext*) {},
-      [&](PPCContext* ctx) {
-        ref_f3 = ctx->f[3];
-        ref_f4 = ctx->f[4];
-        for (size_t i = 0; i < 17; ++i) ref_v[i] = ctx->v[i];
-      });
-  opt_test.Run(
-      [](PPCContext*) {},
-      [&](PPCContext* ctx) {
-        opt_f3 = ctx->f[3];
-        opt_f4 = ctx->f[4];
-        for (size_t i = 0; i < 17; ++i) opt_v[i] = ctx->v[i];
-      });
+  RunWithVec128Promotion(false, build_fn, [&](TestFunction& test) {
+    test.Run([](PPCContext*) {},
+             [&](PPCContext* ctx) {
+               ref_f3 = ctx->f[3];
+               ref_f4 = ctx->f[4];
+               for (size_t i = 0; i < 17; ++i) ref_v[i] = ctx->v[i];
+             });
+  });
+  RunWithVec128Promotion(true, build_fn, [&](TestFunction& test) {
+    test.Run([](PPCContext*) {},
+             [&](PPCContext* ctx) {
+               opt_f3 = ctx->f[3];
+               opt_f4 = ctx->f[4];
+               for (size_t i = 0; i < 17; ++i) opt_v[i] = ctx->v[i];
+             });
+  });
 
   uint64_t ref_f3_bits = 0, opt_f3_bits = 0, ref_f4_bits = 0, opt_f4_bits = 0;
   std::memcpy(&ref_f3_bits, &ref_f3, 8);
@@ -537,6 +533,8 @@ TEST_CASE("WAVE4_DSE_CROSS_BLOCK_EXTENDED_AND_BARRIER", "[wave4][crossblock]") {
   const uint32_t cr0_off = static_cast<uint32_t>(offsetof(PPCContext, cr0));
 
   HIRBuilder b;
+
+  b.MakeCurrent();
   auto* target_lbl = b.NewLabel();
 
   // r5: 8B store overwritten in target block (dead across block!),
@@ -892,6 +890,8 @@ TEST_CASE("WAVE4_LOOP_PROMOTION_FAULT_EXACT_MEMORY_AND_EXTENDED_BLOCK",
         processor->backend()->CreateGuestFunction(raw_ptr, 0x80001000u));
 
     HIRBuilder b;
+
+    b.MakeCurrent();
     auto* loop_lbl = b.NewLabel();
     auto* post_lbl = b.NewLabel();
     b.Branch(loop_lbl);
@@ -997,6 +997,7 @@ TEST_CASE("WAVE4_LOOP_PROMO_IN_LOOP_FALLTHROUGH_BACKEDGE",
     //         B2(hdr_lbl):   r5 -= 1; BranchTrue(r5 != 0, latch_lbl); Return()
     // Preheader must NOT be inserted between B1 and B2.
     HIRBuilder b;
+    b.MakeCurrent();
     auto* latch_lbl = b.NewLabel();
     auto* hdr_lbl = b.NewLabel();
     b.Branch(hdr_lbl);
@@ -1073,6 +1074,7 @@ TEST_CASE("WAVE4_LOOP_PROMO_FINALIZATION_PRESERVES_FLUSH_BRANCH",
   // unanchored fallthrough branches.
   {
     HIRBuilder b;
+    b.MakeCurrent();
     auto* b1_lbl = b.NewLabel();
     auto* b2_lbl = b.NewLabel();
     b.Branch(b1_lbl);
@@ -1135,6 +1137,8 @@ TEST_CASE("WAVE4_LOOP_PROMO_FINALIZATION_PRESERVES_FLUSH_BRANCH",
         processor->backend()->CreateGuestFunction(raw_ptr, 0x80001000u));
 
     HIRBuilder b;
+
+    b.MakeCurrent();
     auto* hdr_lbl = b.NewLabel();
     auto* exit_lbl = b.NewLabel();
     auto* cont_lbl = b.NewLabel();
@@ -1243,6 +1247,8 @@ TEST_CASE("WAVE4_LOOP_PROMO_EBB_MIDBLOCK_BRANCH_DIRTY_IN",
         processor->backend()->CreateGuestFunction(raw_ptr, 0x80001000u));
 
     HIRBuilder b;
+
+    b.MakeCurrent();
     auto* hdr_lbl = b.NewLabel();
     auto* body_lbl = b.NewLabel();
     auto* exit_lbl = b.NewLabel();

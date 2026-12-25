@@ -20,6 +20,10 @@ PropertiesObjectJSON::PropertiesObjectJSON() : properties_({}) {}
 PropertiesObjectJSON::~PropertiesObjectJSON() = default;
 
 bool PropertiesObjectJSON::Deserialize(const rapidjson::Value& obj) {
+  if (!obj.IsObject()) {
+    return false;
+  }
+
   if (obj.HasMember("properties")) {
     auto& propertiesObj = obj["properties"];
 
@@ -28,6 +32,10 @@ bool PropertiesObjectJSON::Deserialize(const rapidjson::Value& obj) {
     }
 
     for (const auto& serialized_property : propertiesObj.GetArray()) {
+      if (!serialized_property.IsString()) {
+        continue;
+      }
+
       const std::optional<xam::Property> property =
           xam::Property::DeserializeBase64(serialized_property.GetString());
 

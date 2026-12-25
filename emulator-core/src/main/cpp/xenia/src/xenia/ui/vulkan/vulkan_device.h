@@ -18,6 +18,7 @@
 #include <utility>
 #include <vector>
 
+#include "xenia/ui/vulkan/vulkan_capability_tier.h"
 #include "xenia/ui/vulkan/vulkan_instance.h"
 // This header is also consumed by GPU targets that do not link ZeroFG. Keep
 // the data-only capability type reachable without adding a core dependency.
@@ -124,6 +125,8 @@ class VulkanDevice {
     uint32_t maxGeometryInputComponents = 64;
     uint32_t maxGeometryOutputComponents = 64;
     uint32_t maxFragmentInputComponents = 64;
+    uint32_t maxFragmentOutputAttachments = 4;
+    uint32_t maxFragmentDualSrcAttachments = 0;
     uint32_t maxFragmentCombinedOutputResources = 4;
     float maxSamplerAnisotropy = 1.0f;
     float timestampPeriod = 0.0f;
@@ -140,6 +143,7 @@ class VulkanDevice {
     VkDeviceSize minStorageBufferOffsetAlignment = 256;
     uint32_t maxFramebufferWidth = 4096;
     uint32_t maxFramebufferHeight = 4096;
+    uint32_t maxColorAttachments = 4;
     VkSampleCountFlags framebufferColorSampleCounts =
         VK_SAMPLE_COUNT_1_BIT | VK_SAMPLE_COUNT_4_BIT;
     VkSampleCountFlags framebufferDepthSampleCounts =
@@ -163,6 +167,7 @@ class VulkanDevice {
     bool robustBufferAccess = false;
     bool fullDrawIndexUint32 = false;
     bool independentBlend = false;
+    bool dualSrcBlend = false;
     bool geometryShader = false;
     bool tessellationShader = false;
     bool sampleRateShading = false;
@@ -387,12 +392,24 @@ class VulkanDevice {
     int32_t maliDriverMinorP = 0;
     bool maliCapSpirv13 = false;
     bool maliRewriteScalarSelect = false;
+
+    // Passive telemetry only: records whether VK_QCOM_tile_shading was
+    // advertised by the physical device. The extension is NEVER requested or
+    // enabled in 0.6.0.
+    bool qcomTileShadingAdvertised = false;
   };
 
   // Properties of the core API and enabled extensions, and enabled features.
   // Some supported functionality is enabled conditionally based on the
   // `with_swapchain` and `with_gpu_emulation` options.
   const Properties& properties() const { return properties_; }
+
+  const VulkanCapabilityProfile& capability_profile() const {
+    return capability_profile_;
+  }
+  VulkanCapabilityTier capability_tier() const {
+    return capability_profile_.tier;
+  }
 
   // Enabled extensions not fully covered by the device properties and optional
   // feature flags in the `Properties` structure (primarily those adding API
@@ -449,6 +466,10 @@ class VulkanDevice {
     // VK_KHR_fragment_shading_rate (#227), only requested with
     // vulkan_fragment_shading_rate.
     bool ext_KHR_fragment_shading_rate = false;
+    // VK_KHR_pipeline_binary (#484), only requested with vulkan_pipeline_binary.
+    // True only with the feature on, along with that of VK_KHR_maintenance5
+    // (#471), on a driver that does not prefer its internal cache.
+    bool ext_KHR_pipeline_binary = false;
     // VK_KHR_buffer_device_address (#245, promoted to 1.2)
     bool ext_1_2_KHR_buffer_device_address = false;
     bool ext_KHR_buffer_device_address = false;
@@ -599,6 +620,8 @@ class VulkanDevice {
     // VK_EXT_extended_dynamic_state3 (#456) - never promoted, always loaded by
     // EXT name and only when the extension is present (optional, non-fatal).
 #include "xenia/ui/vulkan/functions/device_ext_extended_dynamic_state3.inc"
+    // VK_KHR_pipeline_binary (#484, optional, non-fatal).
+#include "xenia/ui/vulkan/functions/device_khr_pipeline_binary.inc"
     // VK_KHR_push_descriptor (#81, optional, non-fatal).
 #include "xenia/ui/vulkan/functions/device_khr_push_descriptor.inc"
     // VK_EXT_descriptor_buffer (#317, optional, non-fatal).
@@ -785,6 +808,7 @@ class VulkanDevice {
 
   Properties properties_;
   Extensions extensions_;
+  VulkanCapabilityProfile capability_profile_;
   zerofg::Capabilities zerofg_backend_capabilities_;
 
   VkDevice device_ = nullptr;

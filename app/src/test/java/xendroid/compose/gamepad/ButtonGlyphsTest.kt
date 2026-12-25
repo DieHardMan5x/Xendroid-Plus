@@ -4,13 +4,17 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class ButtonGlyphsTest {
-    @Test fun defaultsToXboxAndParsesKeysSafely() {
-        assertEquals(ButtonGlyphStyle.XBOX, ButtonGlyphStyle.parse(null))
-        assertEquals(ButtonGlyphStyle.XBOX, ButtonGlyphStyle.parse("unknown"))
+    @Test fun defaultsToAutoAndCyclesAllFourFamiliesSafely() {
+        assertEquals(ButtonGlyphStyle.AUTO, ButtonGlyphStyle.parse(null))
+        assertEquals(ButtonGlyphStyle.AUTO, ButtonGlyphStyle.parse("unknown"))
+        assertEquals(ButtonGlyphStyle.XBOX, ButtonGlyphStyle.parse("xbox"))
         assertEquals(ButtonGlyphStyle.PLAYSTATION, ButtonGlyphStyle.parse("playstation"))
         assertEquals(ButtonGlyphStyle.PLAYSTATION, ButtonGlyphStyle.parse("PLAYSTATION"))
+        assertEquals(ButtonGlyphStyle.NINTENDO, ButtonGlyphStyle.parse("nintendo"))
+        assertEquals(ButtonGlyphStyle.XBOX, ButtonGlyphStyle.AUTO.next())
         assertEquals(ButtonGlyphStyle.PLAYSTATION, ButtonGlyphStyle.XBOX.next())
-        assertEquals(ButtonGlyphStyle.XBOX, ButtonGlyphStyle.PLAYSTATION.next())
+        assertEquals(ButtonGlyphStyle.NINTENDO, ButtonGlyphStyle.PLAYSTATION.next())
+        assertEquals(ButtonGlyphStyle.AUTO, ButtonGlyphStyle.NINTENDO.next())
     }
 
     @Test fun mapsAllStandardLabelsToPlayStationAndLeavesXboxUnchanged() {

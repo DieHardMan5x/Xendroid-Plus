@@ -39,24 +39,22 @@ double guest_time_scalar_ = 1.0;
 uint64_t guest_tick_frequency_ = Clock::host_tick_frequency_platform();
 // Base FILETIME of the guest system from app start.
 uint64_t guest_system_time_base_ = Clock::QueryHostSystemTime();
-// Combined time and frequency ratio between host and guest.
-// Split in numerator (first) and denominator (second).
-// Computed by RecomputeGuestTickScalar.
-std::pair<uint64_t, uint64_t> guest_tick_ratio_ = std::make_pair(1, 1);
-
-// Native guest ticks.
-uint64_t last_guest_tick_count_ = 0;
-// Last sampled host tick count.
-uint64_t last_host_tick_count_ = Clock::QueryHostTickCount();
+// Guest ticks over host ticks. Its rate is the combined time and frequency ratio
+// between host and guest, computed by ComputeGuestTickRatio.
+static GuestTickLine guest_tick_line_(
+    GuestTickLine::Anchor{Clock::QueryHostTickCount()});
 // Refcounted hold state: guest time progression is frozen whenever count > 0.
 GuestTimeHoldRefCounter guest_time_hold_counter_;
-uint64_t held_host_tick_count_ = 0;
 uint64_t held_host_system_time_ = 0;
+#if XE_ARCH_AMD64
+// The count as of the last read by any thread, for GetGuestTickCountPointer.
+static std::atomic<uint64_t> published_guest_tick_count_{0};
+#endif
 
 using tick_mutex_type = std::mutex;
 
-// Mutex to ensure last_host_tick_count_ and last_guest_tick_count_ are in sync
-// std::mutex tick_mutex_;
+// Serializes the changes of guest_tick_line_ and of the values above. Reading
+// the guest tick count does not take it.
 static tick_mutex_type tick_mutex_;
 
 static std::pair<uint64_t, uint64_t> ComputeGuestTickRatio(
@@ -73,46 +71,31 @@ static std::pair<uint64_t, uint64_t> ComputeGuestTickRatio(
   return frac;
 }
 
-void RecomputeGuestTickScalar() {
+static void SetGuestTickRate(uint64_t frequency, double time_scalar) {
+  const auto ratio = ComputeGuestTickRatio(frequency, time_scalar);
   std::lock_guard<tick_mutex_type> lock(tick_mutex_);
-  guest_tick_ratio_ =
-      ComputeGuestTickRatio(guest_tick_frequency_, guest_time_scalar_);
+  GuestTickLine::Writer line(guest_tick_line_);
+  line.anchor.MoveTo(Clock::QueryHostTickCount());
+  if (frequency != guest_tick_frequency_) {
+    // The count so far is in ticks of the previous frequency.
+    line.anchor.guest =
+        ClockMulDiv64(line.anchor.guest, frequency, guest_tick_frequency_);
+  }
+  line.anchor.numerator = ratio.first;
+  line.anchor.denominator = ratio.second;
+  guest_tick_frequency_ = frequency;
+  guest_time_scalar_ = time_scalar;
 }
 
-// Update the guest timer for all threads.
-// Return a copy of the value so locking is reduced.
-uint64_t UpdateGuestClock() {
-  uint64_t host_tick_count = Clock::QueryHostTickCount();
-
+static uint64_t CurrentGuestTickCount() {
+  // Before the anchor is loaded, see GuestTickLine::Load.
+  const uint64_t host_tick_count = Clock::QueryHostTickCount();
+  const GuestTickLine::Anchor anchor = guest_tick_line_.Load();
   if (cvars::clock_no_scaling) {
-    std::lock_guard<tick_mutex_type> lock(tick_mutex_);
-    const uint64_t effective_ticks = guest_time_hold_counter_.is_held()
-                                         ? held_host_tick_count_
-                                         : host_tick_count;
-    return ClockMulDiv64(effective_ticks, guest_tick_ratio_.first,
-                         guest_tick_ratio_.second);
+    return ClockMulDiv64(anchor.held ? anchor.host : host_tick_count,
+                         anchor.numerator, anchor.denominator);
   }
-
-  std::unique_lock<tick_mutex_type> lock(tick_mutex_, std::defer_lock);
-  if (lock.try_lock()) {
-    if (guest_time_hold_counter_.is_held()) {
-      last_host_tick_count_ = host_tick_count;
-      return last_guest_tick_count_;
-    }
-    // Translate host tick count to guest tick count.
-    uint64_t host_tick_delta = host_tick_count > last_host_tick_count_
-                                   ? host_tick_count - last_host_tick_count_
-                                   : 0;
-    last_host_tick_count_ = host_tick_count;
-    uint64_t guest_tick_delta = ClockMulDiv64(
-        host_tick_delta, guest_tick_ratio_.first, guest_tick_ratio_.second);
-    last_guest_tick_count_ += guest_tick_delta;
-    return last_guest_tick_count_;
-  } else {
-    // Wait until another thread has finished updating the clock.
-    lock.lock();
-    return last_guest_tick_count_;
-  }
+  return anchor.GuestTicksAt(host_tick_count);
 }
 
 // Offset of the current guest system file time relative to the guest base time.
@@ -125,7 +108,7 @@ inline uint64_t QueryGuestSystemTimeOffset() {
     return sys_time - guest_system_time_base_;
   }
 
-  auto guest_tick_count = UpdateGuestClock();
+  auto guest_tick_count = CurrentGuestTickCount();
 
   uint64_t numerator = 10000000;  // 100ns/10MHz resolution
   uint64_t denominator = guest_tick_frequency_;
@@ -157,28 +140,36 @@ void Clock::set_guest_time_scalar(double scalar) {
     return;
   }
 
-  guest_time_scalar_ = scalar;
-  RecomputeGuestTickScalar();
+  SetGuestTickRate(guest_tick_frequency_, scalar);
 }
 
 std::pair<uint64_t, uint64_t> Clock::guest_tick_ratio() {
-  std::lock_guard<tick_mutex_type> lock(tick_mutex_);
-  return guest_tick_ratio_;
+  const GuestTickLine::Anchor anchor = guest_tick_line_.Load();
+  return {anchor.numerator, anchor.denominator};
 }
 
 uint64_t Clock::guest_tick_frequency() { return guest_tick_frequency_; }
 
 void Clock::set_guest_tick_frequency(uint64_t frequency) {
-  guest_tick_frequency_ = frequency;
-  RecomputeGuestTickScalar();
+  SetGuestTickRate(frequency, guest_time_scalar_);
 }
 
 uint64_t Clock::QueryGuestTickCount() {
-  auto guest_tick_count = UpdateGuestClock();
+  const uint64_t guest_tick_count = CurrentGuestTickCount();
+#if XE_ARCH_AMD64
+  published_guest_tick_count_.store(guest_tick_count,
+                                    std::memory_order_relaxed);
+#endif
   return guest_tick_count;
 }
 
-uint64_t* Clock::GetGuestTickCountPointer() { return &last_guest_tick_count_; }
+#if XE_ARCH_AMD64
+uint64_t* Clock::GetGuestTickCountPointer() {
+  static_assert(sizeof(published_guest_tick_count_) == sizeof(uint64_t));
+  return reinterpret_cast<uint64_t*>(&published_guest_tick_count_);
+}
+#endif
+
 uint64_t Clock::QueryGuestSystemTime() {
   if (cvars::clock_no_scaling) {
     std::lock_guard<tick_mutex_type> lock(tick_mutex_);
@@ -212,33 +203,23 @@ void Clock::SetGuestSystemTime(uint64_t system_time) {
 }
 
 void Clock::HoldGuestTime(bool hold) {
-  const uint64_t host_tick_count = Clock::QueryHostTickCount();
   const uint64_t host_system_time = Clock::QueryHostSystemTime();
   std::lock_guard<tick_mutex_type> lock(tick_mutex_);
-  if (hold) {
-    if (!guest_time_hold_counter_.Acquire()) {
-      return;
-    }
-    if (!cvars::clock_no_scaling) {
-      const uint64_t host_tick_delta =
-          host_tick_count > last_host_tick_count_
-              ? host_tick_count - last_host_tick_count_
-              : 0;
-      last_guest_tick_count_ += ClockMulDiv64(
-          host_tick_delta, guest_tick_ratio_.first, guest_tick_ratio_.second);
-    } else {
-      held_host_tick_count_ = host_tick_count;
+  if (hold ? !guest_time_hold_counter_.Acquire()
+           : !guest_time_hold_counter_.Release()) {
+    return;
+  }
+  {
+    GuestTickLine::Writer line(guest_tick_line_);
+    line.anchor.MoveTo(Clock::QueryHostTickCount());
+    line.anchor.held = hold;
+  }
+  if (cvars::clock_no_scaling) {
+    if (hold) {
       held_host_system_time_ = host_system_time;
+    } else if (host_system_time > held_host_system_time_) {
+      guest_system_time_base_ += host_system_time - held_host_system_time_;
     }
-    last_host_tick_count_ = host_tick_count;
-  } else {
-    if (!guest_time_hold_counter_.Release()) {
-      return;
-    }
-    if (cvars::clock_no_scaling && host_system_time > held_host_system_time_) {
-      guest_system_time_base_ += (host_system_time - held_host_system_time_);
-    }
-    last_host_tick_count_ = host_tick_count;
   }
 }
 
@@ -251,18 +232,14 @@ uint64_t Clock::GuestTimeHoldEpoch() {
 }
 
 Clock::SavedState Clock::SaveState() {
-  const uint64_t host_tick = Clock::QueryHostTickCount();
   const uint64_t host_sys = Clock::QueryHostSystemTime();
   std::lock_guard<tick_mutex_type> lock(tick_mutex_);
   SavedState out;
   out.time_scalar = guest_time_scalar_;
   out.tick_frequency = guest_tick_frequency_;
   out.system_time_base = guest_system_time_base_;
+  out.guest_tick_count = CurrentGuestTickCount();
   if (cvars::clock_no_scaling) {
-    const uint64_t eff_tick =
-        guest_time_hold_counter_.is_held() ? held_host_tick_count_ : host_tick;
-    out.guest_tick_count = ClockMulDiv64(eff_tick, guest_tick_ratio_.first,
-                                         guest_tick_ratio_.second);
     const uint64_t eff_sys =
         guest_time_hold_counter_.is_held() ? held_host_system_time_ : host_sys;
     uint64_t num = 10000000;
@@ -270,35 +247,25 @@ Clock::SavedState Clock::SaveState() {
     reduce_fraction(num, den);
     const uint64_t sys_offset = ClockMulDiv64(out.guest_tick_count, num, den);
     out.system_time_base = eff_sys > sys_offset ? (eff_sys - sys_offset) : 0;
-  } else {
-    if (!guest_time_hold_counter_.is_held()) {
-      const uint64_t host_tick_delta =
-          host_tick > last_host_tick_count_ ? host_tick - last_host_tick_count_
-                                            : 0;
-      last_guest_tick_count_ += ClockMulDiv64(
-          host_tick_delta, guest_tick_ratio_.first, guest_tick_ratio_.second);
-      last_host_tick_count_ = host_tick;
-    }
-    out.guest_tick_count = last_guest_tick_count_;
   }
   return out;
 }
 
 void Clock::RestoreState(const SavedState& state) {
-  const uint64_t host_tick = Clock::QueryHostTickCount();
   const uint64_t host_sys = Clock::QueryHostSystemTime();
   const double scalar = state.time_scalar > 0.0 ? state.time_scalar : 1.0;
   const uint64_t freq = state.tick_frequency ? state.tick_frequency : 50000000;
   const auto ratio = ComputeGuestTickRatio(freq, scalar);
   std::lock_guard<tick_mutex_type> lock(tick_mutex_);
+  GuestTickLine::Writer line(guest_tick_line_);
   guest_time_scalar_ = scalar;
   guest_tick_frequency_ = freq;
-  guest_tick_ratio_ = ratio;
   guest_system_time_base_ = state.system_time_base;
-  last_guest_tick_count_ = state.guest_tick_count;
-  last_host_tick_count_ = host_tick;
-  held_host_tick_count_ = host_tick;
   held_host_system_time_ = host_sys;
+  line.anchor.host = Clock::QueryHostTickCount();
+  line.anchor.guest = state.guest_tick_count;
+  line.anchor.numerator = ratio.first;
+  line.anchor.denominator = ratio.second;
 }
 
 uint32_t Clock::ScaleGuestDurationMillis(uint32_t guest_ms) {

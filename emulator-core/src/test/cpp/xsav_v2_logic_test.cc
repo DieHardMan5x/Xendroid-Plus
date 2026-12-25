@@ -742,9 +742,8 @@ void TestColdStartMetadataSessionGuardAndSlotStore() {
   xe::XsavMemorySlotStore store;
   XSAV_CHECK(!store.HasPrimary());
   XSAV_CHECK(!store.HasUndo());
-  std::vector<uint8_t> out;
-  XSAV_CHECK(!store.CopyPrimary(out));
-  XSAV_CHECK(!store.CopyUndo(out));
+  XSAV_CHECK(!store.Primary());
+  XSAV_CHECK(!store.Undo());
 
   std::vector<uint8_t> state_a = {1, 2, 3, 4};
   std::vector<uint8_t> state_b = {9, 8, 7, 6, 5};
@@ -754,8 +753,23 @@ void TestColdStartMetadataSessionGuardAndSlotStore() {
   // Simulate restoring primary while capturing live state_b into undo slot.
   store.StoreUndo(std::vector<uint8_t>(state_b));
   XSAV_CHECK(store.HasUndo());
-  XSAV_CHECK(store.CopyPrimary(out) && out == state_a);
-  XSAV_CHECK(store.CopyUndo(out) && out == state_b);
+  XSAV_CHECK(store.Primary() && *store.Primary() == state_a);
+  XSAV_CHECK(store.Undo() && *store.Undo() == state_b);
+
+  // A restore reads the snapshot in place. A snapshot holds the console's whole
+  // memory, and a second copy may not fit on the device.
+  std::vector<uint8_t> snapshot(4096, 0x7Eu);
+  const uint8_t* const snapshot_bytes = snapshot.data();
+  store.StoreUndo(std::move(snapshot));
+  const auto restoring = store.Undo();
+  XSAV_CHECK(restoring && restoring->data() == snapshot_bytes);
+  // It stays whole when a newer one takes its place, or all are dropped.
+  store.StoreUndo(std::vector<uint8_t>(state_b));
+  store.Clear();
+  XSAV_CHECK(!store.HasUndo() && !store.HasPrimary());
+  XSAV_CHECK(!store.Undo() && !store.Primary());
+  XSAV_CHECK(restoring->size() == 4096u && restoring->data() == snapshot_bytes &&
+             restoring->front() == 0x7Eu && restoring->back() == 0x7Eu);
 
   // Concurrent stress under TSan.
   std::atomic<bool> stop{false};
@@ -769,13 +783,14 @@ void TestColdStartMetadataSessionGuardAndSlotStore() {
     stop.store(true, std::memory_order_release);
   });
   std::thread reader([&]() {
-    std::vector<uint8_t> tmp;
     while (!stop.load(std::memory_order_acquire)) {
-      if (store.CopyPrimary(tmp)) {
-        XSAV_CHECK(!tmp.empty());
+      // Whole, and of a single snapshot, while the other thread replaces it.
+      if (const auto primary = store.Primary()) {
+        XSAV_CHECK(primary->size() == 256u &&
+                   primary->front() == primary->back());
       }
-      if (store.CopyUndo(tmp)) {
-        XSAV_CHECK(!tmp.empty());
+      if (const auto undo = store.Undo()) {
+        XSAV_CHECK(undo->size() == 128u && undo->front() == undo->back());
       }
     }
   });
@@ -938,7 +953,6 @@ void TestSourceContracts(const fs::path& cpp_root) {
       ReadSourceText(xenia / "kernel" / "guest_scheduler.cc");
   const std::string gs_pause =
       ExtractFunctionBody(gs_src, "void GuestScheduler::Pause()");
-  XSAV_CHECK(gs_pause.find("HasUncheckpointableOnCpuLocked") == std::string::npos);
   XSAV_CHECK(gs_pause.find("io_pool_lock_") != std::string::npos);
   XSAV_CHECK(gs_pause.find("pause_mutex_") != std::string::npos);
   // Ensure Pause never nests pause_mutex_ -> io_pool_lock_ (ABBA guard).

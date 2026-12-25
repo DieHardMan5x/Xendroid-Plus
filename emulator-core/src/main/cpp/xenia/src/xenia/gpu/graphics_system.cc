@@ -11,6 +11,9 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <new>
 
 #include "xenia/base/byte_stream.h"
 #include "xenia/base/clock.h"
@@ -90,9 +93,13 @@ __declspec(dllexport) uint32_t AmdPowerXpressRequestHighPerformance = 1;
 #endif  // XE_PLATFORM_WIN32
 
 GraphicsSystem::GraphicsSystem() : frame_limiter_worker_running_(false) {
-  register_file_ = reinterpret_cast<RegisterFile*>(memory::AllocFixed(
+  // f60b85d0c: Placement-new RegisterFile so its constructor initializes
+  // hardware reset register values (including guard band clip registers)
+  // instead of leaving AllocFixed memory all-zero.
+  void* register_file_mem = memory::AllocFixed(
       nullptr, sizeof(RegisterFile), memory::AllocationType::kReserveCommit,
-      memory::PageAccess::kReadWrite));
+      memory::PageAccess::kReadWrite);
+  register_file_ = new (register_file_mem) RegisterFile();
 }
 
 GraphicsSystem::~GraphicsSystem() = default;
@@ -182,6 +189,7 @@ X_STATUS GraphicsSystem::Setup(cpu::Processor* processor,
             bool vblank_borrowed = false;
             constexpr double duration_scalar = 1.0;
 #endif
+            bool was_paced = true;
 
             while (frame_limiter_worker_running_) {
               // If there is no title running then there is no need for guest
@@ -192,15 +200,28 @@ X_STATUS GraphicsSystem::Setup(cpu::Processor* processor,
               }
 
               // Read guest_display_refresh_cap cvar each frame to allow
-              // runtime changes
-              // true: Fire vblanks at fixed rate (50Hz PAL, 60Hz NTSC)
-              // false: Fire vblanks limited by framerate_limit or 1ms
-              // Note: framerate_limit is handled separately at IssueSwap for
-              // host presentation throttling
-              bool refresh_cap_enabled = cvars::guest_display_refresh_cap;
+              // runtime changes.
+              // - guest_display_refresh_cap == true: fixed 50/60 Hz guest vblank.
+              // - guest_display_refresh_cap == false && framerate_limit > 0:
+              //   pace guest vblank at effective framerate_limit (maintaining
+              //   60 Hz when smart_30fps_lock && limit < 60) instead of 1000 Hz.
+              // - guest_display_refresh_cap == false && framerate_limit == 0:
+              //   unlimited 1 ms fallback.
+              const bool refresh_cap_enabled = cvars::guest_display_refresh_cap;
+              const uint32_t vblank_hz = ComputeEffectiveVblankHz(
+                  GetGuestVblankRateHz(), refresh_cap_enabled,
+                  cvars::framerate_limit, cvars::smart_30fps_lock);
 
-              if (refresh_cap_enabled) {
-                const uint32_t vblank_hz = GetGuestVblankRateHz();
+              if (vblank_hz > 0) {
+                if (!was_paced) {
+                  was_paced = true;
+#if XE_PLATFORM_WIN32 || XE_PLATFORM_MAC
+                  last_frame_time = Clock::QueryGuestTickCount();
+#elif XE_PLATFORM_LINUX
+                  pacer.Start(Clock::QueryGuestTickCount());
+                  vblank_borrowed = false;
+#endif
+                }
                 const uint64_t sleep_ns = static_cast<uint64_t>(
                     (1000000000.0 / static_cast<double>(vblank_hz)) *
                     duration_scalar);
@@ -302,9 +323,9 @@ X_STATUS GraphicsSystem::Setup(cpu::Processor* processor,
                 }
 #endif
               } else {
-                // Unlimited mode (guest_display_refresh_cap=false) - fire
-                // vblanks as fast as possible Host presentation is separately
-                // throttled by framerate_limit
+                was_paced = false;
+                // Unlimited mode (guest_display_refresh_cap=false and
+                // framerate_limit=0) - fire vblanks as fast as possible.
                 MarkVblank();
                 threading::Sleep(std::chrono::milliseconds(1));
               }
@@ -370,21 +391,35 @@ void GraphicsSystem::OnHostGpuLossFromAnyThread(
   // in this case there's no user who needs uninterrupted gameplay, or somehow
   // protect it with a mutex so any thread can be considered a UI thread and
   // reset).
-  if (host_gpu_loss_reported_.test_and_set(std::memory_order_relaxed)) {
+  if (host_gpu_loss_reported_.test_and_set(std::memory_order_acq_rel)) {
     return;
   }
+  host_gpu_lost_.store(true, std::memory_order_release);
+
+  std::string summary;
+  if (command_processor_) {
+    summary = command_processor_->FormatDeviceLostDiagnosticSummary();
+  }
+  if (summary.empty()) {
+    summary = "GPU_DEVICE_LOST: no command processor summary available\n";
+  }
+
+  XELOGE(
+      "GraphicsSystem: Host GPU device lost (responsible={}); shutting down "
+      "cleanly with EXIT_GPU_DEVICE_LOST ({}) instead of SIGABRT:\n{}",
+      is_responsible, kExitCodeGpuDeviceLost, summary);
 
 #if !XE_PLATFORM_xendroid
   // Android (xendroid) fork: do NOT rewrite the config from the emulator
-  // process. This path fires routinely on Adreno/Turnip device-loss, and
-  // SaveConfig() is a full-cvar dump that reseeds keys absent from the file to
-  // their DEFINE defaults and reformats it -- silently corrupting the in-app
-  // editor's config, right before we crash anyway. The editor is the only
-  // intended writer; the emulator reads at boot (see config.cc:57-64).
+  // process (see config.cc:57-64).
   config::SaveConfig();
 #endif
 
-  xe::FatalError("Graphics device lost (probably due to an internal error)");
+  // Flush both standard and async-signal-safe log buffers before clean exit so
+  // BootTrapAnalyzer / diagnostic zip always captures the full GPU report.
+  xe::FlushLog();
+  xe::FlushAllLogsBeforeAbort();
+  std::_Exit(kExitCodeGpuDeviceLost);
 }
 
 uint32_t GraphicsSystem::ReadRegisterThunk(void* ppc_context,
@@ -405,6 +440,11 @@ uint32_t GraphicsSystem::ReadRegister(uint32_t addr) {
       return 0x08100748;
     case XE_GPU_REG_RB_BC_CONTROL:
       return 0x0000200E;
+    case XE_GPU_REG_RBBM_PERFCOUNTER0_LOW:
+    case XE_GPU_REG_RBBM_PERFCOUNTER0_HI:
+    case XE_GPU_REG_RBBM_PERFCOUNTER1_LOW:
+    case XE_GPU_REG_RBBM_PERFCOUNTER1_HI:
+      return ReadPerfCounter(r);
     case XE_GPU_REG_D1MODE_V_COUNTER: {
       // Free-running scanline counter, like Xenos drives off the pixel clock.
       // Cycles 0..(total_lines-1) every frame, including the vertical-blank
@@ -462,6 +502,26 @@ void GraphicsSystem::WriteRegister(uint32_t addr, uint32_t value) {
       break;
     case 0x1844:  // AVIVO_D1GRPH_PRIMARY_SURFACE_ADDRESS
       break;
+    case XE_GPU_REG_D1CRTC_DOUBLE_BUFFER_CONTROL:
+      // Bit 0 takes the new surface registers and clears at once. Frames are
+      // shown from the guest's swaps, so there's nothing to take.
+      value &= ~UINT32_C(1);
+      break;
+    case XE_GPU_REG_DC_LUT_AUTOFILL:
+      // The fill finishes at once. Whether bit 0 stays set afterwards isn't
+      // known.
+      if (value & 0b1) {
+        const uint32_t write_enable_mask =
+            register_file()->values[XE_GPU_REG_DC_LUT_WRITE_EN_MASK];
+        command_processor_->CallInThread([this, write_enable_mask]() {
+          command_processor_->AutofillGammaRamp256EntryTable(write_enable_mask);
+        });
+      }
+      value |= 0b10;
+      break;
+    case XE_GPU_REG_CP_PERFMON_CNTL:
+      WritePerfmonControl(value);
+      break;
     default:
       XELOGW("Unknown GPU register {:04X} write: {:08X}", r, value);
       break;
@@ -469,6 +529,30 @@ void GraphicsSystem::WriteRegister(uint32_t addr, uint32_t value) {
 
   assert_true(r < RegisterFile::kRegisterCount);
   this->register_file()->values[r] = value;
+}
+
+void GraphicsSystem::WritePerfmonControl(uint32_t value) {
+  std::lock_guard<std::mutex> lock(perfmon_mutex_);
+  perfmon_clock_.WriteControl(value, Clock::QueryGuestTickCount());
+}
+
+uint32_t GraphicsSystem::ReadPerfCounter(uint32_t index) {
+  const uint32_t select =
+      register_file_->values[index <= XE_GPU_REG_RBBM_PERFCOUNTER0_HI
+                                 ? XE_GPU_REG_RBBM_PERFCOUNTER0_SELECT
+                                 : XE_GPU_REG_RBBM_PERFCOUNTER1_SELECT];
+  if (select) {
+    return register_file_->values[index];
+  }
+  uint64_t clocks;
+  {
+    std::lock_guard<std::mutex> lock(perfmon_mutex_);
+    clocks = perfmon_clock_.GetClocks(Clock::QueryGuestTickCount());
+  }
+  return (index == XE_GPU_REG_RBBM_PERFCOUNTER0_HI ||
+          index == XE_GPU_REG_RBBM_PERFCOUNTER1_HI)
+             ? uint32_t(clocks >> 32)
+             : uint32_t(clocks);
 }
 
 void GraphicsSystem::InitializeRingBuffer(uint32_t ptr, uint32_t size_log2) {
@@ -664,7 +748,14 @@ bool GraphicsSystem::Restore(ByteStream* stream) {
   vblank_period_ticks_.store(0, std::memory_order_release);
   vblank_skip_period_sample_ = false;
 
-  return command_processor_->Restore(stream);
+  if (!command_processor_->Restore(stream)) {
+    return false;
+  }
+  // The count itself isn't saved. A clock that was running goes on from zero
+  // rather than standing still.
+  WritePerfmonControl(0);
+  WritePerfmonControl(register_file_->values[XE_GPU_REG_CP_PERFMON_CNTL]);
+  return true;
 }
 
 std::pair<uint16_t, uint16_t> GraphicsSystem::GetInternalDisplayResolution() {

@@ -89,7 +89,26 @@ StartupParams XamModule::xnet_startup_params() {
   return xnet_startup_params_;
 }
 
-void XamModule::ShutdownSystemLink() { systemlink::Shutdown(); }
+void XamModule::TrackXNetBlock(uint32_t guest_address, XNetBlockKind kind) {
+  xnet_block_tracker_.Track(guest_address, kind);
+}
+
+bool XamModule::UntrackXNetBlock(uint32_t guest_address, XNetBlockKind kind) {
+  return xnet_block_tracker_.Untrack(guest_address, kind);
+}
+
+bool XamModule::IsXNetBlockTracked(uint32_t guest_address, XNetBlockKind kind) {
+  return xnet_block_tracker_.IsTracked(guest_address, kind);
+}
+
+void XamModule::ClearTrackedXNetBlocks() {
+  xnet_block_tracker_.Clear();
+}
+
+void XamModule::ShutdownSystemLink() {
+  ClearTrackedXNetBlocks();
+  systemlink::Shutdown();
+}
 
 }  // namespace xam
 }  // namespace kernel

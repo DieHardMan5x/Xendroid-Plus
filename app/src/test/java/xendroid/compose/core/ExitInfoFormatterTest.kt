@@ -348,4 +348,27 @@ class ExitInfoFormatterTest {
         assertTrue(redactedAnr.contains("[storage-path]"))
         assertTrue(redactedAnr.contains("0x82583D1C"))
     }
+
+    @Test fun classifiesExit86AsGpuDeviceLostCrash() {
+        val (rawCrash, rawReason) = xendroid.compose.sessions.SessionRuns.classifyExitReason(
+            ExitInfoFormatter.REASON_EXIT_SELF,
+            xendroid.compose.sessions.SessionRuns.EXIT_CODE_GPU_DEVICE_LOST,
+        )
+        assertTrue(rawCrash)
+        assertTrue(rawReason.contains("VK_ERROR_DEVICE_LOST"))
+
+        val (waitCrash, waitReason) = xendroid.compose.sessions.SessionRuns.classifyExitReason(
+            ExitInfoFormatter.REASON_EXIT_SELF,
+            xendroid.compose.sessions.SessionRuns.EXIT_CODE_GPU_DEVICE_LOST shl 8,
+        )
+        assertTrue(waitCrash)
+        assertTrue(waitReason.contains("exit 86"))
+
+        val (normalExit, normalReason) = xendroid.compose.sessions.SessionRuns.classifyExitReason(
+            ExitInfoFormatter.REASON_EXIT_SELF,
+            0,
+        )
+        assertFalse(normalExit)
+        assertTrue(normalReason.contains("status 0"))
+    }
 }

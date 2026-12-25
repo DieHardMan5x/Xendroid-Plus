@@ -85,5 +85,28 @@ void HostNotificationWindow::OnDraw(ImGuiIO& io) {
   ImGui::End();
 }
 
+void ShowHostNotification(ImGuiDrawer* imgui_drawer,
+                          HostNotificationMessage message,
+                          const std::string& title,
+                          const std::string& description, uint8_t user_index,
+                          uint8_t position_id) {
+  HostNotification notification;
+  notification.kind = HostNotificationKind::kHost;
+  notification.message = message;
+  notification.title = title;
+  notification.text = description;
+  notification.user_index = user_index;
+  notification.position = position_id;
+  if (PostHostNotification(notification)) {
+    return;
+  }
+  if (!imgui_drawer) {
+    XELOGI("{}: {}", title, description);
+    return;
+  }
+  new HostNotificationWindow(imgui_drawer, title, description, user_index,
+                             position_id);
+}
+
 }  // namespace ui
 }  // namespace xe

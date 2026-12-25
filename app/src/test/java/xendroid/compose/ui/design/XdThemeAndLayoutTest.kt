@@ -1,8 +1,10 @@
 package xendroid.compose.ui.design
 
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -98,5 +100,18 @@ class XdThemeAndLayoutTest {
         assertTrue(XdLayout.shouldStackOptionRow(412f))
         assertFalse(XdLayout.shouldStackOptionRow(440f))
         assertFalse(XdLayout.shouldStackOptionRow(640f))
+    }
+
+    @Test
+    fun pillsAreSquareOnlyInTheXbox360Experience() {
+        val before = XdSkin.x360
+        try {
+            XdSkin.x360 = false
+            assertNotEquals(RectangleShape, xdPill())
+            XdSkin.x360 = true
+            assertEquals(RectangleShape, xdPill())
+        } finally {
+            XdSkin.x360 = before
+        }
     }
 }

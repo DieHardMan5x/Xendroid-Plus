@@ -39,21 +39,15 @@
     <string name="xd_hud_per_second">%1$s/s</string>
     <string name="xd_hud_charging">charging</string>
     <string name="xd_hud_full_in">full in %1$s</string>
-    <string name="menu_aa_value">Antialiasing: %1$s</string>
     <string name="menu_aa_fxaa_extreme">FXAA extreme</string>
     <string name="menu_from_settings">as in Settings</string>
-    <string name="menu_sharpness_value">Sharpness: %1$s</string>
     <string name="menu_sharpness_soft">soft</string>
     <string name="menu_sharpness_low">low</string>
     <string name="menu_sharpness_medium">medium</string>
     <string name="menu_sharpness_high">high</string>
     <string name="menu_sharpness_max">maximum</string>
     <string name="menu_sharpness_needs">with CAS or FSR</string>
-    <string name="menu_dither_value">Dither: %1$s</string>
-    <string name="menu_save_game_image">Keep this image for the game</string>
-    <string name="menu_image_live_note">Scaling, antialiasing, sharpness and dither change right away; keep them for the game to open like this next time. The other Image settings apply at the next launch.</string>
-    <string name="host_image_saved">Image kept for this game: it opens like this next time.</string>
-    <string name="host_image_nothing">Nothing to keep: the image is as in the Settings.</string>
+    <string name="menu_image_live_note">Scale, antialiasing, sharpness and dither apply now; keep them to save. Rest: next start.</string>
     <string name="menu_tab_hud">HUD</string>
     <string name="menu_group_picture">Screen and effects</string>
     <string name="menu_group_tv">TV and external screen</string>
@@ -90,6 +84,7 @@
     <string name="menu_t_lsfg_multiplier">LSFG multiplier</string>
     <string name="menu_t_zerofg_multiplier">ZeroFG multiplier</string>
     <string name="menu_t_lsfg_target">LSFG target</string>
+    <string name="menu_lsfg_needs_dll">Import your Lossless.dll first, under More options.</string>
     <string name="menu_t_fps">FPS limit</string>
     <string name="menu_t_sustained">Sustained performance</string>
     <string name="menu_t_hud">Show the HUD</string>
@@ -146,19 +141,20 @@
     <string name="menu_open_tip">To open the menu: Back (edge swipe or button), swipe in from the left edge, or the controller\'s Guide button.</string>
     <string name="host_changes_undone">This session\'s changes undone</string>
     <string name="host_changes_global">Now the settings of every game</string>
-    <string name="host_changes_not_saved">Could not keep the change for this game; it lasts this session</string>
+    <string name="host_changes_not_saved">Couldn\'t save this setting for this game. It still applies until you exit the game.</string>
     <plurals name="menu_saved_line">
-        <item quantity="one">Kept for %2$s: %1$d change</item>
-        <item quantity="other">Kept for %2$s: %1$d changes</item>
+        <item quantity="one">Saved for %2$s: %1$d change</item>
+        <item quantity="other">Saved for %2$s: %1$d changes</item>
     </plurals>
     <plurals name="menu_undo_note">
         <item quantity="one">%1$d change this session</item>
         <item quantity="other">%1$d changes this session</item>
     </plurals>
     <plurals name="menu_saved_chip">
-        <item quantity="one">%1$d kept</item>
-        <item quantity="other">%1$d kept</item>
+        <item quantity="one">%1$d saved change</item>
+        <item quantity="other">%1$d saved changes</item>
     </plurals>
+    <string name="host_vulkan11_mode">Vulkan 1.1 compatibility mode: ZeroFG is off and speed may drop.</string>
     <string name="menu_group_gpu">GPU performance</string>
     <string name="menu_t_smooth_shaders">Shaders without stutter</string>
     <string name="menu_smooth_shaders_note">New shaders never hold a frame: a brief pop-in the first time something appears instead of a stall</string>
@@ -196,7 +192,7 @@
     <string name="savestate_action_load">Load</string>
     <string name="savestate_action_delete">Delete</string>
     <string name="savestate_action_replace">Replace</string>
-    <string name="savestate_action_undo">Undo Last Load</string>
+    <string name="savestate_action_undo">Undo load</string>
     <string name="savestate_badge_cold_ok">v%1$d · Cold-start</string>
     <string name="savestate_badge_session_only">v%1$d · Session</string>
     <string name="savestate_badge_corrupt">Corrupt</string>
@@ -225,6 +221,27 @@
     <string name="savestate_err_io">Could not read or write the save state file.</string>
     <string name="savestate_hint_save">Save</string>
     <string name="savestate_hint_load">Load</string>
-    <string name="savestate_hint_undo">Undo</string>
     <string name="savestate_hint_delete">Delete</string>
+
+    <string name="menu_t_touch_preset">Touch layout preset</string>
+    <string name="menu_touch_preset_none">None saved</string>
+    <string name="menu_touch_preset_custom">Custom</string>
+    <string name="menu_t_button_glyphs">Button glyphs</string>
+    <string name="menu_glyphs_xbox">Xbox (A/B/X/Y)</string>
+    <string name="menu_glyphs_playstation">PlayStation (✕/○/□/△)</string>
+    <string name="xd_hud_plugged">plugged in</string>
+    <string name="menu_t_smart_30fps">30 FPS stable (no slowdown)</string>
+    <string name="menu_t_smart_30fps_note">Skips extra presents while keeping game clock and audio at full speed</string>
+    <string name="menu_glyphs_auto">Auto</string>
+    <string name="menu_glyphs_nintendo">Nintendo (B/A/Y/X)</string>
+    <string name="menu_t_hud_preset">HUD preset</string>
+    <string name="menu_t_hud_graph_mode">Graph metric</string>
+    <string name="menu_hud_preset_minimal">Minimal</string>
+    <string name="menu_hud_preset_compact">Compact</string>
+    <string name="menu_hud_preset_full">Full</string>
+    <string name="menu_hud_preset_custom">Custom</string>
+    <string name="menu_hud_preset_custom_note">Custom HUD active. Presets keep it: pick Custom to get it back.</string>
+    <string name="menu_opt_frametime">Frametime (ms)</string>
+    <string name="menu_opt_fps">FPS</string>
+    <string name="menu_chip_p2p_ping">P2P ping</string>
 </resources>

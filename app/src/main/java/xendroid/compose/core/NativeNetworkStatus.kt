@@ -144,22 +144,32 @@ object NativeNetworkStatus {
         }.getOrNull()
     }
 
-    fun formatCompactSummary(p2p: P2pStatusSnapshot?, netplay: NetplayStatusSnapshot?): String? {
+    /** The words of [formatCompactSummary]; the screens give the app's language (networkSummary). */
+    class SummaryWords(
+        val state: (String) -> String,
+        val natOpen: String,
+        val natModerate: String,
+        val natStrict: String,
+        val direct: (connected: Int, total: Int, address: String) -> String,
+        val systemLink: String,
+    )
+
+    fun formatCompactSummary(p2p: P2pStatusSnapshot?, netplay: NetplayStatusSnapshot?, words: SummaryWords): String? {
         val parts = mutableListOf<String>()
         if (netplay != null && netplay.networkMode == 2) {
-            val state = if (netplay.connected) "Online" else netplay.initState
+            val state = words.state(if (netplay.connected) "connected" else netplay.initState)
             val natLabel = when (netplay.natType) {
-                1 -> "Open"
-                2 -> "Moderate"
-                else -> "Strict"
+                1 -> words.natOpen
+                2 -> words.natModerate
+                else -> words.natStrict
             }
-            parts += "Xbox Live: $state (NAT $natLabel)"
+            parts += "Xbox Live: $state ($natLabel)"
         }
         if (p2p != null && p2p.active) {
             val connectedCount = p2p.peers.count { it.state.equals("connected", ignoreCase = true) }
-            parts += "P2P ${p2p.role}: $connectedCount/${p2p.peers.size} peers (${p2p.virtualIp})"
+            parts += words.direct(connectedCount, p2p.peers.size, p2p.virtualIp)
         } else if (netplay?.systemlinkActive == true) {
-            parts += "System Link: Active"
+            parts += words.systemLink
         }
         return parts.takeIf { it.isNotEmpty() }?.joinToString(" · ")
     }
@@ -198,10 +208,79 @@ object LiveP2pBridgeStore {
         val lastInvite: String,
         val workerRoom: String,
         val workerStatus: String,
+        /** Title running in `:emu`; empty when unknown (a bridge written without it). */
+        val titleId: String = "",
     )
 
     private fun fileFor(context: Context): File =
         File(context.applicationContext.filesDir, FILE_NAME)
+
+    internal fun encode(
+        pid: Int,
+        updatedAtMs: Long,
+        p2pJson: String?,
+        netplayJson: String?,
+        lastInvite: String,
+        workerRoom: String,
+        workerStatus: String,
+        titleId: String = "",
+    ): String = buildJsonObject {
+        put("pid", pid)
+        put("updated_at_ms", updatedAtMs)
+        put("p2p_json", p2pJson.orEmpty())
+        put("netplay_json", netplayJson.orEmpty())
+        put("last_invite", lastInvite)
+        put("worker_room", workerRoom)
+        put("worker_status", workerStatus)
+        put("title_id", titleId)
+    }.toString()
+
+    /** Null for text that is not a bridge object; a missing pid reads as -1, which is never fresh. */
+    internal fun decode(raw: String): Snapshot? = runCatching {
+        val obj = Json.parseToJsonElement(raw).jsonObject
+        val p2p = NativeNetworkStatus.parseP2pStatus(obj.jStr("p2p_json"))
+        Snapshot(
+            pid = obj.jInt("pid", -1),
+            updatedAtMs = obj.jLong("updated_at_ms", 0L),
+            p2p = p2p,
+            netplay = NativeNetworkStatus.parseNetplayStatus(obj.jStr("netplay_json")),
+            lastInvite = obj.jStr("last_invite").ifBlank { p2p?.lastInvite.orEmpty() },
+            workerRoom = obj.jStr("worker_room"),
+            workerStatus = obj.jStr("worker_status"),
+            titleId = obj.jStr("title_id"),
+        )
+    }.getOrNull()
+
+    /** Written by a live `:emu` recently enough to describe it. */
+    internal fun isFresh(snapshot: Snapshot, emuPids: Set<Int>, nowMs: Long): Boolean =
+        snapshot.pid > 0 && snapshot.pid in emuPids && nowMs - snapshot.updatedAtMs <= MAX_STALE_MS
+
+    /**
+     * Written by the `:emu` that is alive, however long ago: the title and System Link's switch hold for
+     * its whole life, and Android freezes it in the background. A pid used again is no worry, as each
+     * game process starts by clearing the bridge.
+     */
+    internal fun isFromRunning(snapshot: Snapshot, emuPids: Set<Int>): Boolean = snapshot.pid > 0 && snapshot.pid in emuPids
+
+    /** The bridge in [file] when the running game wrote it. The file goes only once no game is alive. */
+    internal fun read(file: File, emuPids: Set<Int>): Snapshot? {
+        if (!file.exists()) return null
+        if (emuPids.isEmpty()) {
+            file.delete()
+            return null
+        }
+        return decode(file.readText(Charsets.UTF_8))?.takeIf { isFromRunning(it, emuPids) }
+    }
+
+    private fun emuPids(context: Context): Set<Int> =
+        context.getSystemService<ActivityManager>()?.runningAppProcesses.orEmpty()
+            .filter { it.processName.endsWith(":emu") }
+            .map { it.pid }
+            .toSet()
+
+    /** A game process exists, whether or not it has written the bridge yet (still booting). */
+    fun isEmuRunning(context: Context): Boolean =
+        runCatching { emuPids(context).isNotEmpty() }.getOrDefault(false)
 
     @Synchronized
     fun write(
@@ -212,19 +291,15 @@ object LiveP2pBridgeStore {
         lastInvite: String,
         workerRoom: String,
         workerStatus: String,
+        titleId: String = "",
     ) {
         runCatching {
             val target = fileFor(context)
             val tmp = File(target.parentFile, "$FILE_NAME.tmp.$pid")
-            val payload = buildJsonObject {
-                put("pid", pid)
-                put("updated_at_ms", System.currentTimeMillis())
-                put("p2p_json", p2pJson.orEmpty())
-                put("netplay_json", netplayJson.orEmpty())
-                put("last_invite", lastInvite)
-                put("worker_room", workerRoom)
-                put("worker_status", workerStatus)
-            }.toString()
+            val payload = encode(
+                pid, System.currentTimeMillis(), p2pJson, netplayJson,
+                lastInvite, workerRoom, workerStatus, titleId,
+            )
             tmp.writeText(payload, Charsets.UTF_8)
             if (!tmp.renameTo(target)) {
                 target.writeText(payload, Charsets.UTF_8)
@@ -250,36 +325,15 @@ object LiveP2pBridgeStore {
         }
     }
 
+    /** What the running game said last, of any age: for its title and System Link's switch, as an invite needs. */
     @Synchronized
-    fun readIfEmuAlive(context: Context): Snapshot? = runCatching {
-        val file = fileFor(context)
-        if (!file.exists()) return null
-        val am = context.getSystemService<ActivityManager>()
-        val emuPids = am?.runningAppProcesses.orEmpty()
-            .filter { it.processName.endsWith(":emu") }
-            .map { it.pid }
-            .toSet()
-        val obj = Json.parseToJsonElement(file.readText(Charsets.UTF_8)).jsonObject
-        val pid = obj.jInt("pid", -1)
-        val updated = obj.jLong("updated_at_ms", 0L)
-        if (pid <= 0 || pid !in emuPids || System.currentTimeMillis() - updated > MAX_STALE_MS) {
-            file.delete()
-            return null
-        }
-        val p2pRaw = obj.jStr("p2p_json")
-        val netplayRaw = obj.jStr("netplay_json")
-        val p2p = NativeNetworkStatus.parseP2pStatus(p2pRaw)
-        val lastInvite = obj.jStr("last_invite").ifBlank { p2p?.lastInvite.orEmpty() }
-        Snapshot(
-            pid = pid,
-            updatedAtMs = updated,
-            p2p = p2p,
-            netplay = NativeNetworkStatus.parseNetplayStatus(netplayRaw),
-            lastInvite = lastInvite,
-            workerRoom = obj.jStr("worker_room"),
-            workerStatus = obj.jStr("worker_status"),
-        )
+    fun readRunning(context: Context): Snapshot? = runCatching {
+        read(fileFor(context), emuPids(context))
     }.getOrNull()
+
+    /** [readRunning], recent enough to show its players and summary. */
+    fun readIfEmuAlive(context: Context): Snapshot? =
+        readRunning(context)?.takeIf { isFresh(it, setOf(it.pid), System.currentTimeMillis()) }
 }
 
 internal fun JsonObject.jStr(key: String, default: String = ""): String =

@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Whole-game backup: saves, settings, user patches and touch layout in one zip. -->
+    <string name="game_backup_title">Full game backup</string>
+    <string name="game_backup_intro">Saves, settings, your patches and this game\'s touch layout in one file.</string>
+    <string name="game_backup_make">Back up</string>
+    <string name="game_backup_restore">Restore…</string>
+    <string name="game_backup_has">In this backup: %1$s</string>
+    <string name="game_backup_part_settings">game settings</string>
+    <string name="game_backup_part_touch">touch layout</string>
+    <string name="game_backup_nothing">There is nothing of this game to back up yet.</string>
+    <string name="game_backup_busy_export">Backing up…</string>
+    <string name="game_backup_busy_check">Checking the backup…</string>
+    <string name="game_backup_busy_restore">Restoring…</string>
+    <string name="game_backup_busy_undo">Undoing the restore…</string>
+    <string name="game_backup_saved">Backup saved</string>
+    <string name="game_backup_skipped">Left out because a restore would refuse them: %1$s</string>
+    <string name="game_backup_review_title">Restore backup</string>
+    <string name="game_backup_total">Total: %1$s</string>
+    <string name="game_backup_item_saves">Saves</string>
+    <string name="game_backup_item_settings">Game settings</string>
+    <string name="game_backup_item_patches">Your patches</string>
+    <string name="game_backup_item_touch">Touch layout</string>
+    <string name="game_backup_replaces">replaces what is here</string>
+    <string name="game_backup_new">new on this device</string>
+    <string name="game_backup_replace_profiles">Also replace existing profiles</string>
+    <string name="game_backup_apply">Restore</string>
+    <string name="game_backup_restored">Backup restored</string>
+    <string name="game_backup_restored_note">You can undo this until you play or change these files.</string>
+    <string name="game_backup_undo">Undo restore</string>
+    <string name="game_backup_undone">Restore undone</string>
+    <string name="game_backup_failed">The backup did not finish</string>
+    <string name="game_backup_in_use">Close the running game, or wait for the other save operation.</string>
+    <string name="game_backup_undo_changed">These files changed since the restore, so nothing was undone.</string>
+    <string name="game_backup_write_failed">Could not write the backup file</string>
+    <string name="game_backup_read_failed">Could not read the backup file</string>
+    <string name="game_backup_too_large">The backup file is too large</string>
+    <string name="game_backup_not_a_backup">This file is not a game backup.</string>
+    <string name="game_backup_whole_game">This is a full backup. Use “Full game backup” on the game’s page.</string>
+    <string name="game_backup_wrong_game">This backup is from another game.</string>
+    <string name="game_backup_newer">This backup is from a newer version. Update the app first.</string>
+    <string name="game_backup_damaged">This backup is damaged or was changed. Nothing was restored.</string>
+    <string name="game_backup_no_space">There is not enough free space. Free some up and try again.</string>
+    <string name="game_backup_recovery_pending">An earlier restore is not undone yet. Free some space and try again.</string>
+    <string name="game_backup_unexpected">Something went wrong. The details are in the log.</string>
+    <string name="game_backup_left_out">Left out, as the app now has a patch with this name: %1$s</string>
+    <plurals name="game_backup_part_saves">
+        <item quantity="one">saves of %1$d profile</item>
+        <item quantity="other">saves of %1$d profiles</item>
+    </plurals>
+    <plurals name="game_backup_part_patches">
+        <item quantity="one">%1$d patch file</item>
+        <item quantity="other">%1$d patch files</item>
+    </plurals>
+    <plurals name="game_backup_files">
+        <item quantity="one">%1$d file</item>
+        <item quantity="other">%1$d files</item>
+    </plurals>
+</resources>

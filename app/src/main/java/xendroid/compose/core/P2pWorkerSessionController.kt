@@ -20,7 +20,16 @@ object StagedP2pWorkerStore {
         val token: String,
         val virtualIp: String,
         val isHost: Boolean,
-    )
+        /** The game an invite's room is for; empty for a room made in the hub, which goes to the game opened next. */
+        val titleId: String = "",
+    ) {
+        /** A room staged for one game is not joined by another that happens to open next. */
+        fun isFor(runningTitleId: String?): Boolean {
+            val wanted = SystemLink.normalizeTitleId(titleId) ?: return true
+            val running = SystemLink.normalizeTitleId(runningTitleId) ?: return true
+            return wanted == running
+        }
+    }
 
     private fun fileFor(context: Context): File =
         File(context.applicationContext.filesDir, FILE_NAME)
@@ -36,6 +45,7 @@ object StagedP2pWorkerStore {
                 put("token", session.token)
                 put("virtual_ip", session.virtualIp)
                 put("is_host", session.isHost)
+                put("title_id", session.titleId)
             }.toString()
             tmp.writeText(json, Charsets.UTF_8)
             if (!tmp.renameTo(target)) {
@@ -63,6 +73,7 @@ object StagedP2pWorkerStore {
             token = token,
             virtualIp = obj.jStr("virtual_ip"),
             isHost = obj.jBool("is_host", false),
+            titleId = obj.jStr("title_id"),
         )
     }.getOrNull()
 

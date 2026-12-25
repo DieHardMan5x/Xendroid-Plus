@@ -31,7 +31,9 @@ inline uint64_t ReadArm64CntfrqEl0() {
 
 inline uint64_t ReadArm64CntvctEl0() {
   uint64_t ticks = 0;
-  __asm__ volatile("mrs %0, cntvct_el0" : "=r"(ticks));
+  // The counter may be read ahead of earlier instructions, a previous read of it
+  // included, without the barrier.
+  __asm__ volatile("isb\n\tmrs %0, cntvct_el0" : "=r"(ticks));
   return ticks;
 }
 #endif

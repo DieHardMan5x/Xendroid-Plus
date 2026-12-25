@@ -28,39 +28,40 @@ PlayerObjectJSON::PlayerObjectJSON()
 PlayerObjectJSON::~PlayerObjectJSON() = default;
 
 bool PlayerObjectJSON::Deserialize(const rapidjson::Value& obj) {
-  if (obj.HasMember("xuid")) {
-    XUID(string_util::from_string<uint64_t>(obj["xuid"].GetString(), true));
+  if (!obj.IsObject()) {
+    return false;
   }
 
-  if (obj.HasMember("machineId")) {
-    MachineID(
-        string_util::from_string<uint64_t>(obj["machineId"].GetString(), true));
+  if (const char* xuid = JsonHexString(obj, "xuid")) {
+    XUID(string_util::from_string<uint64_t>(xuid, true));
   }
 
-  if (obj.HasMember("hostAddress")) {
-    HostAddress(obj["hostAddress"].GetString());
+  if (const char* machine_id = JsonHexString(obj, "machineId")) {
+    MachineID(string_util::from_string<uint64_t>(machine_id, true));
   }
 
-  if (obj.HasMember("gamertag")) {
-    Gamertag(obj["gamertag"].GetString());
+  if (const char* host_address = JsonString(obj, "hostAddress")) {
+    HostAddress(host_address);
   }
 
-  if (obj.HasMember("macAddress")) {
-    xe::kernel::MacAddress address =
-        xe::kernel::MacAddress(obj["macAddress"].GetString());
+  if (const char* gamertag = JsonString(obj, "gamertag")) {
+    Gamertag(gamertag);
+  }
+
+  if (const char* mac_address = JsonHexString(obj, "macAddress")) {
+    xe::kernel::MacAddress address = xe::kernel::MacAddress(mac_address);
 
     MacAddress(address.to_uint64());
   }
 
   DeserializeSettings(obj);
 
-  if (obj.HasMember("sessionId")) {
-    SessionID(
-        string_util::from_string<uint64_t>(obj["sessionId"].GetString(), true));
+  if (const char* session_id = JsonHexString(obj, "sessionId")) {
+    SessionID(string_util::from_string<uint64_t>(session_id, true));
   }
 
-  if (obj.HasMember("port")) {
-    Port(obj["port"].GetInt());
+  if (const auto port = JsonUint(obj, "port", UINT16_MAX)) {
+    Port(static_cast<uint16_t>(*port));
   }
 
   return true;
@@ -111,27 +112,31 @@ bool PlayerObjectJSON::Serialize(
 }
 
 void PlayerObjectJSON::DeserializeSettings(const rapidjson::Value& obj) {
-  const rapidjson::Value::ConstMemberIterator settingsObj_itr =
-      obj.FindMember("settings");
-
-  if (settingsObj_itr == obj.MemberEnd()) {
+  // The shape Serialize writes: {"TITLEID": ["base64", ...]}.
+  const rapidjson::Value* settings = JsonMember(obj, "settings");
+  if (!settings || !settings->IsObject()) {
     return;
   }
 
-  const auto& settings = settingsObj_itr->value;
+  for (const auto& [name, values] : settings->GetObj()) {
+    if (!values.IsArray()) {
+      continue;
+    }
 
-  if (!settings.IsArray()) {
-    return;
-  }
+    if (!IsHexNumber(name.GetString(), UINT32_MAX)) {
+      continue;
+    }
 
-  for (const auto& title_id_str : settings.GetArray()) {
     const uint32_t title_id =
-        xe::string_util::from_string<uint32_t>(title_id_str.GetString(), true);
+        xe::string_util::from_string<uint32_t>(name.GetString(), true);
 
-    for (const auto& serialized_setting : title_id_str.GetArray()) {
-      const std::string setting_base64 = serialized_setting.GetString();
+    for (const auto& serialized_setting : values.GetArray()) {
+      if (!serialized_setting.IsString()) {
+        continue;
+      }
 
-      const auto setting = xam::UserSetting::DeserializeBase64(setting_base64);
+      const auto setting = xam::UserSetting::DeserializeBase64(
+          serialized_setting.GetString());
 
       if (setting.has_value()) {
         settings_[title_id].push_back(setting.value());

@@ -320,7 +320,8 @@ class ContentPackage {
 class ContentManager {
  public:
   ContentManager(KernelState* kernel_state,
-                 const std::filesystem::path& root_path);
+                 const std::filesystem::path& root_path,
+                 const std::filesystem::path& mu_root_path = {});
   ~ContentManager();
 
   std::vector<XCONTENT_AGGREGATE_DATA> ListContent(
@@ -381,6 +382,8 @@ class ContentManager {
   bool IsRootTaken(const std::string_view root_name) const;
   // Whether content is mounted under |root_name| (such as "UPDATE").
   bool IsRootOpen(const std::string_view root_name);
+  // Whether the content mounted under |root_name| is on the Memory Unit.
+  bool IsRootOnMemoryUnit(const std::string_view root_name);
   void CloseOpenedFilesFromContent(const ContentPackage& package);
   void ClosePackagesByTypeForRestore(XContentType content_type);
   void CloseSavedGamePackagesForRestore();
@@ -389,8 +392,10 @@ class ContentManager {
   uint64_t GetContentFreeSpace() const;
 
  private:
+  bool IsMemoryUnitDevice(uint32_t device_id) const;
+  bool HasMemoryUnitRoot() const;
   std::filesystem::path ResolvePackageRoot(
-      const uint64_t xuid, const uint32_t title_id,
+      uint32_t device_id, const uint64_t xuid, const uint32_t title_id,
       const XContentType content_type) const;
   // X_ERROR_INVALID_NAME for a file name the file system refuses and
   // X_ERROR_PATH_NOT_FOUND for one that names no package.
@@ -409,7 +414,8 @@ class ContentManager {
 
   std::unordered_set<uint32_t> FindPublisherTitleIds(
       const uint64_t xuid,
-      uint32_t base_title_id = kCurrentlyRunningTitleId) const;
+      uint32_t base_title_id = kCurrentlyRunningTitleId,
+      uint32_t device_id = 1) const;
 
   bool UpdateSpaData(vfs::Entry* spa_file_update);
 
@@ -443,6 +449,9 @@ class ContentManager {
 
   KernelState* kernel_state_;
   std::filesystem::path root_path_;
+  // Optional Memory Unit (MU) content root, strictly separate from HDD
+  // root_path_ (e.g., storage_root_ / "mu" / "Content").
+  std::filesystem::path mu_root_path_;
   // Where content type folders moved off the content root are, such as to
   // removable storage; empty for none.
   std::filesystem::path secondary_root_path_;

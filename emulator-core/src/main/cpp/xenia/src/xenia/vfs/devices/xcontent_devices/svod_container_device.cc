@@ -14,6 +14,7 @@
 
 #include "xenia/base/logging.h"
 #include "xenia/vfs/devices/xcontent_devices/svod_container_entry.h"
+#include "xenia/vfs/gdfx_ordinal_sort.h"
 #include "xenia/vfs/gdfx_util.h"
 #if XE_PLATFORM_ANDROID || XE_PLATFORM_xendroid
 #include "xenia/vfs/saf_tree_device.h"
@@ -161,10 +162,27 @@ XContentContainerDevice::Result SvodContainerDevice::Read() {
   root_entry->write_timestamp_ = root_creation_timestamp;
   root_entry_ = std::unique_ptr<Entry>(root_entry);
 
-  // Traverse all child entries
-  const Result result = ReadEntry(root_data.block, 0, root_entry);
+  // Traverse all child entries in directory-table ordinal order (e3f15839f).
+  const Result result = ReadDirectoryEntries(root_data.block, root_entry);
   directory_blocks_.clear();
   return result;
+}
+
+XContentContainerDevice::Result SvodContainerDevice::ReadDirectoryEntries(
+    uint32_t block, SvodContainerEntry* parent) {
+  std::unordered_set<uint32_t> visited_ordinals;
+  std::vector<std::pair<uint32_t, std::unique_ptr<Entry>>> ordered_entries;
+  const Result result =
+      ReadEntry(block, 0, parent, visited_ordinals, ordered_entries);
+  if (result != Result::kSuccess) {
+    return result;
+  }
+  xe::vfs::SortGdfxEntriesByOrdinal(ordered_entries);
+  parent->children_.reserve(parent->children_.size() + ordered_entries.size());
+  for (auto& item : ordered_entries) {
+    parent->children_.emplace_back(std::move(item.second));
+  }
+  return Result::kSuccess;
 }
 
 const uint8_t* SvodContainerDevice::ReadDirectoryBlock(size_t block) {
@@ -185,7 +203,12 @@ const uint8_t* SvodContainerDevice::ReadDirectoryBlock(size_t block) {
 }
 
 SvodContainerDevice::Result SvodContainerDevice::ReadEntry(
-    uint32_t block, uint32_t ordinal, SvodContainerEntry* parent) {
+    uint32_t block, uint32_t ordinal, SvodContainerEntry* parent,
+    std::unordered_set<uint32_t>& visited_ordinals,
+    std::vector<std::pair<uint32_t, std::unique_ptr<Entry>>>& entries_out) {
+  if (!visited_ordinals.insert(ordinal).second) {
+    return Result::kSuccess;
+  }
   // For games with a large amount of files, the ordinal offset can overrun
   // the current block and potentially hit a hash block.
   const size_t ordinal_offset = size_t(ordinal) * 4;
@@ -216,7 +239,8 @@ SvodContainerDevice::Result SvodContainerDevice::ReadEntry(
   // An entry never spans blocks, so the end of one may only hold padding.
   if (xe::load<uint16_t>(entry_data) == kGdfxPaddingOffset) {
     const uint32_t padded_ordinal = GdfxPaddedEntryOrdinal(ordinal);
-    return padded_ordinal ? ReadEntry(block, padded_ordinal, parent)
+    return padded_ordinal ? ReadEntry(block, padded_ordinal, parent,
+                                      visited_ordinals, entries_out)
                           : Result::kSuccess;
   }
 
@@ -247,7 +271,8 @@ SvodContainerDevice::Result SvodContainerDevice::ReadEntry(
 
   // Read the left node
   if (dir_entry.node_l) {
-    auto node_result = ReadEntry(block, dir_entry.node_l, parent);
+    auto node_result = ReadEntry(block, dir_entry.node_l, parent,
+                                 visited_ordinals, entries_out);
     if (node_result != Result::kSuccess) {
       return node_result;
     }
@@ -271,7 +296,8 @@ SvodContainerDevice::Result SvodContainerDevice::ReadEntry(
 
     if (dir_entry.length) {
       // If length is greater than 0, traverse the directory's children
-      auto directory_result = ReadEntry(dir_entry.data_block, 0, entry.get());
+      auto directory_result =
+          ReadDirectoryEntries(dir_entry.data_block, entry.get());
       if (directory_result != Result::kSuccess) {
         return directory_result;
       }
@@ -321,11 +347,12 @@ SvodContainerDevice::Result SvodContainerDevice::ReadEntry(
     }
   }
 
-  parent->children_.emplace_back(std::move(entry));
+  entries_out.emplace_back(ordinal, std::move(entry));
 
   // Read the right node.
   if (dir_entry.node_r) {
-    auto node_result = ReadEntry(block, dir_entry.node_r, parent);
+    auto node_result = ReadEntry(block, dir_entry.node_r, parent,
+                                 visited_ordinals, entries_out);
     if (node_result != Result::kSuccess) {
       return node_result;
     }

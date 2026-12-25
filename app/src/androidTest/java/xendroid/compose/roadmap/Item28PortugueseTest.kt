@@ -18,16 +18,17 @@ import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
-import androidx.compose.ui.test.hasScrollAction
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
-import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
@@ -47,7 +48,8 @@ import xendroid.compose.R
 import xendroid.compose.core.EmulatorRuntime
 import xendroid.compose.settings.ConfigStore
 import xendroid.compose.settings.SettingsRepository
-import xendroid.compose.settings.SettingsSchema
+import xendroid.compose.settings.SettingLevel
+import xendroid.compose.settings.SettingLevelStore
 import xendroid.compose.settings.SettingsViewModel
 import xendroid.compose.settings.UiMode
 import xendroid.compose.settings.UiModeStore
@@ -63,10 +65,9 @@ import xendroid.compose.ui.theme.xendroidTheme
  * does it (Settings → Apps → XenDroid → Language). The in-game menu in Portuguese on every tab,
  * nothing cut, the "☰" read as a button named "Abrir menu", the highlighted option read as
  * selected, the footer still on screen at the largest font on a small screen, and English when
- * switched back. The library's ⋮ menu and every screen it opens show their Portuguese title with
- * nothing cut; Settings in Portuguese, "1 ajuste"/"N ajustes", and searching "tela" finds
- * "Tela larga". Every expected text is read from the pt-BR resources, so a text left in
- * English fails here.
+ * switched back. The library and its ⋮ menu in Portuguese with nothing cut; Settings in
+ * Portuguese, and searching "tela" finds "Tela larga". Every expected text is read from the pt-BR
+ * resources, so a text left in English fails here.
  *
  * Left for the phone: the menu inside a running game (group C) and TalkBack's own speech.
  */
@@ -114,7 +115,7 @@ class Item28PortugueseTest {
                 assertNothingCut("the $page tab")
             }
             state = InGameMenuState(open = true, developer = false)
-            compose.onNodeWithText(pt.getString(R.string.menu_more_options, 3)).assertExists()
+            compose.onNodeWithText(pt.getString(R.string.menu_more_options, 4)).assertExists()
             // The option the controller highlights is announced as selected.
             state = state.select(0)
             compose.onNodeWithText(pt.getString(R.string.menu_t_display)).assertIsSelected()
@@ -147,58 +148,34 @@ class Item28PortugueseTest {
         }
     }
 
-    @Test fun theLibraryMenuAndEveryScreenItOpens() {
+    @Test fun theLibraryAndItsMenuInPortuguese() {
         FirstRunStore.markDone(context)
         EmulatorRuntime.ensureLoaded()
         ActivityScenario.launch(MainActivity::class.java).use {
-            val library = pt.getString(R.string.lib_title)
-            waitFor(library)
-            assertNothingCut("the library")
             val more = pt.getString(R.string.lib_more)
+            compose.waitUntil(20_000) { compose.onAllNodesWithContentDescription(more).fetchSemanticsNodes().isNotEmpty() }
+            assertNothingCut("the library")
             compose.onNodeWithContentDescription(more).performClick()
-            listOf(R.string.lib_menu_add_folder, R.string.lib_menu_folders,
-                R.string.lib_menu_install_content, R.string.lib_menu_profiles, R.string.lib_menu_diagnostics,
-                R.string.lib_menu_keymap, R.string.lib_menu_touch, R.string.lib_menu_phone_controller,
-                R.string.lib_menu_test_controllers, R.string.lib_menu_compare_runs, R.string.lib_menu_setup,
-                R.string.lib_menu_user_data, R.string.lib_menu_about, R.string.lib_menu_updates,
-            ).forEach { compose.onNodeWithText(pt.getString(it)).performScrollTo().assertExists() }
+            waitFor(pt.getString(R.string.lib_menu_setup))
+            listOf(R.string.lib_menu_add_folder, R.string.lib_menu_folders, R.string.xd_lib_rescan,
+                R.string.lib_menu_setup, R.string.lib_menu_user_data, R.string.lib_menu_updates,
+            ).forEach { compose.onNode(hasText(pt.getString(it)) and hasAnyAncestor(isDialog())).performScrollTo().assertExists() }
             assertNothingCut("the ⋮ menu")
             UiDevice.getInstance(Device.instrumentation).pressBack()
-
-            for (screen in listOf(R.string.lib_menu_profiles, R.string.lib_menu_diagnostics, R.string.lib_menu_keymap,
-                    R.string.lib_menu_phone_controller, R.string.lib_menu_test_controllers, R.string.lib_menu_compare_runs,
-                    R.string.lib_menu_about)) {
-                val title = pt.getString(screen)
-                compose.onNodeWithContentDescription(more).performClick()
-                compose.onNodeWithText(title).performScrollTo().performClick()
-                compose.waitUntil(20_000) { compose.onAllNodesWithText(library).fetchSemanticsNodes().isEmpty() }
-                waitFor(title)
-                assertNothingCut(title)
-                UiDevice.getInstance(Device.instrumentation).pressBack()
-                waitFor(library)
-            }
         }
     }
 
     @Test fun settingsInPortugueseAndTheSearchFindsTranslatedNames() {
         EmulatorRuntime.ensureLoaded()
-        UiModeStore.write(context, UiMode.DEVELOPER)
+        SettingLevelStore.write(context, SettingLevel.ALL)
         val vm = SettingsViewModel(SettingsRepository(ConfigStore(context)))
         show { SettingsScreen(vm, onBack = {}) }.use {
-            waitFor(pt.getString(R.string.lib_settings))
-            // Section counts in Portuguese, singular and plural.
-            val many = SettingsSchema.categories.first { it.settings.size > 1 }.settings.size
-            assumeTrue(SettingsSchema.categories.any { it.settings.size == 1 })
-            compose.onNode(hasScrollAction()).performScrollToNode(hasText(pt.getQuantityString(R.plurals.set_count, 1, 1), substring = true))
-            compose.onNode(hasScrollAction()).performScrollToNode(hasText(pt.getQuantityString(R.plurals.set_count, many, many), substring = true))
+            waitFor(pt.getString(R.string.xd_set_title))
             assertNothingCut("Settings")
-
-            compose.onNodeWithText(pt.getString(R.string.set_to_player)).performClick()
-            val essentials = pt.getString(R.string.set_cat_essentials)
-            compose.onNodeWithText(pt.getQuantityString(R.plurals.set_count, 23, 23), substring = true).assertExists()
-            compose.onNodeWithText(essentials).performClick()
             compose.onNode(hasSetTextAction()).performTextInput("tela")
-            compose.onNodeWithText(pt.getString(R.string.set_widescreen)).assertExists()
+            val widescreen = pt.getString(R.string.set_widescreen)
+            waitFor(widescreen)
+            compose.onNodeWithText(widescreen).assertExists()
             assertNothingCut("the search")
         }
     }

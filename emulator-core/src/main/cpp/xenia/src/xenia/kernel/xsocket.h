@@ -18,12 +18,15 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <queue>
 #include <set>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
 #include "xenia/base/byte_order.h"
+#include "xenia/kernel/net/netplay_session_routing.h"
 #include "xenia/kernel/socket_transport.h"
 #include "xenia/kernel/xobject.h"
 
@@ -227,8 +230,8 @@ class XSocket : public XObject {
 
   int RecvFrom(uint8_t* buf, uint32_t buf_len, uint32_t flags,
                XSOCKADDR_IN* from, socklen_t* from_len);
-  int SendTo(uint8_t* buf, uint32_t buf_len, uint32_t flags, XSOCKADDR_IN* to,
-             uint32_t to_len);
+  int SendTo(const uint8_t* buf, uint32_t buf_len, uint32_t flags,
+             const XSOCKADDR_IN* to, uint32_t to_len);
 
   int WSAEventSelect(uint32_t event_handle, uint64_t native_event_handle,
                      uint32_t flags);
@@ -287,14 +290,40 @@ class XSocket : public XObject {
   // directly (P2P ICE or XDR1 relay), false when transport_ send should proceed.
   bool TrySendRoutedUdp(const uint8_t* buf, uint32_t buf_len,
                         const XSOCKADDR_IN& to, int* out_bytes_or_err,
-                        sockaddr* out_addr, bool* out_is_broadcast);
+                        sockaddr* out_addr, bool* out_is_broadcast,
+                        uint16_t* out_mirror_port = nullptr);
   void SendBroadcastFanOut(const uint8_t* buf, uint32_t buf_len,
                            uint16_t dst_host_port);
   void MaybeSendHolePunch(uint32_t dst_ipv4_host, uint16_t dst_host_port);
+  // The port a peer has guest_port at when it can't have the port itself.
+  uint16_t MappedPeerPort(uint16_t guest_port) const;
+  net::XboxLiveSendPlan ResolveXboxLiveUdpSendPlan(uint32_t dest_ipv4_host,
+                                                   uint16_t guest_dest_port,
+                                                   bool consume_dual_send);
+  uint16_t RecordAndTranslateXboxLiveInboundPort(uint32_t sender_ipv4_host,
+                                                 uint16_t actual_src_port);
 
   // Unwraps XDP2/XDL2 loopback and XDR1 relay datagrams, checks OwnBroadcast.
   bool ProcessReceivedDatagram(uint8_t* buf, uint32_t buf_len, int* bytes_io,
                                sockaddr* from_sa, bool* out_drop);
+
+  // The host's connect() of a datagram socket knows one address. A Live peer
+  // can answer from two ports and P2P and the relay have addresses of their
+  // own, so the socket holds such a peer itself: what the title sends without
+  // an address takes the same way as with it, and what others send is dropped.
+  int HoldDatagramPeer(const XSOCKADDR_IN& peer);
+  std::optional<XSOCKADDR_IN> HeldPeer() const;
+  // Whether address is of a held peer of Live. System link takes it for a
+  // console once it hears it, but its ports aren't where a console's are.
+  bool IsHeldLivePeer(uint32_t address) const;
+  // Processes a received datagram and tells whether the title gets it.
+  bool TakeReceivedDatagram(uint8_t* buf, uint32_t buf_len, int* bytes_io,
+                            sockaddr* from_sa);
+  // Ends the connection of a datagram socket, which keeps its port.
+  int DisconnectDatagram();
+  int BindHost(uint16_t host_port);
+  // Gives an unbound socket the port others will know it by.
+  int BindToAnyPort();
 
   void NoteBroadcast(const uint8_t* buf, size_t len);
   bool IsOwnBroadcast(uint32_t sender_ipv4_host, uint16_t sender_port_host,
@@ -314,18 +343,30 @@ class XSocket : public XObject {
   uint16_t bound_port_ = 0;
   // Actual host bound port in host byte order (may include +10000 / offset).
   uint16_t host_bound_port_ = 0;
+  in_addr host_bound_address_ = {};
   bool port_shifted_ = false;
   struct AsyncUpnpState {
-    std::atomic<uint16_t> port{0};
-    std::atomic<bool> cancelled{false};
+    std::mutex mutex;
+    std::vector<uint16_t> ports;
+    bool cancelled = false;
   };
   bool upnp_mapped_ = false;
   std::shared_ptr<AsyncUpnpState> upnp_state_;
 
+  std::mutex peer_port_mutex_;
+  std::unordered_map<uint64_t, uint16_t> learned_peer_ports_;
+  std::unordered_map<uint64_t, uint32_t> dual_send_counts_;
+
+  // The peer a datagram socket holds itself, as the title gave it: the address
+  // in host byte order << 16 | the port, or 0.
+  std::atomic<uint64_t> held_peer_ = 0;
+  // The host holds the peer of the datagram socket.
+  bool host_connected_ = false;
+
   bool broadcast_socket_ = false;
   bool listening_ = false;
   uint32_t connect_error_ = 0;
-  bool shutdown_receive_ = false;
+  std::atomic<bool> shutdown_receive_ = false;
   bool shutdown_send_ = false;
 
   bool guest_non_blocking_ = false;

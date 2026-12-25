@@ -285,19 +285,26 @@ void TestSourceContracts(const fs::path& cpp_root) {
 
   const std::string altivec_cc =
       ReadSourceText(xenia / "cpu/ppc/ppc_emit_altivec.cc");
-  WAVE6_CHECK(altivec_cc.find("PACK_TYPE_SET_SAT") == std::string::npos);
-  // Every StoreSAT(f.DidSaturate(...)) must be guarded by vscr_sat_observable().
-  size_t search_pos = 0;
-  size_t sat_sites = 0;
-  while ((search_pos = altivec_cc.find("f.StoreSAT(", search_pos)) !=
-         std::string::npos) {
-    ++sat_sites;
-    const size_t ctx_start = search_pos > 80 ? search_pos - 80 : 0;
-    const std::string ctx = altivec_cc.substr(ctx_start, search_pos - ctx_start);
-    WAVE6_CHECK(ctx.find("vscr_sat_observable()") != std::string::npos);
-    search_pos += 11;
+  // In a title that never reads VSCR the saturating instructions cost nothing:
+  // each helper leaves before it emits any HIR.
+  for (const char* helper :
+       {"static void SetSatIfAny(", "static void StoreSatForAddSub(",
+        "static void StoreSatForPack(", "static void StoreSatForConvert(",
+        "static void StoreSatForPackD3D("}) {
+    const std::string body = ExtractFunctionBody(altivec_cc, helper);
+    const size_t guard = body.find("if (!f.vscr_sat_observable()");
+    const size_t leave = body.find("return;", guard);
+    WAVE6_CHECK(guard != std::string::npos && leave != std::string::npos);
+    for (const char* emits : {"f.Load", "f.Vector", "f.Splat(", "f.Store"}) {
+      const size_t first = body.find(emits);
+      WAVE6_CHECK(first == std::string::npos || first > leave);
+    }
   }
-  WAVE6_CHECK(sat_sites >= 20);
+  const std::string sat_sum_body =
+      ExtractFunctionBody(altivec_cc, "static Value* SatSum(");
+  const size_t sum_guard = sat_sum_body.find("if (f.vscr_sat_observable())");
+  WAVE6_CHECK(sum_guard != std::string::npos);
+  WAVE6_CHECK(sat_sum_body.find("f.StoreSAT(") > sum_guard);
 
   // 3. Leaf functions without stackpoints (2c64043e)
   const std::string a64_h =

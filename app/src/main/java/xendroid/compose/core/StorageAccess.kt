@@ -8,6 +8,7 @@ import xendroid.compose.saves.SaveBackupStore
 /** Put the cross-process lock on internal ext4, not on emulated/FUSE storage. */
 object StorageAccess {
     fun leaseDirectory(): File = File(Application.get_internal_data_dir(), "storage-lease")
-    fun saveStore(): SaveBackupStore = SaveBackupStore(ContentPaths.contentRoot(), leaseDirectory())
+    fun saveStore(): SaveBackupStore = SaveBackupStore(ContentPaths.contentRoot(), leaseDirectory(),
+        muRoot = ContentPaths.memoryUnitRoot())
     fun acquire(): ContentLease = ContentLease.acquire(leaseDirectory())
 }

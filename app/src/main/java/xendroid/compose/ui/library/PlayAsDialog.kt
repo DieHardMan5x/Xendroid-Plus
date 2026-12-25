@@ -73,7 +73,7 @@ fun PlayAsDialog(
                             chosen -> stringResource(R.string.pf_active_p1)
                             player != null -> stringResource(R.string.playas_moves, player)
                             else -> profile.xuid
-                        }, style = XdText.small, color = if (chosen) c.acc else c.fg3)
+                        }, style = XdText.small, color = if (chosen) c.accText else c.fg3)
                     }
                     Icon(XdIcons.play, null, Modifier.size(18.dp), tint = if (chosen) c.acc else c.fg3)
                 }

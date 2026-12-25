@@ -26,6 +26,10 @@ Object.assign(NOTES, {
   ldopts: ['app', 'Com que driver e limite o jogo abre, quantos ajustes próprios ele tem e se a abertura veio de “Iniciar com…”.'],
   failacts: ['app', 'Tentar de novo abre num processo novo; Compartilhar logs leva ao diagnóstico.'],
   faildrv: ['app', 'Quando a falha aconteceu com um driver personalizado, dá para tentar uma vez com o driver do sistema; o escolhido continua salvo.'],
+  igquick: ['app', 'Acesso rápido: as ações mais usadas em blocos no alto de cada categoria; tocar, ou A no bloco, faz o mesmo que a linha.'],
+  igpatch: ['app', 'Patches e cheats com o jogo aberto: “Ao vivo” muda na hora; os outros valem depois de reiniciar o jogo.'],
+  igach: ['sim', 'A conquista é um exemplo; o aviso é o que o jogo pede e não toma o foco nem os toques.'],
+  failtraps: ['app', 'Quando o app reconhece a causa, ela vem primeiro, com no máximo duas, cada uma com a correção.'],
   failex: ['sim', 'As falhas usam um jogo fictício e um log de exemplo.'],
   thermal: ['app', 'Avisos de calor do Android, no máximo um a cada 5 minutos. Eles só sugerem; nada muda sozinho.'],
 });
@@ -78,6 +82,8 @@ const IG = {
   /* Sessão */
   volume: 100, muted: false, autosave: true, pauseOnOpen: true, scenes: 0, changes: 0, kept: 0,
   t0: Date.now(), thermal: 'near',
+  /* patches ao vivo e aviso na tela (exemplos) */
+  patchNet: 'none', pfilter: 'all', pending: false, asking: false, tainted: false, notice: 'none', profileDone: false,
 };
 const IG_PAGES = [['img', 'Imagem', 'image'], ['perf', 'Desempenho', 'bolt'], ['hud', 'HUD', 'chart'], ['ctl', 'Controles', 'gamepad'], ['ses', 'Sessão', 'play']];
 const AS_SET = 'como nos ajustes';
@@ -119,12 +125,12 @@ function igRows(g) {
       ]],
       ['Geração de quadros', [
         { id: 'winfg', kind: 'toggle', t: 'Win-FG 2×', badge: 'experimental', note: 'fg' },
-        { id: 'fgPreset', kind: 'cycle', t: 'Predefinição do Win-FG', vals: FG_PRESETS },
+        { id: 'fgPreset', kind: 'cycle', t: 'Predefinição do Win-FG', vals: FG_PRESETS, hidden: !IG.winfg },
         { id: 'lsfg', kind: 'toggle', t: 'LSFG nativo', disabled: !IG.lsfgReady, sub: IG.lsfgReady ? 'Com o seu Lossless.dll, convertido neste aparelho' : 'Importe o seu Lossless.dll em Mais opções' },
-        { id: 'lsfgMul', kind: 'cycle', t: 'Multiplicador LSFG', vals: ['2×', '3×', '4×'], from: 2, adv: 1, badge: 'experimental' },
-        { id: 'lsfgTarget', kind: 'cycle', t: 'Alvo do LSFG', vals: LSFG_T.map(x => x[1]), adv: 1, badge: 'experimental', note: IG.lsfgTarget ? lsfgPlan(cap) : '' },
+        { id: 'lsfgMul', kind: 'cycle', t: 'Multiplicador LSFG', vals: ['2×', '3×', '4×'], from: 2, adv: 1, badge: 'experimental', hidden: !IG.lsfgReady },
+        { id: 'lsfgTarget', kind: 'cycle', t: 'Alvo do LSFG', vals: LSFG_T.map(x => x[1]), adv: 1, badge: 'experimental', note: IG.lsfgTarget ? lsfgPlan(cap) : '', hidden: !IG.lsfgReady },
         { id: 'lsfgdll', kind: 'button', t: 'Importar meu Lossless.dll', adv: 1, act: 'ig-lsfg-import' },
-        { id: 'lsfgclr', kind: 'button', t: 'Remover o cache de shaders LSFG importado', adv: 1, act: 'ig-lsfg-clear', disabled: !IG.lsfgReady },
+        { id: 'lsfgclr', kind: 'button', t: 'Remover o cache de shaders LSFG importado', adv: 1, act: 'ig-lsfg-clear', hidden: !IG.lsfgReady },
       ]],
       ['Driver', [{ id: 'drv', kind: 'info', t: `Driver: ${drv}` }]],
     ],
@@ -208,7 +214,7 @@ function lsfgPlan(cap) {
   return `${t === 'screen' ? 'a tela, 120 Hz' : target + ' FPS'} → ${mul}× com o jogo a ${game} FPS`;
 }
 const IG_NOTES = {
-  img: ['Escala, antisserrilhamento, nitidez e pontilhamento mudam na hora; guarde para o jogo abrir assim da próxima vez. Os outros ajustes de Imagem valem na próxima abertura.', 'Interpolação experimental no host; cadência e latência no aparelho ainda não validadas.', 'Escolha o driver em Configurações → Driver Vulkan personalizado (ou nos ajustes deste jogo); ele vale quando um jogo abre.'],
+  img: ['Escala, AA, nitidez e pontilhamento já valem; guarde para manter. O resto: ao reabrir.', 'Interpolação experimental no host; cadência e latência no aparelho ainda não validadas.', 'Escolha o driver em Configurações → Driver Vulkan personalizado (ou nos ajustes deste jogo); ele vale quando um jogo abre.'],
   perf: [], hud: [], ses: [],
   ctl: [],
 };
@@ -229,14 +235,71 @@ function igRowHTML(r) {
 }
 function igPageHTML(g) {
   const groups = igRows(g)[IG.page];
-  const show = r => !(player() && DEV_ONLY.has(r.id));
+  const show = r => !r.hidden && !(player() && DEV_ONLY.has(r.id));
   const common = [], adv = [];
   for (const [gt, rows] of groups) for (const r of rows.filter(show)) (r.adv ? adv : common).push([gt, r]);
   const render = list => { let last; return list.map(([gt, r]) => { const h = gt && gt !== last ? `<h6 class="igx-g">${esc(gt)}</h6>` : ''; last = gt; return h + igRowHTML(r); }).join(''); };
   const more = adv.length ? `<button class="igx-more" data-act="ig-more" data-k="igx-more" data-note="igmore">${ic(IG.more[IG.page] ? 'chevD' : 'chevR', 16)} ${IG.more[IG.page] ? 'Menos opções' : `Mais opções (${adv.length})`}</button>` : '';
   const notes = (IG_NOTES[IG.page] || []).concat(IG.page === 'ctl' && IG.phones ? ['No outro telefone: Controles → Celular como controle → 192.168.0.12:41234 (exemplo), código 482913, Wi-Fi.', 'Nenhum telefone conectado ainda. Os telefones jogam como P2–P4.', 'Telefones como controle: outros telefones no mesmo Wi-Fi ou ponto de acesso jogam como P2–P4 com o código mostrado aqui; experimental.'] : []);
-  return (IG.page === 'hud' ? `<div class="igx-hudprev" data-note="hudex">${hudHTML(true)}</div>` : '') + render(common) + more + (IG.more[IG.page] ? render(adv) : '') + notes.map(n => `<p class="igx-note"${/^Interpola/.test(n) ? ' data-note="igfg"' : /^Escala/.test(n) ? ' data-note="iglive"' : ''}>${esc(n)}</p>`).join('');
+  return quickDeckHTML(g) + (IG.page === 'hud' ? `<div class="igx-hudprev" data-note="hudex">${hudHTML(true)}</div>` : '') + render(common) + more + (IG.more[IG.page] ? render(adv) : '') + notes.map(n => `<p class="igx-note"${/^Interpola/.test(n) ? ' data-note="igfg"' : /^Escala/.test(n) ? ' data-note="iglive"' : ''}>${esc(n)}</p>`).join('');
 }
+/* Acesso rápido (QuickDeck.kt), na ordem de quickDeck em InGameMenuState.kt */
+function quickDeckHTML(g) {
+  const on = v => (v ? 'Ligado' : 'Desligado');
+  const tiles = [
+    ['states', 'save', 'Salvar/Carregar', ''], ...(g.patches.length ? [['patches', 'patch', 'Patches', '']] : []),
+    ['hud', 'chart', 'HUD', on(IG.hud)], ['smart30', 'bolt', '30 FPS inteligente', on(fpsNow(g) === '30')], ['zerofg', 'spark', 'ZeroFG', on(IG.winfg)],
+    ['net', 'wifi', 'Multiplayer', ''], ['touch', 'hand', 'Layout de toque', IG.ctlStyle === 'classic' ? 'Clássico' : 'Moderno'],
+    ['profile', 'wand', 'Perfil', IG.profileDone ? 'Aplicado' : 'Aplicar'],
+  ];
+  return `<div class="igx-deck" data-note="igquick">${tiles.map(([id, i, t, v]) => `<button class="igx-tile" data-act="ig-quick" data-v="${id}" data-k="igq-${id}">${ic(i, 18)}<span><b>${t}</b>${v ? `<small>${v}</small>` : ''}</span></button>`).join('')}</div>`;
+}
+action('ig-quick', el => {
+  const v = el.dataset.v;
+  if (v === 'patches') { IG.asking = false; S.modal = 'ig-patches'; render(); }
+  else if (v === 'hud') { IG.hud = !IG.hud; render(); }
+  else if (v === 'smart30') { IG.fps = fpsNow(curGame()) === '30' ? '0' : '30'; igApply('fps'); render(); }
+  else if (v === 'zerofg') { IG.winfg = !IG.winfg; if (IG.winfg) IG.lsfg = false; render(); }
+  else if (v === 'touch') { IG.ctlStyle = IG.ctlStyle === 'classic' ? 'modern' : 'classic'; igApply('ctlStyle'); render(); }
+  else if (v === 'profile') { IG.profileDone = true; toast('Perfil salvo. Reinicie o jogo para usar. Dá para desfazer em Sessão.'); }
+  else toast('No app, abre um painel sobre o jogo. Essa tela não está no simulador.');
+});
+
+/* ---------- patches e cheats com o jogo aberto (InGamePatchesOverlay.kt) ---------- */
+const PF = [['all', 'Todos'], ['on', 'Ativados'], ['live', 'Ao vivo'], ['fps', '60 FPS'], ['wide', 'Widescreen']];
+/* exemplo: o que muda FPS ou proporção só vale no próximo início */
+const igLive = e => !/fps|widescreen|aspect|resolu/i.test(e.n);
+const igBlocked = e => IG.patchNet !== 'none' && igLive(e);
+function igPatchesHTML(g) {
+  const on = PON[g.id];
+  const show = e => IG.pfilter === 'all' || (IG.pfilter === 'on' ? on.has(e.id) : IG.pfilter === 'live' ? igLive(e) : IG.pfilter === 'fps' ? /60 ?fps/i.test(e.n) : /widescreen|21:9/i.test(e.n));
+  const why = e => (igBlocked(e) ? (IG.patchNet === 'live' ? 'Bloqueado com o Xbox Live ligado.' : 'Bloqueado durante uma sessão System Link ou P2P.') : '');
+  const list = g.patches.filter(show);
+  return (IG.patchNet !== 'none' ? `<p class="warnline">${ic('warn', 15)} ${IG.patchNet === 'live' ? 'Xbox Live ligado: cheats que gravam na memória ficam bloqueados.' : 'Sessão multiplayer ligada: cheats que gravam na memória ficam bloqueados.'}</p><button class="btn danger" data-act="ig-poff" data-k="igp-off">Desativar todos os cheats</button>` : '')
+    + (IG.tainted ? `<p class="warnline">${ic('warn', 15)} Cheats usados: as conquistas ficam marcadas nesta sessão.</p>` : '')
+    + `<div class="row">${PF.map(([v, t]) => `<button class="chip" data-act="ig-pfilter" data-v="${v}" aria-pressed="${IG.pfilter === v}" data-k="igpf-${v}">${t}</button>`).join('')}</div>
+    <div class="plist">${list.map(e => `<div class="prow"><span>${esc(e.n)} <span class="badge${igLive(e) ? ' ok' : ''}">${igLive(e) ? 'Ao vivo' : 'Próximo início'}</span>${why(e) ? `<small>${why(e)}</small>` : ''}</span><button class="tg" role="switch" aria-checked="${on.has(e.id)}" aria-label="${esc(e.n)}" data-act="ig-ptoggle" data-v="${esc(e.id)}" data-k="igpt-${esc(e.id)}"${why(e) && !on.has(e.id) ? ' disabled' : ''}></button></div>`).join('') || '<p class="note">Nenhum patch carregado para este jogo.</p>'}</div>`;
+}
+modal('ig-patches', () => {
+  const g = curGame();
+  const foot = IG.asking
+    ? `<p class="warnline">${ic('warn', 15)} O progresso não salvo se perde. Reiniciar o jogo agora?</p><div class="acts"><button class="btn ghost" data-act="ig-prestart-no" data-k="igp-no" data-autofocus>Cancelar</button><button class="btn danger" data-act="ig-prestart-go" data-k="igp-go">Reiniciar</button></div>`
+    : `<div class="acts">${IG.pending ? '<button class="btn primary" data-act="ig-prestart" data-k="igp-restart">Reiniciar o jogo para aplicar</button>' : ''}<button class="btn ghost" data-act="close" data-k="igp-close" data-autofocus>Fechar</button></div>`;
+  return { wide: true, html: sheetHead('Patches e cheats', esc(g.name)) + `<div data-note="igpatch">${igPatchesHTML(g)}</div>` + foot };
+});
+action('ig-pfilter', el => { IG.pfilter = el.dataset.v; render(); });
+action('ig-ptoggle', el => {
+  const g = curGame(), e = g.patches.find(x => x.id === el.dataset.v), on = PON[g.id];
+  if (on.has(e.id)) on.delete(e.id); else on.add(e.id);
+  if (!igLive(e)) IG.pending = true; else if (on.has(e.id)) IG.tainted = true;
+  render();
+});
+action('ig-poff', () => { const g = curGame(); g.patches.filter(igLive).forEach(e => PON[g.id].delete(e.id)); render(); });
+action('ig-prestart', () => { IG.asking = true; render(); });
+action('ig-prestart-no', () => { IG.asking = false; render(); });
+action('ig-prestart-go', () => { IG.asking = IG.pending = IG.tainted = false; S.modal = null; go('loading', { gid: curGame().id }, { replace: true }); });
+const igNoticeHTML = () => (IG.notice === 'ach' ? '<div class="ig-notice" role="status" data-note="igach"><b>Conquista desbloqueada</b><span>Primeira volta (exemplo)</span></div>' : '');
+
 function igStatus(g) {
   const st = perfOf(g), fps = fpsNow(g), f = st ? Math.min(st.p50, fps === '0' ? 60 : Number(fps)) : (fps === '0' ? 60 : Number(fps));
   return `<div class="igx-status" data-note="igstrip"><span><b>${f}</b> FPS</span><span>p99 <b>${st ? st.ft99 : 34}</b> ms</span><span><b>38</b> °C</span><span>bateria <b>72%</b></span><span>${esc(DRIVERS.lastRun.drv)}</span></div>`;
@@ -368,6 +431,10 @@ function hudTick() {
 
 screen('ingame', {
   title: 'Menu em jogo',
+  variants: [
+    { label: 'Aviso do jogo', list: [['none', 'Nenhum'], ['ach', 'Conquista']], get: () => IG.notice, set: v => { IG.notice = v; } },
+    { label: 'Rede nos patches', list: [['none', 'Sem rede'], ['live', 'Xbox Live ligado'], ['p2p', 'Sessão System Link']], get: () => IG.patchNet, set: v => { IG.patchNet = v; } },
+  ],
   render() {
     const g = curGame();
     if (IG.gid !== g.id) igStart(g);
@@ -376,6 +443,7 @@ screen('ingame', {
       ${IG.menu ? '' : hudHTML(false)}
       ${IG.menu ? '' : `<button class="ig-edge" data-act="ig-open" data-k="ig-edge" aria-label="Abrir o menu (borda esquerda)" data-note="igedge"></button><span class="ig-edge-tip" data-note="igopen">Borda esquerda, Voltar ou Guia: menu</span>`}
       ${igMenu(g)}
+      ${igNoticeHTML()}
     </div>`;
   },
   after() { hudTick(); },
@@ -446,9 +514,20 @@ screen('loading', {
 action('ld-cancel', () => { clearInterval(LD.timer); LD.done = true; back(); });
 
 /* ---------- falha ao abrir (sempre com o jogo fictício) ---------- */
+/* causa e correção de cada armadilha (LaunchFailureScreen.kt) */
+const TRAPS = {
+  driver: ['O driver de GPU instalado pode ser o problema.', 'Tentar com o driver do sistema'],
+  cache: ['O cache de shaders salvo pode estar danificado ou ser de outro driver.', 'Limpar shader cache (12 MB) e tentar'],
+  stock: ['O driver de GPU do próprio aparelho pode ser o problema.', 'Usar o Turnip instalado'],
+  res: ['A resolução maior pode pedir mais memória do que o aparelho tem.', 'Tentar em 1x'],
+  patches: ['Um patch ativo pode estar impedindo o jogo de abrir.', 'Tentar sem patches'],
+  restore: ['Os ajustes deste jogo são diferentes do perfil recomendado.', 'Restaurar ajustes recomendados'],
+};
 const LF = [
-  { id: 'driver', n: 'Com driver personalizado', t: 'O jogo não pôde iniciar', why: 'O núcleo do emulador não iniciou: vkCreateDevice failed (VK_ERROR_INITIALIZATION_FAILED)', log: 'E xe: vkCreateDevice: VK_ERROR_INITIALIZATION_FAILED\nI xe: driver: Turnip B (exemplo)\nI xe: The emulator core did not start (exemplo fictício)', drv: true },
+  { id: 'driver', n: 'Com driver personalizado', t: 'O jogo não pôde iniciar', why: 'O núcleo do emulador não iniciou: vkCreateDevice failed (VK_ERROR_INITIALIZATION_FAILED)', log: 'E xe: vkCreateDevice: VK_ERROR_INITIALIZATION_FAILED\nI xe: driver: Turnip B (exemplo)\nI xe: The emulator core did not start (exemplo fictício)', drv: true, traps: ['driver', 'cache'] },
   { id: 'core', n: 'Com o driver do sistema', t: 'O jogo não pôde iniciar', why: 'O núcleo do emulador não iniciou: vkCreateDevice failed (VK_ERROR_INITIALIZATION_FAILED)', log: 'E xe: vkCreateDevice: VK_ERROR_INITIALIZATION_FAILED\nI xe: The emulator core did not start (exemplo fictício)' },
+  { id: 'res', n: 'Resolução e patches', t: 'O jogo não pôde iniciar', why: 'O núcleo do emulador não iniciou: vkCreateDevice failed (VK_ERROR_INITIALIZATION_FAILED)', log: 'E xe: vkAllocateMemory: VK_ERROR_OUT_OF_DEVICE_MEMORY (exemplo fictício)', traps: ['res', 'patches'] },
+  { id: 'stock', n: 'Driver do aparelho e ajustes', t: 'O jogo não pôde iniciar', why: 'O núcleo do emulador não iniciou: vkCreateDevice failed (VK_ERROR_INITIALIZATION_FAILED)', log: 'E xe: vkCreateDevice: VK_ERROR_INITIALIZATION_FAILED (exemplo fictício)', traps: ['stock', 'restore'] },
   { id: 'busy', n: 'Dados ocupados', t: 'Os dados do jogo estão ocupados', why: 'Outra operação de save, perfil ou conteúdo ainda está usando os dados do jogo. Espere ela terminar e abra o jogo de novo.', log: '' },
   { id: 'recovery', n: 'Restauração interrompida', t: 'Uma restauração de save foi interrompida', why: 'Uma restauração de save interrompida não pôde ser desfeita (exemplo). Os dados de antes dessa restauração ficam em content/.save-transactions; nenhum jogo ou operação de save pode rodar até que sejam recuperados.', log: '' },
   { id: 'running', n: 'Outro jogo rodando', t: 'O jogo não pôde iniciar', why: 'Um jogo já está rodando. Saia dele (Voltar → Sair do jogo) antes de abrir outro.', log: '' },
@@ -458,28 +537,34 @@ screen('launchfail', {
   variants: [{ label: 'Motivo', list: LF.map(x => [x.id, x.n]), get: () => S.route.p.lf || 'driver', set: v => { S.route.p.lf = v; } }],
   render() {
     const g = GBY[FICTIONAL], f = LF.find(x => x.id === (S.route.p.lf || 'driver')) || LF[0];
+    const traps = (f.traps || []).map(id => TRAPS[id]);
     return `<div class="stagebox"><div class="c-bg" style="${dynVars(g)}"><div class="bgimg" style="background-image:url('${art(g)}')"></div></div>
     <div class="fail"><section class="card" data-note="failex">
       <h1>${ic('alert', 26)} ${esc(f.t)}</h1>
       <p style="margin:0;font-size:14px;color:var(--fg2)">${esc(f.why)}</p>
-      ${f.log ? `<pre lang="en">${esc(f.log)}</pre>` : ''}
+      ${traps.map(([cause]) => `<p style="margin:0;font-size:14px" data-note="failtraps">${cause}</p>`).join('')}
       <div class="row" data-note="failacts">
-        ${f.drv ? `<button class="btn primary" data-act="lf-sysdrv" data-k="lf-sys" data-autofocus data-note="faildrv">${ic('chip', 16)} Tentar com o driver do sistema</button>` : ''}
-        <button class="btn${f.drv ? '' : ' primary'}" data-act="lf-retry" data-k="lf-retry"${f.drv ? '' : ' data-autofocus'}>${ic('refresh', 16)} Tentar de novo</button>
+        ${traps.map(([, fix], i) => `<button class="btn${i ? '' : ' primary'}" data-act="lf-fix" data-k="lf-fix${i}"${i ? '' : ' data-autofocus'}${!i && f.drv ? ' data-note="faildrv"' : ''}>${fix}</button>`).join('')}
+        <button class="btn${traps.length ? '' : ' primary'}" data-act="lf-retry" data-k="lf-retry"${traps.length ? '' : ' data-autofocus'}>${ic('refresh', 16)} Tentar de novo</button>
         <button class="btn ghost" data-act="go" data-v="diagnostics" data-p="${g.id}" data-k="lf-logs">${ic('share', 16)} Compartilhar logs de diagnóstico</button>
         <button class="btn ghost" data-act="back" data-k="lf-back">Voltar</button>
       </div>
+      ${traps.length ? '<p class="note">Estas correções valem só na próxima abertura. Seus ajustes não mudam.</p>' : ''}
+      ${(f.traps || []).includes('restore') ? '<p class="note">A restauração guarda uma cópia; dá para desfazer nos ajustes do jogo.</p>' : ''}
       <p class="note">Tentar de novo abre num processo novo.${f.drv ? ' O driver do sistema vale só para esta abertura; o escolhido continua salvo.' : ''}</p>
+      ${f.log ? `<button class="btn sm ghost" data-act="lf-log" data-k="lf-log" aria-expanded="${!!LFS.log}">${LFS.log ? 'Ocultar as últimas linhas' : 'Ver as últimas linhas'}</button>${LFS.log ? `<pre lang="en">${esc(f.log)}</pre>` : ''}` : ''}
     </section></div>${isC() ? `<div style="position:absolute;left:0;right:0;bottom:0">${hints([['A', 'Selecionar', 'a'], ['B', 'Voltar', 'back']])}</div>` : ''}</div>`;
   },
 });
-action('lf-sysdrv', () => toast('No app, o jogo abre de novo com o driver do sistema, só desta vez. O jogo deste exemplo é fictício e não abre.'));
+const LFS = { log: false };
+action('lf-log', () => { LFS.log = !LFS.log; render(); });
+action('lf-fix', () => toast('No app, o jogo abre de novo com a correção, só desta vez. O jogo deste exemplo é fictício e não abre.'));
 action('lf-retry', () => toast('No app, o jogo abre de novo num processo novo. O jogo deste exemplo é fictício e não abre.'));
 
 /* ---------- HUD ---------- */
 const THERMAL = {
-  near: 'O telefone está perto do limite de calor e vai reduzir o desempenho em breve. Resolução ou limite de FPS menores, ou desligar o clock máximo forçado da GPU ou a geração de quadros, o mantêm mais frio.',
-  throttling: 'O telefone chegou ao limite de calor e está reduzindo o desempenho. Resolução ou limite de FPS menores, ou desligar o clock máximo forçado da GPU ou a geração de quadros, o mantêm mais frio.',
+  near: 'O telefone vai ficar mais lento pelo calor. Reduza a resolução ou o limite de FPS.',
+  throttling: 'O calor está deixando o telefone lento. Reduza a resolução ou o limite de FPS.',
 };
 screen('hud', {
   title: 'HUD de desempenho',

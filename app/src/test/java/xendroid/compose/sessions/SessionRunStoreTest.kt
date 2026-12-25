@@ -96,6 +96,25 @@ class SessionRunStoreTest {
         assertEquals(plain.runId, finalized.getValue(300).runId)
     }
 
+    @Test fun aGpuLossReportNamesTheCauseWhenThePlatformCannot() {
+        val report = File(folder.root, "gpu_device_lost_report.txt")
+        val store = SessionRunStore(File(folder.root, "runs"), clock = { now }, gpuReport = { report })
+        val earlier = store.begin("library", "/a.iso", "v", pid = 100)
+        now += 10_000
+        val lost = store.begin("library", "/b.iso", "v", pid = 200)
+        report.writeText("context=submit-failure")
+        report.setLastModified(now + 1_000)
+        now += 60_000
+        // Android 10: no exit reason at all.
+        val finalized = store.reconcile { ProcessFate(alive = false) }.associateBy { it.runId }
+        assertEquals(RunState.INTERRUPTED, finalized.getValue(earlier.runId).state)
+        assertEquals(RunState.FAILED, finalized.getValue(lost.runId).state)
+        assertEquals(GpuLossReport.REASON, finalized.getValue(lost.runId).endReason)
+        // The same file says nothing about a later run.
+        val later = store.begin("library", "/c.iso", "v", pid = 300)
+        assertEquals(RunState.INTERRUPTED, store.reconcile { ProcessFate(alive = false) }.single { it.runId == later.runId }.state)
+    }
+
     @Test fun fatalReportsArePrunedWithTheirRun() {
         val store = SessionRunStore(folder.root, clock = { now++ }, maxRecords = 1)
         val first = store.begin("library", "/a.iso", "v", pid = 1).runId

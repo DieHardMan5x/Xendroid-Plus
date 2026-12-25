@@ -407,3 +407,28 @@ DEFINE_bool(
     "to index 0 and selecting vec4(0.0) to match Xenos/D3D12 CBV semantics "
     "(fixes WWE 2K15 #174). Kill-switch for A/B shader diagnostics.",
     "GPU");
+
+DEFINE_bool(
+    accurate_resolve_number_formats_auto, true,
+    "Automatically instantiate and use accurate resolve compute shaders on "
+    "demand whenever a resolve requests signed/integer destination number "
+    "formats or PWL gamma decode, while keeping lean fast-format resolve "
+    "shaders for ordinary unsigned-fraction and float resolves. Disable to "
+    "fall back to accurate_resolve_number_formats only.",
+    "GPU");
+
+DEFINE_bool(
+    gpu_skip_type2_nop_runs, true,
+    "Skip contiguous runs of PM4 Type-2 NOP packets in bulk inside the "
+    "command processor, preserving RPTR write-backs and held signals. "
+    "Automatically bypassed when GPU tracing or PM4 disassembly is active.",
+    "GPU");
+
+DEFINE_int32(
+    spirv_ps_hw_rtz, -1,
+    "Hardware RoundingModeRTZ execution mode in SPIR-V pixel shaders when "
+    "VK_KHR_shader_float_controls reports shaderRoundingModeRTZFloat32 "
+    "(has207/xenia-edge 1904cc0c2). -1 = auto (enabled via driver quirks on "
+    "Turnip, PanVK, RADV, Qualcomm, Xclipse, and Arm Mali r47p0+), 0 = off, "
+    "1 = force on when supported by the device.",
+    "GPU");

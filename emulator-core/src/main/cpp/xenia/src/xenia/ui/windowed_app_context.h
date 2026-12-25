@@ -128,7 +128,8 @@ class WindowedAppContext {
   // Can be called from any thread (including the UI thread) to ask the OS to
   // run an iteration of the UI loop (with or without processing internal UI
   // messages, this is platform-dependent) so pending functions will be executed
-  // at some point. pending_functions_mutex_ will not be locked when this is
+  // at some point. Must not wait for that: the UI thread may be waiting for the
+  // thread calling this. pending_functions_mutex_ will not be locked when this is
   // called (to make sure that, for example, the caller, waiting for space in
   // the OS's message queue, such as in case of a Linux pipe, won't be blocking
   // the UI thread that has started executing pending messages while pumping

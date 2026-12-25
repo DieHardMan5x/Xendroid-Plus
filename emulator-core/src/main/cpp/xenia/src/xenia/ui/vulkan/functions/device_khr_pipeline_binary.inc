@@ -1,0 +1,6 @@
+// VK_KHR_pipeline_binary functions used in Xenia.
+XE_UI_VULKAN_FUNCTION(vkCreatePipelineBinariesKHR)
+XE_UI_VULKAN_FUNCTION(vkDestroyPipelineBinaryKHR)
+XE_UI_VULKAN_FUNCTION(vkGetPipelineBinaryDataKHR)
+XE_UI_VULKAN_FUNCTION(vkGetPipelineKeyKHR)
+XE_UI_VULKAN_FUNCTION(vkReleaseCapturedPipelineDataKHR)

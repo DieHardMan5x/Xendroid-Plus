@@ -132,7 +132,7 @@ fun GuestSidePanel(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(stringResource(R.string.menu_t_fps), style = XdText.label, color = c.fg)
-                            Text("$fpsLimit FPS", style = XdText.monoNum, color = c.acc)
+                            Text("$fpsLimit FPS", style = XdText.monoNum, color = c.accText)
                         }
                         Slider(
                             value = legacyFpsSteps.indexOf(fpsLimit).let { if (it >= 0) it.toFloat() else 2f },

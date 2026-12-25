@@ -22,7 +22,7 @@ const GROUP_IDS = { IMAGE: 'img', PERFORMANCE: 'perf', AUDIO: 'audio', INPUT: 'i
 const GROUP_ICONS = { IMAGE: 'image', PERFORMANCE: 'chart', AUDIO: 'speaker', INPUT: 'gamepad', COMPAT: 'shield', DRIVER: 'chip', SYSTEM: 'cpu', DEBUG: 'flask' };
 const LEVEL = { ESSENTIAL: 1, ADVANCED: 2, ALL: 3 };
 const BUTTON_IDS = { 'D-Pad Left': 'LEFT', 'D-Pad Up': 'UP', 'D-Pad Right': 'RIGHT', 'D-Pad Down': 'DOWN', A: 'A', B: 'B', X: 'X', Y: 'Y', Back: 'BACK', Start: 'START', 'Left Shoulder': 'LB', 'Right Shoulder': 'RB', 'Left Thumb Press': 'L3', 'Right Thumb Press': 'R3', 'Left Trigger': 'LT', 'Right Trigger': 'RT' };
-const JS_FILES = ['base.js', 'data.js', 'core.js', 'ui.js', 'screens/biblioteca.js', 'screens/configuracoes.js', 'screens/jogo.js', 'screens/controles.js', 'screens/perfis.js', 'screens/conteudo.js', 'screens/sistema.js', 'screens/paineis.js'];
+const JS_FILES = ['base.js', 'data.js', 'core.js', 'ui.js', 'screens/biblioteca.js', 'screens/configuracoes.js', 'screens/jogo.js', 'screens/controles.js', 'screens/perfis.js', 'screens/conteudo.js', 'screens/sistema.js', 'screens/paineis.js', 'screens/multiplayer.js'];
 
 const dotKey = k => (k.startsWith('@') ? k : k.replace('|', '.'));
 

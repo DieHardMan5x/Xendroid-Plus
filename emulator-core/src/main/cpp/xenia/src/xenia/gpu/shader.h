@@ -11,6 +11,7 @@
 #define XENIA_GPU_SHADER_H_
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <filesystem>
@@ -982,6 +983,37 @@ class Shader {
            (alu_rounding_sensitive_results_[address] & 0b10000u);
   }
 
+  // Components (bits 0..3) of each temporary register whose values on entry may
+  // reach the address of a vertex fetch, such as an interpolant a pixel shader
+  // selects the vertex to process with (has207/xenia-edge a5a0d29ea). Only
+  // needed with resolution scaling, so not gathered with the other information.
+  std::array<uint8_t, xenos::kMaxShaderTempRegisters>
+  GatherEntryVertexFetchAddressComponents() const;
+  // Per instruction address, the values on entry that may reach the X (bits
+  // 0:31) and the Y (bits 32:63) coordinates of a 2D texture fetch there:
+  // bit r for the X or Y of temporary register r < 16, bit 16 + r for its Z or
+  // W, and bits 16:31 for fetch results (see GetTextureFetchAxesFromEntryXY).
+  // Only needed with resolution scaling, so not gathered with the other
+  // information.
+  std::vector<uint64_t> GatherTextureFetchCoordinateSources() const;
+  // Coordinate axes (bit 0 for X, bit 1 for Y) with these sources that may only
+  // be calculated from the X and Y of the temporary register on entry, such as
+  // the PsParamGen position, and from nothing else varying between pixels, like
+  // interpolants or fetch results.
+  static uint32_t GetTextureFetchAxesFromEntryXY(uint64_t coordinate_sources,
+                                                 uint32_t reg) {
+    if (reg >= 16) {
+      return 0;
+    }
+    uint32_t axes = 0;
+    for (uint32_t i = 0; i < 2; ++i) {
+      if (uint32_t(coordinate_sources >> (i * 32)) == UINT32_C(1) << reg) {
+        axes |= UINT32_C(1) << i;
+      }
+    }
+    return axes;
+  }
+
   // Exclusive upper bound of the indexes of paired control flow instructions
   // (each corresponds to 3 dwords).
   uint32_t cf_pair_index_bound() const { return cf_pair_index_bound_; }
@@ -1104,9 +1136,9 @@ class Shader {
         expected, new_index, std::memory_order_relaxed);
   }
 
-  // Whether a draw has used this vertex shader, in this session or in the one
-  // that stored a pipeline the storage warm-up queued with it (atomic as the
-  // storage may load beside the draws).
+  // Whether a draw has used this shader (vertex or pixel), in this session or
+  // in the one that stored a pipeline the storage warm-up queued with it
+  // (atomic as the storage may load beside the draws).
   bool is_drawn() const { return is_drawn_.load(std::memory_order_relaxed); }
   void set_drawn() { is_drawn_.store(true, std::memory_order_relaxed); }
 

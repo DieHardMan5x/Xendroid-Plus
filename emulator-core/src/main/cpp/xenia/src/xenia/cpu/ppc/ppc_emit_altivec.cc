@@ -28,6 +28,122 @@ Value* CalculateEA_0(PPCHIRBuilder& f, uint32_t ra, uint32_t rb);
 
 #define SHUFPS_SWAP_DWORDS 0x1B
 
+// Sets VSCR[SAT] if any lane of saturated is nonzero. SAT stays set until
+// mtvscr clears it. It's kept in vscr_sat, which mfvscr merges into the low
+// bit of VSCR, so a saturating instruction only ORs one byte. DID_SATURATE is
+// whether any lane is nonzero (vptest on x64, umaxv on ARM64). Without an
+// mfvscr to read it SAT isn't set, and the lane checks aren't emitted either.
+static void SetSatIfAny(PPCHIRBuilder& f, Value* saturated) {
+  if (!f.vscr_sat_observable()) {
+    return;
+  }
+  f.StoreSAT(f.Or(f.LoadSAT(), f.DidSaturate(saturated)));
+}
+
+// VSCR[SAT] after a saturating add or subtract: a lane saturated where the
+// result differs from the wrapping one
+static void StoreSatForAddSub(PPCHIRBuilder& f, Value* v, bool subtract,
+                              uint32_t va, uint32_t vb, TypeName part_type) {
+  if (!f.vscr_sat_observable()) {
+    return;
+  }
+  Value* wrapped = subtract
+                       ? f.VectorSub(f.LoadVR(va), f.LoadVR(vb), part_type)
+                       : f.VectorAdd(f.LoadVR(va), f.LoadVR(vb), part_type);
+  SetSatIfAny(f, f.Not(f.VectorCompareEQ(v, wrapped, part_type)));
+}
+
+// VSCR[SAT] after a saturating pack: a lane of either input saturated where it
+// was outside the output's range. part_type is the input lanes' type.
+static void StoreSatForPack(PPCHIRBuilder& f, Value* v, uint32_t va,
+                            uint32_t vb, TypeName part_type, bool in_signed,
+                            bool out_signed) {
+  if (!f.vscr_sat_observable()) {
+    return;
+  }
+  uint32_t bits = part_type == INT16_TYPE ? 8 : 16;
+  int32_t max = out_signed ? (1 << (bits - 1)) - 1 : (1 << bits) - 1;
+  int32_t min = out_signed ? -(1 << (bits - 1)) : 0;
+  auto splat = [&](int32_t value) {
+    return f.LoadConstantVec128(part_type == INT16_TYPE
+                                    ? vec128s(static_cast<uint16_t>(value))
+                                    : vec128i(static_cast<uint32_t>(value)));
+  };
+  Value* saturated = nullptr;
+  for (uint32_t vr : {va, vb}) {
+    Value* input = f.LoadVR(vr);
+    Value* out_of_range =
+        in_signed ? f.Or(f.VectorCompareSGT(input, splat(max), part_type),
+                         f.VectorCompareSGT(splat(min), input, part_type))
+                  : f.VectorCompareUGT(input, splat(max), part_type);
+    saturated = saturated ? f.Or(saturated, out_of_range) : out_of_range;
+  }
+  SetSatIfAny(f, saturated);
+}
+
+// VSCR[SAT] after vctsxs and vctuxs: an input that truncates outside the
+// result's range saturates. A NaN converts to 0 without setting SAT, and the
+// compares are false for it.
+static void StoreSatForConvert(PPCHIRBuilder& f, Value* v, Value* input,
+                               bool is_unsigned) {
+  if (!f.vscr_sat_observable()) {
+    return;
+  }
+  float limit = is_unsigned ? 4294967296.0f : 2147483648.0f;
+  float lowest = is_unsigned ? -1.0f : -2147483648.0f;
+  Value* too_large = f.VectorCompareSGE(
+      input, f.Splat(f.LoadConstantFloat32(limit), VEC128_TYPE), FLOAT32_TYPE);
+  Value* lowest_v = f.Splat(f.LoadConstantFloat32(lowest), VEC128_TYPE);
+  // Signed, the lowest value itself is in range; unsigned, -1 truncates to -1
+  Value* too_small = is_unsigned
+                         ? f.VectorCompareSGE(lowest_v, input, FLOAT32_TYPE)
+                         : f.VectorCompareSGT(lowest_v, input, FLOAT32_TYPE);
+  SetSatIfAny(f, f.Or(too_large, too_small));
+}
+
+// VSCR[SAT] after vpkd3d128: an element outside the range of its field
+// saturates, even one the mask doesn't write. The fields hold 3.0 + k * 2^-22,
+// so the bounds are those floats, and lanes the format has no field for get
+// infinite ones. A NaN packs as the field's minimum without setting SAT, and
+// the compares are false for it. The half float formats never set it.
+static void StoreSatForPackD3D(PPCHIRBuilder& f, Value* input, uint32_t type) {
+  struct Bounds {
+    uint32_t low[4];
+    uint32_t high[4];
+  };
+  static const Bounds kBounds[] = {
+      // D3DCOLOR: 0 to 255
+      {{0x40400000, 0x40400000, 0x40400000, 0x40400000},
+       {0x404000FF, 0x404000FF, 0x404000FF, 0x404000FF}},
+      // SHORT_2: -32767 to 32767 in x and y
+      {{0x403F8001, 0x403F8001, 0xFF800000, 0xFF800000},
+       {0x40407FFF, 0x40407FFF, 0x7F800000, 0x7F800000}},
+      // UINT_2101010: -511 to 511 in x, y and z, 0 to 3 in w
+      {{0x403FFE01, 0x403FFE01, 0x403FFE01, 0x40400000},
+       {0x404001FF, 0x404001FF, 0x404001FF, 0x40400003}},
+      // FLOAT16_2
+      {{0}, {0}},
+      // SHORT_4: -32767 to 32767
+      {{0x403F8001, 0x403F8001, 0x403F8001, 0x403F8001},
+       {0x40407FFF, 0x40407FFF, 0x40407FFF, 0x40407FFF}},
+      // FLOAT16_4
+      {{0}, {0}},
+      // ULONG_4202020: -524287 to 524287 in x, y and z, 0 to 15 in w
+      {{0x40380001, 0x40380001, 0x40380001, 0x40400000},
+       {0x4047FFFF, 0x4047FFFF, 0x4047FFFF, 0x4040000F}},
+  };
+  if (!f.vscr_sat_observable() || type == 3 || type == 5 || type > 6) {
+    return;
+  }
+  const Bounds& bounds = kBounds[type];
+  Value* low = f.LoadConstantVec128(
+      vec128i(bounds.low[0], bounds.low[1], bounds.low[2], bounds.low[3]));
+  Value* high = f.LoadConstantVec128(
+      vec128i(bounds.high[0], bounds.high[1], bounds.high[2], bounds.high[3]));
+  SetSatIfAny(f, f.Or(f.VectorCompareSGT(low, input, FLOAT32_TYPE),
+                      f.VectorCompareSGT(input, high, FLOAT32_TYPE)));
+}
+
 // Most of this file comes from:
 // http://biallas.net/doc/vmx128/vmx128.txt
 // https://github.com/kakaroto/ps3ida/blob/master/plugins/PPCAltivec/src/main.cpp
@@ -302,8 +418,11 @@ int InstrEmit_stvrxl128(PPCHIRBuilder& f, const InstrData& i) {
 
 int InstrEmit_mfvscr(PPCHIRBuilder& f, const InstrData& i) {
   // mfvscr VD - Move from VSCR to VD
-  f.StoreVR(i.VX.VD,
-            f.LoadContext(offsetof(PPCContext, vscr_vec), VEC128_TYPE));
+  // SAT is kept apart in vscr_sat (see SetSatIfAny), and goes in the low bit
+  Value* v = f.LoadContext(offsetof(PPCContext, vscr_vec), VEC128_TYPE);
+  Value* word = f.Or(f.Extract(v, (uint8_t)3, INT32_TYPE),
+                     f.ZeroExtend(f.LoadSAT(), INT32_TYPE));
+  f.StoreVR(i.VX.VD, f.Insert(v, uint64_t(3), word));
   return 0;
 }
 
@@ -317,6 +436,9 @@ int InstrEmit_mtvscr(PPCHIRBuilder& f, const InstrData& i) {
   Value* has_njm_value = f.Extract(v, (uint8_t)3, INT32_TYPE);
 
   f.SetNJM(f.IsTrue(f.And(has_njm_value, f.LoadConstantInt32(65536))));
+  // SAT, which the saturating instructions OR into vscr_sat
+  f.StoreSAT(
+      f.Truncate(f.And(has_njm_value, f.LoadConstantInt32(1)), INT8_TYPE));
 
   f.StoreContext(offsetof(PPCContext, vscr_vec), v);
   return 0;
@@ -348,9 +470,7 @@ int InstrEmit_vaddfp128(PPCHIRBuilder& f, const InstrData& i) {
 int InstrEmit_vaddsbs(PPCHIRBuilder& f, const InstrData& i) {
   Value* v = f.VectorAdd(f.LoadVR(i.VX.VA), f.LoadVR(i.VX.VB), INT8_TYPE,
                          ARITHMETIC_SATURATE);
-  if (f.vscr_sat_observable()) {
-    f.StoreSAT(f.DidSaturate(v));
-  }
+  StoreSatForAddSub(f, v, false, i.VX.VA, i.VX.VB, INT8_TYPE);
   f.StoreVR(i.VX.VD, v);
   return 0;
 }
@@ -358,9 +478,7 @@ int InstrEmit_vaddsbs(PPCHIRBuilder& f, const InstrData& i) {
 int InstrEmit_vaddshs(PPCHIRBuilder& f, const InstrData& i) {
   Value* v = f.VectorAdd(f.LoadVR(i.VX.VA), f.LoadVR(i.VX.VB), INT16_TYPE,
                          ARITHMETIC_SATURATE);
-  if (f.vscr_sat_observable()) {
-    f.StoreSAT(f.DidSaturate(v));
-  }
+  StoreSatForAddSub(f, v, false, i.VX.VA, i.VX.VB, INT16_TYPE);
   f.StoreVR(i.VX.VD, v);
   return 0;
 }
@@ -368,9 +486,7 @@ int InstrEmit_vaddshs(PPCHIRBuilder& f, const InstrData& i) {
 int InstrEmit_vaddsws(PPCHIRBuilder& f, const InstrData& i) {
   Value* v = f.VectorAdd(f.LoadVR(i.VX.VA), f.LoadVR(i.VX.VB), INT32_TYPE,
                          ARITHMETIC_SATURATE);
-  if (f.vscr_sat_observable()) {
-    f.StoreSAT(f.DidSaturate(v));
-  }
+  StoreSatForAddSub(f, v, false, i.VX.VA, i.VX.VB, INT32_TYPE);
   f.StoreVR(i.VX.VD, v);
   return 0;
 }
@@ -385,9 +501,7 @@ int InstrEmit_vaddubm(PPCHIRBuilder& f, const InstrData& i) {
 int InstrEmit_vaddubs(PPCHIRBuilder& f, const InstrData& i) {
   Value* v = f.VectorAdd(f.LoadVR(i.VX.VA), f.LoadVR(i.VX.VB), INT8_TYPE,
                          ARITHMETIC_UNSIGNED | ARITHMETIC_SATURATE);
-  if (f.vscr_sat_observable()) {
-    f.StoreSAT(f.DidSaturate(v));
-  }
+  StoreSatForAddSub(f, v, false, i.VX.VA, i.VX.VB, INT8_TYPE);
   f.StoreVR(i.VX.VD, v);
   return 0;
 }
@@ -402,9 +516,7 @@ int InstrEmit_vadduhm(PPCHIRBuilder& f, const InstrData& i) {
 int InstrEmit_vadduhs(PPCHIRBuilder& f, const InstrData& i) {
   Value* v = f.VectorAdd(f.LoadVR(i.VX.VA), f.LoadVR(i.VX.VB), INT16_TYPE,
                          ARITHMETIC_UNSIGNED | ARITHMETIC_SATURATE);
-  if (f.vscr_sat_observable()) {
-    f.StoreSAT(f.DidSaturate(v));
-  }
+  StoreSatForAddSub(f, v, false, i.VX.VA, i.VX.VB, INT16_TYPE);
   f.StoreVR(i.VX.VD, v);
   return 0;
 }
@@ -419,9 +531,7 @@ int InstrEmit_vadduwm(PPCHIRBuilder& f, const InstrData& i) {
 int InstrEmit_vadduws(PPCHIRBuilder& f, const InstrData& i) {
   Value* v = f.VectorAdd(f.LoadVR(i.VX.VA), f.LoadVR(i.VX.VB), INT32_TYPE,
                          ARITHMETIC_UNSIGNED | ARITHMETIC_SATURATE);
-  if (f.vscr_sat_observable()) {
-    f.StoreSAT(f.DidSaturate(v));
-  }
+  StoreSatForAddSub(f, v, false, i.VX.VA, i.VX.VB, INT32_TYPE);
   f.StoreVR(i.VX.VD, v);
   return 0;
 }
@@ -550,11 +660,9 @@ static Value* LoadScaledForConvert(PPCHIRBuilder& f, uint32_t vb,
 int InstrEmit_vctsxs_(PPCHIRBuilder& f, uint32_t vd, uint32_t vb,
                       uint32_t uimm) {
   // (VD) <- int_sat(VB as signed * 2^uimm)
-  Value* v = LoadScaledForConvert(f, vb, uimm);
-  v = f.VectorConvertF2I(v);
-  if (f.vscr_sat_observable()) {
-    f.StoreSAT(f.DidSaturate(v));
-  }
+  Value* input = LoadScaledForConvert(f, vb, uimm);
+  Value* v = f.VectorConvertF2I(input);
+  StoreSatForConvert(f, v, input, false);
   f.StoreVR(vd, v);
   return 0;
 }
@@ -568,11 +676,9 @@ int InstrEmit_vcfpsxws128(PPCHIRBuilder& f, const InstrData& i) {
 int InstrEmit_vctuxs_(PPCHIRBuilder& f, uint32_t vd, uint32_t vb,
                       uint32_t uimm) {
   // (VD) <- int_sat(VB as unsigned * 2^uimm)
-  Value* v = LoadScaledForConvert(f, vb, uimm);
-  v = f.VectorConvertF2I(v, ARITHMETIC_UNSIGNED);
-  if (f.vscr_sat_observable()) {
-    f.StoreSAT(f.DidSaturate(v));
-  }
+  Value* input = LoadScaledForConvert(f, vb, uimm);
+  Value* v = f.VectorConvertF2I(input, ARITHMETIC_UNSIGNED);
+  StoreSatForConvert(f, v, input, true);
   f.StoreVR(vd, v);
   return 0;
 }
@@ -1061,24 +1167,29 @@ int InstrEmit_vmrglw128(PPCHIRBuilder& f, const InstrData& i) {
   return InstrEmit_vmrglw_(f, VX128_VD128, VX128_VA128, VX128_VB128);
 }
 
+// Clamp a 64-bit accumulator to [min, max] and truncate, setting VSCR[SAT] if
+// it was outside.
+static Value* SatSum(PPCHIRBuilder& f, Value* acc64, int64_t min, int64_t max) {
+  Value* hi = f.LoadConstantInt64(max);
+  Value* lo = f.LoadConstantInt64(min);
+  Value* clamped = f.Select(f.CompareSGT(acc64, hi), hi, acc64);
+  clamped = f.Select(f.CompareSLT(clamped, lo), lo, clamped);
+  if (f.vscr_sat_observable()) {
+    f.StoreSAT(f.Or(f.LoadSAT(), f.CompareNE(acc64, clamped)));
+  }
+  return f.Truncate(clamped, INT32_TYPE);
+}
+
 // Clamp a 64-bit accumulator to the signed 32-bit range and truncate.
 static Value* SatToS32(PPCHIRBuilder& f, Value* acc64) {
-  Value* hi = f.LoadConstantInt64(INT32_MAX);
-  Value* lo = f.LoadConstantInt64(INT32_MIN);
-  acc64 = f.Select(f.CompareSGT(acc64, hi), hi, acc64);
-  acc64 = f.Select(f.CompareSLT(acc64, lo), lo, acc64);
-  return f.Truncate(acc64, INT32_TYPE);
+  return SatSum(f, acc64, INT32_MIN, INT32_MAX);
 }
 
 // Clamp a 64-bit accumulator to the unsigned 32-bit range and truncate.
 // Inputs here are always non-negative, so a signed clamp against [0, 2^32-1]
 // is exact.
 static Value* SatToU32(PPCHIRBuilder& f, Value* acc64) {
-  Value* hi = f.LoadConstantInt64(0xFFFFFFFFll);
-  Value* lo = f.LoadConstantInt64(0);
-  acc64 = f.Select(f.CompareSGT(acc64, hi), hi, acc64);
-  acc64 = f.Select(f.CompareSLT(acc64, lo), lo, acc64);
-  return f.Truncate(acc64, INT32_TYPE);
+  return SatSum(f, acc64, 0, 0xFFFFFFFFll);
 }
 
 // vmsum* are VA,VB,VC form; VC is a per-word accumulator added to each result
@@ -1810,9 +1921,7 @@ int InstrEmit_vsubsbs(PPCHIRBuilder& f, const InstrData& i) {
   // (VD) <- clamp(EXTS(VA) + ¬EXTS(VB) + 1, -128, 127)
   Value* v = f.VectorSub(f.LoadVR(i.VX.VA), f.LoadVR(i.VX.VB), INT8_TYPE,
                          ARITHMETIC_SATURATE);
-  if (f.vscr_sat_observable()) {
-    f.StoreSAT(f.DidSaturate(v));
-  }
+  StoreSatForAddSub(f, v, true, i.VX.VA, i.VX.VB, INT8_TYPE);
   f.StoreVR(i.VX.VD, v);
   return 0;
 }
@@ -1821,9 +1930,7 @@ int InstrEmit_vsubshs(PPCHIRBuilder& f, const InstrData& i) {
   // (VD) <- clamp(EXTS(VA) + ¬EXTS(VB) + 1, -2^15, 2^15-1)
   Value* v = f.VectorSub(f.LoadVR(i.VX.VA), f.LoadVR(i.VX.VB), INT16_TYPE,
                          ARITHMETIC_SATURATE);
-  if (f.vscr_sat_observable()) {
-    f.StoreSAT(f.DidSaturate(v));
-  }
+  StoreSatForAddSub(f, v, true, i.VX.VA, i.VX.VB, INT16_TYPE);
   f.StoreVR(i.VX.VD, v);
   return 0;
 }
@@ -1832,9 +1939,7 @@ int InstrEmit_vsubsws(PPCHIRBuilder& f, const InstrData& i) {
   // (VD) <- clamp(EXTS(VA) + ¬EXTS(VB) + 1, -2^31, 2^31-1)
   Value* v = f.VectorSub(f.LoadVR(i.VX.VA), f.LoadVR(i.VX.VB), INT32_TYPE,
                          ARITHMETIC_SATURATE);
-  if (f.vscr_sat_observable()) {
-    f.StoreSAT(f.DidSaturate(v));
-  }
+  StoreSatForAddSub(f, v, true, i.VX.VA, i.VX.VB, INT32_TYPE);
   f.StoreVR(i.VX.VD, v);
   return 0;
 }
@@ -1867,9 +1972,7 @@ int InstrEmit_vsububs(PPCHIRBuilder& f, const InstrData& i) {
   // (VD) <- clamp(EXTZ(VA) + ¬EXTZ(VB) + 1, 0, 256)
   Value* v = f.VectorSub(f.LoadVR(i.VX.VA), f.LoadVR(i.VX.VB), INT8_TYPE,
                          ARITHMETIC_SATURATE | ARITHMETIC_UNSIGNED);
-  if (f.vscr_sat_observable()) {
-    f.StoreSAT(f.DidSaturate(v));
-  }
+  StoreSatForAddSub(f, v, true, i.VX.VA, i.VX.VB, INT8_TYPE);
   f.StoreVR(i.VX.VD, v);
   return 0;
 }
@@ -1878,9 +1981,7 @@ int InstrEmit_vsubuhs(PPCHIRBuilder& f, const InstrData& i) {
   // (VD) <- clamp(EXTZ(VA) + ¬EXTZ(VB) + 1, 0, 2^16-1)
   Value* v = f.VectorSub(f.LoadVR(i.VX.VA), f.LoadVR(i.VX.VB), INT16_TYPE,
                          ARITHMETIC_SATURATE | ARITHMETIC_UNSIGNED);
-  if (f.vscr_sat_observable()) {
-    f.StoreSAT(f.DidSaturate(v));
-  }
+  StoreSatForAddSub(f, v, true, i.VX.VA, i.VX.VB, INT16_TYPE);
   f.StoreVR(i.VX.VD, v);
   return 0;
 }
@@ -1889,9 +1990,7 @@ int InstrEmit_vsubuws(PPCHIRBuilder& f, const InstrData& i) {
   // (VD) <- clamp(EXTZ(VA) + ¬EXTZ(VB) + 1, 0, 2^32-1)
   Value* v = f.VectorSub(f.LoadVR(i.VX.VA), f.LoadVR(i.VX.VB), INT32_TYPE,
                          ARITHMETIC_SATURATE | ARITHMETIC_UNSIGNED);
-  if (f.vscr_sat_observable()) {
-    f.StoreSAT(f.DidSaturate(v));
-  }
+  StoreSatForAddSub(f, v, true, i.VX.VA, i.VX.VB, INT32_TYPE);
   f.StoreVR(i.VX.VD, v);
   return 0;
 }
@@ -2011,9 +2110,7 @@ int InstrEmit_vpkshss_(PPCHIRBuilder& f, uint32_t vd, uint32_t va,
   Value* v = f.Pack(f.LoadVR(va), f.LoadVR(vb),
                     PACK_TYPE_8_IN_16 | PACK_TYPE_IN_SIGNED |
                         PACK_TYPE_OUT_SIGNED | PACK_TYPE_OUT_SATURATE);
-  if (f.vscr_sat_observable()) {
-    f.StoreSAT(f.DidSaturate(v));
-  }
+  StoreSatForPack(f, v, va, vb, INT16_TYPE, true, true);
   f.StoreVR(vd, v);
   return 0;
 }
@@ -2035,9 +2132,7 @@ int InstrEmit_vpkswss_(PPCHIRBuilder& f, uint32_t vd, uint32_t va,
   Value* v = f.Pack(f.LoadVR(va), f.LoadVR(vb),
                     PACK_TYPE_16_IN_32 | PACK_TYPE_IN_SIGNED |
                         PACK_TYPE_OUT_SIGNED | PACK_TYPE_OUT_SATURATE);
-  if (f.vscr_sat_observable()) {
-    f.StoreSAT(f.DidSaturate(v));
-  }
+  StoreSatForPack(f, v, va, vb, INT32_TYPE, true, true);
   f.StoreVR(vd, v);
   return 0;
 }
@@ -2059,9 +2154,7 @@ int InstrEmit_vpkswus_(PPCHIRBuilder& f, uint32_t vd, uint32_t va,
   Value* v = f.Pack(f.LoadVR(va), f.LoadVR(vb),
                     PACK_TYPE_16_IN_32 | PACK_TYPE_IN_SIGNED |
                         PACK_TYPE_OUT_UNSIGNED | PACK_TYPE_OUT_SATURATE);
-  if (f.vscr_sat_observable()) {
-    f.StoreSAT(f.DidSaturate(v));
-  }
+  StoreSatForPack(f, v, va, vb, INT32_TYPE, true, false);
   f.StoreVR(vd, v);
   return 0;
 }
@@ -2103,9 +2196,7 @@ int InstrEmit_vpkuhus_(PPCHIRBuilder& f, uint32_t vd, uint32_t va,
   Value* v = f.Pack(f.LoadVR(va), f.LoadVR(vb),
                     PACK_TYPE_8_IN_16 | PACK_TYPE_IN_UNSIGNED |
                         PACK_TYPE_OUT_UNSIGNED | PACK_TYPE_OUT_SATURATE);
-  if (f.vscr_sat_observable()) {
-    f.StoreSAT(f.DidSaturate(v));
-  }
+  StoreSatForPack(f, v, va, vb, INT16_TYPE, false, false);
   f.StoreVR(vd, v);
   return 0;
 }
@@ -2127,9 +2218,7 @@ int InstrEmit_vpkshus_(PPCHIRBuilder& f, uint32_t vd, uint32_t va,
   Value* v = f.Pack(f.LoadVR(va), f.LoadVR(vb),
                     PACK_TYPE_8_IN_16 | PACK_TYPE_IN_SIGNED |
                         PACK_TYPE_OUT_UNSIGNED | PACK_TYPE_OUT_SATURATE);
-  if (f.vscr_sat_observable()) {
-    f.StoreSAT(f.DidSaturate(v));
-  }
+  StoreSatForPack(f, v, va, vb, INT16_TYPE, true, false);
   f.StoreVR(vd, v);
   return 0;
 }
@@ -2171,9 +2260,7 @@ int InstrEmit_vpkuwus_(PPCHIRBuilder& f, uint32_t vd, uint32_t va,
   Value* v = f.Pack(f.LoadVR(va), f.LoadVR(vb),
                     PACK_TYPE_16_IN_32 | PACK_TYPE_IN_UNSIGNED |
                         PACK_TYPE_OUT_UNSIGNED | PACK_TYPE_OUT_SATURATE);
-  if (f.vscr_sat_observable()) {
-    f.StoreSAT(f.DidSaturate(v));
-  }
+  StoreSatForPack(f, v, va, vb, INT32_TYPE, false, false);
   f.StoreVR(vd, v);
   return 0;
 }
@@ -2283,6 +2370,7 @@ int InstrEmit_vpkd3d128(PPCHIRBuilder& f, const InstrData& i) {
   uint32_t pack = i.VX128_4.IMM & 0x3;
   uint32_t shift = i.VX128_4.z;
   Value* v = f.LoadVR(vb);
+  StoreSatForPackD3D(f, v, type);
   switch (type) {
     case 0:  // VPACK_D3DCOLOR
       v = f.Pack(v, PACK_TYPE_D3DCOLOR);

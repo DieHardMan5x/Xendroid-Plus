@@ -60,8 +60,9 @@ export function worktreeFor(repo, sha, dir, patterns) {
     git(repo, ['worktree', 'remove', '--force', dir], { allowFail: true });
     fs.rmSync(dir, { recursive: true, force: true });
   }
-  git(repo, ['worktree', 'prune']);
-  git(repo, ['worktree', 'add', '--detach', '--no-checkout', dir, sha]);
+  // --force retoma o registro desta pasta, se ela sumiu. Nunca `worktree prune`: apagaria também o registro das
+  // árvores que estão num disco desmontado.
+  git(repo, ['worktree', 'add', '--force', '--detach', '--no-checkout', dir, sha]);
   git(dir, ['sparse-checkout', 'init', '--no-cone']);
   git(dir, ['sparse-checkout', 'set', '--no-cone', ...patterns]);
   git(dir, ['checkout', '--quiet', sha]);

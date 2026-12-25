@@ -49,8 +49,9 @@ aparelhos reais.
   *Desfazer último carregamento*, navegação 2D por controle e carregamento entre
   reinícios do app (`XSAV v3` + `'ARLC'` V2).
 - **Assistente de primeira execução**, perfis de jogador, login offline do Xbox Live
-  para DLCs, backup e restauração de saves (com histórico de recuperação e lixeira) e
-  instalação de atualizações e DLC.
+  para DLCs, backup e restauração de saves (com histórico de recuperação e lixeira, além
+  do backup completo por jogo: saves, ajustes, seus patches e layout de toque num
+  arquivo) e instalação de atualizações e DLC.
 - **Controles na tela e físicos**: editor de layout, botões Macro de toque
   configuráveis, presets rápidos de toque, analógicos adaptativos, câmera por toque,
   deslize entre botões e analógicos, gatilhos analógicos de curso completo,
@@ -93,6 +94,7 @@ aparelhos reais.
 - **JIT ARM64**: JIT W^X, promoção de contexto, tratamento de NaN exato e barato,
   reservas do guest protegidas contra ABA, denormais do VMX zerados como no console,
   guarda LSE para ARMv8.0 e correções de TLSDESC / migração de fibras na CPU ARM64.
+- **Economia de bateria nas esperas da CPU** (opcional).
 - **Compilação de shaders assíncrona** com `VkPipelineCache` limitado com segurança e
   orçamento LRU de 4 GiB para cache de shaders (além de 46 perfis validados).
 
@@ -109,8 +111,12 @@ aparelhos reais.
   Android 16/17.
 - **Além do Adreno**: fallback de memória compartilhada host-coherent em **Mali / PanVK**
   e fallbacks seguros de textura em **PowerVR**.
+- **Experimentais e desligados por padrão**: cache por pipeline e driver Mesa direto
+  no Mali, que não foi testado em nenhum aparelho Mali.
 
 ### Ferramentas
+- **Patches e cheats** que podem ser ligados com o jogo rodando.
+- **Notificações do emulador** dentro do app.
 - **HUD de desempenho configurável** (métricas selecionáveis: FPS, tempo de quadro,
   envios Vulkan, CPU, GPU, RAM, potência, temperaturas; além do modo compacto) e limite
   de FPS por jogo (ilimitado, ou **15, 20, 30, 40 a 120 FPS**).

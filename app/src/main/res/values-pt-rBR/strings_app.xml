@@ -17,6 +17,12 @@
     <string name="xd_app_menus_b">B confirma</string>
     <string name="xd_app_ui_size">Tamanho da interface</string>
     <string name="xd_app_text_size">Tamanho do texto</string>
+    <string name="xd_app_heat_warning">Aviso de calor</string>
+    <string name="xd_app_heat_warning_on_sub">Mostra um aviso quando o telefone está perto do limite de calor e vai ficar mais lento em breve.</string>
+    <string name="xd_app_heat_warning_off_sub">Desligado: sem aviso quando o telefone esquenta. Só para telefones que informam o calor errado.</string>
+    <string name="xd_app_heat_warning_off_title">Desligar o aviso de calor?</string>
+    <string name="xd_app_heat_warning_off_text">Desligue só se o telefone informar o calor errado. O painel continua mostrando o status.</string>
+    <string name="xd_app_heat_warning_off_action">Desligar</string>
     <string name="xd_set_subtitle">Valem para todos os jogos; cada jogo pode mudar na própria ficha</string>
     <string name="xd_set_group_general">Geral</string>
     <string name="xd_set_group_emulation">Emulação</string>
@@ -28,6 +34,9 @@
     <string name="xd_set_summary_default">Padrão</string>
     <string name="xd_set_summary_games">Jogos com ajustes próprios</string>
     <string name="xd_set_summary_no_games">Nenhum jogo muda um ajuste próprio.</string>
+    <string name="xd_set_summary_reset">Redefinir</string>
+    <string name="xd_set_summary_reset_done">%1$s agora usa os ajustes globais</string>
+    <string name="xd_set_summary_reset_failed">Não foi possível redefinir os ajustes de %1$s</string>
     <string name="xd_set_interface">Interface</string>
     <string name="xd_set_interface_lead">Valem para o app inteiro, não para os jogos.</string>
     <string name="xd_set_language">Idioma</string>
@@ -55,7 +64,7 @@
     <string name="xd_set_community_title">Ajustes da comunidade</string>
     <string name="xd_set_community_on">Ligado: cada ficha pode buscar os ajustes que outros jogadores compartilharam para o jogo.</string>
     <string name="xd_set_community_off">Desligado nesta build: nenhum servidor configurado.</string>
-    <string name="xd_set_community_how">Com um servidor, cada ficha busca pelo Title ID os ajustes que outros jogadores compartilharam, o aparelho mais parecido com o seu primeiro, com votos de “ajudou” e “não ajudou”. Aplicar passa pela mesma prévia das predefinições e dá para desfazer.</string>
+    <string name="xd_set_community_how">Ajustes de outros jogadores para cada jogo, com prévia antes de aplicar e opção de desfazer.</string>
     <string name="xd_set_community_privacy">Ao compartilhar vão só o modelo do telefone, a build e os ajustes do jogo: nenhuma conta, gamertag, nome de arquivo ou caminho.</string>
     <string name="xd_set_diag_sub">Sessões guardadas; compartilhe uma ou todas, com dados pessoais removidos</string>
     <string name="xd_set_compare_sub">A/B com uma mudança só (driver, limite, geração de quadros)</string>
@@ -93,7 +102,7 @@
     <string name="xd_drv_available_note">Todo download é conferido: biblioteca Vulkan arm64 e o SHA-256 quando o release publica um.</string>
     <string name="xd_drv_source_usual">Fonte de sempre</string>
     <string name="xd_drv_source_yours">Adicionada por você</string>
-    <string name="xd_drv_turnip_note">Flags passadas ao driver Turnip (TU_DEBUG) quando o próximo jogo iniciar. Drivers proprietários as ignoram. Valem para todos os jogos; um jogo pode ter as próprias na ficha.</string>
+    <string name="xd_drv_turnip_note">Flags TU_DEBUG do Turnip, a partir da próxima abertura. Cada jogo pode ter as suas.</string>
     <string name="xd_drv_turnip_kept">Flags que esta versão não descreve ficam como estão: %1$s</string>
     <string name="xd_drv_turnip_result">TU_DEBUG=%1$s</string>
     <string name="xd_drv_turnip_none">(nenhuma)</string>
@@ -129,5 +138,24 @@
     <string name="xd_drv_eff_ran">A última sessão rodou no driver escolhido.</string>
     <string name="drv_probe_passed">%1$s verificado (Vulkan %2$s)</string>
     <string name="drv_probe_failed">Driver recusado no teste Vulkan: %1$s</string>
+    <string name="drv_probe_no_settings">Não deu para ler os ajustes</string>
+    <string name="drv_probe_option_changed">A opção do Mali mudou durante o teste</string>
+    <string name="drv_probe_no_answer">O teste do driver não respondeu</string>
+    <string name="drv_probe_unknown_answer">O teste não informou o que verificou</string>
+    <string name="drv_probe_driver_changed">O driver mudou durante o teste</string>
+    <string name="xd_drv_direct_unchecked">Driver não verificado. Até ele passar, os jogos podem usar o driver do sistema.</string>
+    <string name="xd_drv_direct_unchecked_game">%1$s não foi verificado. Até passar, %2$s pode usar o driver do sistema.</string>
+    <plurals name="xd_drv_direct_unchecked_games">
+        <item quantity="one">%1$s não foi verificado. Até passar, %2$d jogo pode usar o driver do sistema.</item>
+        <item quantity="other">%1$s não foi verificado. Até passar, %2$d jogos podem usar o driver do sistema.</item>
+    </plurals>
+    <string name="xd_drv_common_unchecked">Este driver só foi testado com a opção do Mali. Sem ela, os jogos podem não abrir.</string>
+    <string name="xd_drv_common_unchecked_game">%1$s só foi testado com a opção do Mali. Sem ela, %2$s pode não abrir.</string>
+    <plurals name="xd_drv_common_unchecked_games">
+        <item quantity="one">%1$s só foi testado com a opção do Mali. Sem ela, %2$d jogo pode não abrir.</item>
+        <item quantity="other">%1$s só foi testado com a opção do Mali. Sem ela, %2$d jogos podem não abrir.</item>
+    </plurals>
+    <string name="xd_drv_direct_check">Verificar driver</string>
+    <string name="xd_drv_checking">Verificando um driver…</string>
     <string name="drv_suggested_gpu">Sugerido para %1$s</string>
 </resources>

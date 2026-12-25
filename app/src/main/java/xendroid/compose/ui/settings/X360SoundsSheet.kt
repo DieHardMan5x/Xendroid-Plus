@@ -47,6 +47,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import xendroid.compose.ui.design.MetroGreyPane
+import xendroid.compose.ui.design.MetroPaper
 import xendroid.compose.ui.design.Xd
 import xendroid.compose.ui.design.XdDialogEdgeToEdge
 import xendroid.compose.ui.design.XdMetroPanelColors
@@ -182,7 +183,7 @@ internal fun X360SoundsSheet(onDismiss: () -> Unit) {
                         // The white left side: the sounds.
                         Column(
                             Modifier.weight(0.42f).fillMaxHeight()
-                                .background(if (metro) Color(0xFFF8F9F8) else c.s1)
+                                .background(if (metro) MetroPaper else c.s1)
                                 .verticalScroll(rememberScrollState()).padding(horizontal = 8.dp, vertical = 6.dp),
                             verticalArrangement = Arrangement.spacedBy(3.dp),
                         ) {
@@ -192,7 +193,7 @@ internal fun X360SoundsSheet(onDismiss: () -> Unit) {
                                 val row = xdRound(8.dp)
                                 Row(
                                     Modifier.fillMaxWidth().focusRing(row).heightIn(min = 38.dp).clip(row)
-                                        .background(if (on) c.acc else Color.Transparent)
+                                        .background(if (on) c.accFill else Color.Transparent)
                                         .onFocusChanged { if (it.isFocused) selected = sound }
                                         .clickable(role = Role.Button) { selected = sound }
                                         .padding(horizontal = 10.dp),

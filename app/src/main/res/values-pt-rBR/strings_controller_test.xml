@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ct_family">Família: %1$s</string>
+    <string name="ct_glyphs">Ícones dos botões</string>
+    <string name="ct_glyph_xbox">Xbox</string>
+    <string name="ct_glyph_playstation">PlayStation</string>
+    <string name="ct_glyph_nintendo">Nintendo</string>
+    <string name="ct_motor_left">Motor esquerdo (grave)</string>
+    <string name="ct_motor_right">Motor direito (agudo)</string>
+    <string name="ct_motor_both">Os dois</string>
+    <string name="ct_round_value">Circularidade %1$.1f%%</string>
+    <string name="ct_round_turn">Gire o analógico: %1$d%%</string>
+    <string name="ct_round_reset">Zerar circularidade</string>
+
+    <string name="xd_ct_left_short">E</string>
+    <string name="xd_ct_right_short">D</string>
+</resources>

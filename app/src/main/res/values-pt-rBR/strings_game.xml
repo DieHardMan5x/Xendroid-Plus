@@ -39,21 +39,15 @@
     <string name="xd_hud_per_second">%1$s/s</string>
     <string name="xd_hud_charging">carregando</string>
     <string name="xd_hud_full_in">cheia em %1$s</string>
-    <string name="menu_aa_value">Antisserrilhamento: %1$s</string>
     <string name="menu_aa_fxaa_extreme">FXAA extremo</string>
     <string name="menu_from_settings">como nos ajustes</string>
-    <string name="menu_sharpness_value">Nitidez: %1$s</string>
     <string name="menu_sharpness_soft">suave</string>
     <string name="menu_sharpness_low">baixa</string>
     <string name="menu_sharpness_medium">média</string>
     <string name="menu_sharpness_high">alta</string>
     <string name="menu_sharpness_max">máxima</string>
     <string name="menu_sharpness_needs">com CAS ou FSR</string>
-    <string name="menu_dither_value">Pontilhamento: %1$s</string>
-    <string name="menu_save_game_image">Guardar esta imagem para o jogo</string>
-    <string name="menu_image_live_note">Escala, antisserrilhamento, nitidez e pontilhamento mudam na hora; guarde para o jogo abrir assim da próxima vez. Os outros ajustes de Imagem valem na próxima abertura.</string>
-    <string name="host_image_saved">Imagem guardada para este jogo: ele abre assim da próxima vez.</string>
-    <string name="host_image_nothing">Nada para guardar: a imagem está como nos ajustes.</string>
+    <string name="menu_image_live_note">Escala, AA, nitidez e pontilhamento já valem; guarde para manter. O resto: ao reabrir.</string>
     <string name="menu_tab_hud">HUD</string>
     <string name="menu_group_picture">Tela e efeitos</string>
     <string name="menu_group_tv">TV e tela externa</string>
@@ -90,6 +84,7 @@
     <string name="menu_t_lsfg_multiplier">Multiplicador LSFG</string>
     <string name="menu_t_zerofg_multiplier">Multiplicador ZeroFG</string>
     <string name="menu_t_lsfg_target">Alvo do LSFG</string>
+    <string name="menu_lsfg_needs_dll">Importe antes a sua Lossless.dll, em Mais opções.</string>
     <string name="menu_t_fps">Limite de FPS</string>
     <string name="menu_t_sustained">Desempenho sustentado</string>
     <string name="menu_t_hud">Mostrar o HUD</string>
@@ -146,19 +141,20 @@
     <string name="menu_open_tip">Para abrir o menu: Voltar (gesto da borda ou botão), deslizar a partir da borda esquerda ou o botão Guia do controle.</string>
     <string name="host_changes_undone">Mudanças desta sessão desfeitas</string>
     <string name="host_changes_global">Agora são os ajustes de todos os jogos</string>
-    <string name="host_changes_not_saved">Não deu para guardar a mudança para este jogo; ela vale nesta sessão</string>
+    <string name="host_changes_not_saved">Não foi possível salvar esta configuração para este jogo. Ela continua valendo até você sair do jogo.</string>
     <plurals name="menu_saved_line">
-        <item quantity="one">Guardado para %2$s: %1$d mudança</item>
-        <item quantity="other">Guardado para %2$s: %1$d mudanças</item>
+        <item quantity="one">Salvo para %2$s: %1$d mudança</item>
+        <item quantity="other">Salvo para %2$s: %1$d mudanças</item>
     </plurals>
     <plurals name="menu_undo_note">
         <item quantity="one">%1$d mudança nesta sessão</item>
         <item quantity="other">%1$d mudanças nesta sessão</item>
     </plurals>
     <plurals name="menu_saved_chip">
-        <item quantity="one">%1$d guardada</item>
-        <item quantity="other">%1$d guardadas</item>
+        <item quantity="one">%1$d mudança salva</item>
+        <item quantity="other">%1$d mudanças salvas</item>
     </plurals>
+    <string name="host_vulkan11_mode">Modo de compatibilidade Vulkan 1.1: sem ZeroFG e com possível perda de desempenho.</string>
     <string name="menu_group_gpu">Desempenho da GPU</string>
     <string name="menu_t_smooth_shaders">Shaders sem travadas</string>
     <string name="menu_smooth_shaders_note">Nenhum quadro espera um shader novo: na primeira vez que algo aparece, um breve pop-in em vez de uma travada</string>
@@ -187,7 +183,7 @@
     <string name="menu_group_save_states">Salvar/Carregar</string>
     <string name="menu_t_save_states">Salvar/Carregar</string>
     <string name="menu_save_states_note">Salve ou carregue estados em 6 slots</string>
-    <string name="savestate_title">Save states</string>
+    <string name="savestate_title">Salvar estados</string>
     <string name="savestate_load_title">Carregar estados</string>
     <string name="savestate_slot_quick">Rápido</string>
     <string name="savestate_slot_numbered">Slot %1$d</string>
@@ -196,7 +192,7 @@
     <string name="savestate_action_load">Carregar</string>
     <string name="savestate_action_delete">Apagar</string>
     <string name="savestate_action_replace">Substituir</string>
-    <string name="savestate_action_undo">Desfazer último carregamento</string>
+    <string name="savestate_action_undo">Desfazer carregamento</string>
     <string name="savestate_badge_cold_ok">v%1$d · Reinício</string>
     <string name="savestate_badge_session_only">v%1$d · Sessão</string>
     <string name="savestate_badge_corrupt">Corrompido</string>
@@ -225,6 +221,27 @@
     <string name="savestate_err_io">Não foi possível ler ou gravar o arquivo de save state.</string>
     <string name="savestate_hint_save">Salvar</string>
     <string name="savestate_hint_load">Carregar</string>
-    <string name="savestate_hint_undo">Desfazer</string>
     <string name="savestate_hint_delete">Apagar</string>
+
+    <string name="menu_t_touch_preset">Predefinição de layout</string>
+    <string name="menu_touch_preset_none">Nenhuma salva</string>
+    <string name="menu_touch_preset_custom">Personalizado</string>
+    <string name="menu_t_button_glyphs">Ícones dos botões</string>
+    <string name="menu_glyphs_xbox">Xbox (A/B/X/Y)</string>
+    <string name="menu_glyphs_playstation">PlayStation (✕/○/□/△)</string>
+    <string name="xd_hud_plugged">na tomada</string>
+    <string name="menu_t_smart_30fps">30 FPS estável (sem slowdown)</string>
+    <string name="menu_t_smart_30fps_note">Pula apresentações extras mantendo relógio e áudio na velocidade real</string>
+    <string name="menu_glyphs_auto">Automático</string>
+    <string name="menu_glyphs_nintendo">Nintendo (B/A/Y/X)</string>
+    <string name="menu_t_hud_preset">Preset do HUD</string>
+    <string name="menu_t_hud_graph_mode">Modo do gráfico</string>
+    <string name="menu_hud_preset_minimal">Mínimo</string>
+    <string name="menu_hud_preset_compact">Compacto</string>
+    <string name="menu_hud_preset_full">Completo</string>
+    <string name="menu_hud_preset_custom">Personalizado</string>
+    <string name="menu_hud_preset_custom_note">HUD personalizado ativo. Os presets o guardam: escolha Personalizado para voltar.</string>
+    <string name="menu_opt_frametime">Frametime (ms)</string>
+    <string name="menu_opt_fps">FPS</string>
+    <string name="menu_chip_p2p_ping">Ping P2P</string>
 </resources>

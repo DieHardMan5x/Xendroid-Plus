@@ -14,4 +14,6 @@ enum class HudMetric(val label: String) {
     GPU_MEMORY("GPU memory"),
     /** Bluetooth / USB controller battery percentage on Android 12+ ([InputDevice.getBatteryState]). */
     CONTROLLER_BATTERY("Controller battery"),
+    /** Active multiplayer P2P/Netplay round-trip latency in milliseconds (hidden when offline). */
+    P2P_PING("P2P ping"),
 }

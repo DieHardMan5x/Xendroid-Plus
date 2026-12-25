@@ -8,6 +8,7 @@ import android.util.Log
 import androidx.annotation.RequiresApi
 import xendroid.compose.Application
 import xendroid.compose.Utils
+import xendroid.compose.sessions.GpuLossReport
 import xendroid.compose.sessions.Tombstones
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -145,6 +146,7 @@ object SessionLogs {
             leftovers.sortedBy { it.name }.mapIndexed { index, file -> file to leftoverEntryName(index, file.name) })
             .filter { it.first.isFile && it.first.length() > 0 }
         if (sources.isEmpty()) return
+        val gpuReport = unshelvedGpuReport(logsDir)
 
         val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US)
             .format(Date(sources.maxOf { it.first.lastModified() }))
@@ -158,6 +160,11 @@ object SessionLogs {
                 for ((file, entryName) in sources) {
                     zip.putNextEntry(ZipEntry(entryName))
                     copyTail(file, zip, MAX_SHELVED_BYTES)
+                    zip.closeEntry()
+                }
+                gpuReport?.let { report ->
+                    zip.putNextEntry(ZipEntry(GpuLossReport.FILE_NAME))
+                    copyTail(report, zip, MAX_SHELVED_BYTES)
                     zip.closeEntry()
                 }
                 writeExitInfo(context, logsDir, zip)
@@ -176,6 +183,11 @@ object SessionLogs {
                 ?.renameTo(File(logsDir, "session_$stamp-logcat.txt"))
         }
     }
+
+    /** The core's GPU loss report when no shelved session has it yet. */
+    private fun unshelvedGpuReport(logsDir: File): File? = runCatching {
+        GpuLossReport.unshelved(File(Utils.get_storage_root_path(), GpuLossReport.FILE_NAME), logsDir)
+    }.getOrNull()
 
     /** Entry name for an earlier failed shelve's raw file ("session_<stamp>-xe.log"):
      * unique within the ZIP and recognized by the redacted share export. */
@@ -366,9 +378,10 @@ object SessionLogs {
         val shelved = logsDir.listFiles { f ->
             f.name.startsWith("session_") && f.name.endsWith(".zip")
         }?.sortedBy { it.lastModified() } ?: emptyList()
-        val current = listOf(
+        val current = listOfNotNull(
             xeLog to "current/xe.log",
             File(logsDir, CAPTURE_NAME) to "current/logcat.txt",
+            unshelvedGpuReport(logsDir)?.let { it to "current/${GpuLossReport.FILE_NAME}" },
         ).filter { it.first.isFile && it.first.length() > 0 }
         val resolvedContext = context ?: runCatching { Application.ctx }.getOrNull()
         val liveExitSummary = resolvedContext?.let { collectLiveExitInfoSummary(it) }
@@ -420,6 +433,7 @@ object SessionLogs {
             File(logsDir, CAPTURE_NAME) to "logcat.txt",
             File(logsDir, CONTEXT_NAME) to "context.json",
         ).filter { includeCurrent && it.first.isFile && it.first.length() > 0 }.toMutableList()
+        if (includeCurrent) unshelvedGpuReport(logsDir)?.let { current += it to GpuLossReport.FILE_NAME }
 
         val sharedDir = File(context.cacheDir, "shared-logs").apply { mkdirs() }
         sharedDir.listFiles()?.filter { it.lastModified() < System.currentTimeMillis() - 86_400_000L }

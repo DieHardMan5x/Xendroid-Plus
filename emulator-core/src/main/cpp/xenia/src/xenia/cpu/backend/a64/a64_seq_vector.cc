@@ -995,6 +995,40 @@ EMITTER_OPCODE_TABLE(OPCODE_VECTOR_AVERAGE, VECTOR_AVERAGE);
 // ============================================================================
 // OPCODE_VECTOR_DENORMFLUSH
 // ============================================================================
+// Ops that read and write float lanes with the VMX FPCR. With FPCR.FZ set, which
+// it is while VSCR[NJ] is, the hardware flushes their denormal operands and
+// results to signed zeros.
+static bool RunsWithVmxFpcr(const hir::Instr* instr) {
+  switch (instr->GetOpcodeNum()) {
+    case OPCODE_MUL_ADD:
+    case OPCODE_MUL_SUB:
+    case OPCODE_DOT_PRODUCT_3:
+    case OPCODE_DOT_PRODUCT_4:
+      return true;
+    default:
+      return false;
+  }
+}
+
+// Whether the value was already flushed where it was computed, or will be by
+// every op that reads the result.
+static bool HardwareFlushesDenormals(const hir::Instr* flush) {
+  const hir::Instr* source = flush->src1.value->def;
+  if (source && RunsWithVmxFpcr(source)) {
+    return true;
+  }
+  const hir::Value::Use* use = flush->dest->use_head;
+  if (!use) {
+    return false;
+  }
+  for (; use; use = use->next) {
+    if (!RunsWithVmxFpcr(use->instr)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 struct VECTOR_DENORMFLUSH
     : Sequence<VECTOR_DENORMFLUSH,
                I<OPCODE_VECTOR_DENORMFLUSH, V128Op, V128Op>> {
@@ -1002,9 +1036,8 @@ struct VECTOR_DENORMFLUSH
     // src is read after v0 and v1 are rebuilt, so a constant lands in v3.
     int s = SrcVReg(e, i.src1, 3);
     int d = i.dest.reg().getIdx();
-    // Consumers are VMX-mode float ops, which run under FPCR.FZ and so
-    // flush denormals in hardware.
-    if (e.IsFeatureEnabled(xe::arm64::kA64FZFlushesInputs)) {
+    if (e.IsFeatureEnabled(xe::arm64::kA64FZFlushesInputs) &&
+        HardwareFlushesDenormals(i.instr)) {
       if (d != s) {
         e.mov(VReg(d).b16, VReg(s).b16);
       }
@@ -1352,6 +1385,11 @@ EMITTER_OPCODE_TABLE(OPCODE_LOAD_VECTOR_SHR, LOAD_VECTOR_SHR_I8);
 // ============================================================================
 // OPCODE_PACK
 // ============================================================================
+// FMAXNM(x, x) quiets a signalling NaN; x86 MAXPS/MINPS treat any NaN alike.
+static void EmitQuietSnan(A64Emitter& e, int d, int s) {
+  e.fmaxnm(VReg(d).s4, VReg(s).s4, VReg(s).s4);
+}
+
 struct PACK : Sequence<PACK, I<OPCODE_PACK, V128Op, V128Op, V128Op>> {
   static void Emit(A64Emitter& e, const EmitArgType& i) {
     switch (i.instr->flags & hir::PACK_TYPE_MODE) {
@@ -1392,9 +1430,10 @@ struct PACK : Sequence<PACK, I<OPCODE_PACK, V128Op, V128Op, V128Op>> {
     int s = SrcVReg(e, i.src1, 2);
     int d = i.dest.reg().getIdx();
     // Clamp to [3.0f, 3.0f + 255*2^-22].
-    // fmaxnm/fminnm: NaN operand returns the non-NaN value (pack NaN as zero).
     e.fmov(VReg(0).s4, 3.0f);
-    e.fmaxnm(VReg(d).s4, VReg(s).s4, VReg(0).s4);
+    // fmaxnm/fminnm: NaN operand returns the non-NaN value (pack NaN as zero).
+    EmitQuietSnan(e, d, s);
+    e.fmaxnm(VReg(d).s4, VReg(d).s4, VReg(0).s4);
     LoadV128Const(e, 0, vec128i(0x404000FFu));  // 3.0f + 255*2^-22
     e.fminnm(VReg(d).s4, VReg(d).s4, VReg(0).s4);
     // TBL: extract low byte from each lane, reorder RGBA->ARGB in lane 3.

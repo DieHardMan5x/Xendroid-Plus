@@ -26,6 +26,9 @@ data class DriverIdentity(
     val library: String = "",
     /** SHA-256 of the installed package ([DriverPackageInstaller] directory) the library came from. */
     val packageSha256: String? = null,
+    /** The presenter runs in the Vulkan 1.1 compatibility mode (no ZeroFG). Not part of which
+     *  driver this is: neither [key] nor [label] use it. */
+    val minimal: Boolean = false,
 ) {
     /** Short stable key grouping results by driver build (and installed package, when there is one). */
     val key: String
@@ -190,6 +193,7 @@ data class DriverIdentity(
                 loader = loader,
                 library = segments.lastOrNull().orEmpty().take(128),
                 packageSha256 = packageSha256,
+                minimal = fields["minimal"] == "true",
             )
         }
     }

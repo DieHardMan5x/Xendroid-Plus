@@ -94,6 +94,7 @@ DECLARE_bool(texture_gradient_exp_bias);
 
 DECLARE_bool(alu_round_toward_zero);
 DECLARE_bool(spirv_rtz_software_emulation);
+DECLARE_int32(spirv_ps_hw_rtz);
 DECLARE_bool(vulkan_spirv_structured_forward_cf);
 DECLARE_bool(vulkan_clamp_7e3_render_targets);
 DECLARE_bool(vulkan_rasterizer_discard_minimal_pass);
@@ -109,7 +110,19 @@ DECLARE_bool(force_depth_clamp);
 DECLARE_bool(spirv_texture_iscale_specialization);
 DECLARE_bool(spirv_bounds_check_float_constants);
 
+DECLARE_bool(accurate_resolve_number_formats_auto);
+DECLARE_bool(gpu_skip_type2_nop_runs);
+
 DECLARE_bool(vulkan_fable2_float24_depth);
+
+// Per-sample shading for 4x/2x MSAA draws on the float24 in-pixel-shader depth
+// path (Fable II). Off = one pixel-center quantized depth per pixel (no
+// sample-rate shading, no gl_SampleID, no conservative DepthLess).
+DECLARE_bool(vulkan_float24_ps_sample_shading);
+DECLARE_bool(vulkan_float24_substitute_sample_shading);
+// Emit conservative DepthLess for truncating float24 depth writes even when
+// per-sample shading is off (lets the GPU keep coarse early-Z for them).
+DECLARE_bool(vulkan_float24_conservative_depth);
 
 DECLARE_bool(vulkan_shared_memory_bda);
 

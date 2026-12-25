@@ -21,7 +21,7 @@
     <string name="xd_lib_empty_tab">Nothing in this tab.</string>
     <string name="xd_lib_never_played">Never played</string>
     <string name="xd_lib_patches_short">%1$s patches</string>
-    <string name="xd_lib_search_title">Search</string>
+    <string name="xd_lib_search_title">Search and filter</string>
     <string name="xd_lib_rescan">Scan the folders again</string>
     <string name="xd_lib_fps_line">%1$d FPS median · %2$d in the worst 5%%</string>
     <string name="xd_lib_disc_badge">Disc %1$d/%2$d</string>
@@ -184,4 +184,14 @@
     <string name="xd_game_version_of">version %1$s</string>
     <string name="xd_launch_xex_pick">Choose executable</string>
     <string name="xd_launch_xex_pick_sub">Multi-game compilation or folder modules</string>
+    <string name="xd_lib_online">Online</string>
+    <string name="xd_lib_any_compat">Any compatibility</string>
+    <string name="xd_lib_sort_most">Most played</string>
+    <string name="xd_lib_sort_online">Online rooms</string>
+    <string name="xd_lib_sort_compat">Compatibility</string>
+    <string name="xd_lib_badge_profile">Recommended settings profile available</string>
+    <string name="xd_lib_badge_active">%1$dP</string>
+    <string name="xd_lib_badge_active_cd">Patches and plugins on: %1$d</string>
+
+    <string name="xd_orphan_cleaned_toast">%1$d orphan cache items removed (%2$s freed)</string>
 </resources>

@@ -55,6 +55,9 @@ object ContentPaths {
      *  absolute external app-data path passed to the core as --storage_root. */
     fun contentRoot(): File = File(Utils.get_storage_root_path(), "content")
 
+    /** <storage_root>/mu/Content: the Memory Unit's tree, same layout (content_manager.cc). */
+    fun memoryUnitRoot(): File = File(Utils.get_storage_root_path(), "mu/Content")
+
     /** content/<XUID>/<TITLE_ID>/<CONTENT_TYPE 08X>, under the machine XUID by default. */
     fun contentDir(titleId: String, contentType: Int, xuid: String = MACHINE_XUID): File =
         File(contentRoot(), "${xuid.uppercase()}/${titleId.uppercase()}/%08X".format(contentType))

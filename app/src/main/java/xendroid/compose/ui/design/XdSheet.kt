@@ -92,11 +92,13 @@ import androidx.compose.ui.window.DialogWindowProvider
 import xendroid.compose.ui.x360.LocalX360Sound
 import xendroid.compose.ui.x360.X360Sound
 import xendroid.compose.ui.x360.X360Colors
+import xendroid.compose.ui.x360.X360_LIST_FONT_SCALE
 import xendroid.compose.ui.x360.x360Style
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import xendroid.compose.R
 import xendroid.compose.gamepad.MenuButtons
+import xendroid.compose.gamepad.SonyPadLayout
 
 /** The height of a page's body (between its band and its foot bar), for lines that share it out; zero until it is measured. */
 val LocalPageBody = androidx.compose.runtime.compositionLocalOf { 0.dp }
@@ -240,7 +242,7 @@ private fun XdSheetBody(
             var bodyHeight by androidx.compose.runtime.remember { mutableStateOf(0.dp) }
             Column(modifier.fillMaxSize().background(sheetColor).tapOnly {}.then(navKeys).imePadding()) {
                 Row(
-                    Modifier.fillMaxWidth().background(Color(0xFF2E3231)).statusBarsPadding()
+                    Modifier.fillMaxWidth().background(MetroSheetHead).statusBarsPadding()
                         .padding(horizontal = side, vertical = 12.dp).heightIn(min = 60.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(18.dp),
                 ) {
@@ -260,7 +262,7 @@ private fun XdSheetBody(
                     verticalArrangement = Arrangement.spacedBy(pageGap),
                 ) { androidx.compose.runtime.CompositionLocalProvider(LocalPageBody provides bodyHeight) { content() } }
                 if (actions != null) Row(
-                    Modifier.fillMaxWidth().background(Color(0xFFD5D9D8)).navigationBarsPadding().padding(horizontal = side, vertical = 5.dp),
+                    Modifier.fillMaxWidth().background(MetroSheetFoot).navigationBarsPadding().padding(horizontal = side, vertical = 5.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End), verticalAlignment = Alignment.CenterVertically,
                     content = actions,
                 )
@@ -287,7 +289,7 @@ private fun XdSheetBody(
                     if (headBand > 0f) {
                         // The band goes up with the page if it is scrolled, with the green rule along its foot.
                         val top = -scroll.value.toFloat()
-                        drawRect(Color(0xFF2E3231), topLeft = Offset(-reach, top), size = Size(size.width + 2 * reach, headBand))
+                        drawRect(MetroSheetHead, topLeft = Offset(-reach, top), size = Size(size.width + 2 * reach, headBand))
                         drawRect(X360Colors.green, topLeft = Offset(-reach, top + headBand - 3.dp.toPx()), size = Size(size.width + 2 * reach, 3.dp.toPx()))
                     }
                 } else Modifier)
@@ -372,17 +374,21 @@ fun XdDialogEdgeToEdge(swapConfirmInput: Boolean = true) {
     }
     val swap = LocalSwapConfirm.current
     DisposableEffect(window, swap, swapConfirmInput) {
-        if (!swap || !swapConfirmInput) return@DisposableEffect onDispose {}
+        if (!swapConfirmInput) return@DisposableEffect onDispose {}
         val original = window.callback ?: return@DisposableEffect onDispose {}
         val wrapped = object : Window.Callback by original {
-            override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-                val code = MenuButtons.dialogSwapKey(event.keyCode, swapConfirm = true)
-                    ?: return original.dispatchKeyEvent(event)
-                val translated = KeyEvent(
+            override fun dispatchKeyEvent(rawEvent: KeyEvent): Boolean {
+                val event = SonyPadLayout.screenKeyEvent(rawEvent) ?: return true
+                fun send(code: Int, flags: Int = event.flags) = original.dispatchKeyEvent(KeyEvent(
                     event.downTime, event.eventTime, event.action, code, event.repeatCount,
-                    event.metaState, event.deviceId, event.scanCode, event.flags, event.source,
-                )
-                return original.dispatchKeyEvent(translated)
+                    event.metaState, event.deviceId, event.scanCode, flags, event.source,
+                ))
+                MenuButtons.dialogSwapKey(event.keyCode, swap)?.let { return send(it) }
+                if (original.dispatchKeyEvent(event)) return true
+                // A corrected A or B nothing took: the click or Back Android would make of it, but from the raw key (#281).
+                if (event === rawEvent) return false
+                val fallback = MenuButtons.frontendKey(event.keyCode, swapConfirm = false) ?: return false
+                return send(fallback, event.flags or KeyEvent.FLAG_FALLBACK)
             }
         }
         window.callback = wrapped
@@ -514,16 +520,18 @@ fun XdMenuItem(
                 .onFocusChanged { focused = it.isFocused || it.hasFocus }.focusMoveSound()
                 .background(if (lit) X360Colors.green else Color.Transparent)
                 .then(if (lit) Modifier else Modifier.drawBehind {
-                    drawLine(Color(0x24000000), Offset(0f, size.height - 1f), Offset(size.width, size.height - 1f), 1f)
+                    drawLine(MetroHairline, Offset(0f, size.height - 1f), Offset(size.width, size.height - 1f), 1f)
                 })
                 .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
                 .padding(horizontal = 18.dp, vertical = if (detailInline) 6.dp else 8.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(18.dp),
         ) {
-            if (lead != null) lead() else if (icon != null) Icon(icon, null, Modifier.size(26.dp), tint = if (lit) Color.White else tint ?: if (enabled) Color(0xFF4A4F4D) else c.fg3)
+            if (lead != null) lead() else if (icon != null) Icon(icon, null, Modifier.size(26.dp), tint = if (lit) Color.White else tint ?: if (enabled) MetroIconInk else c.fg3)
             val labelColor = if (lit) Color.White else tint ?: if (enabled) c.fg else c.fg3
-            val labelStyle = x360Style(if (detailInline) 20.dp else 21.dp, if (lit) androidx.compose.ui.text.font.FontWeight.SemiBold else androidx.compose.ui.text.font.FontWeight.Normal)
-            val detailColor = if (lit) Color.White.copy(alpha = 0.9f) else c.fg3
+            // On a line of its own the text may grow as far as the font size goes; beside its detail there is no room for that.
+            val grow = if (detailInline) 1.3f else X360_LIST_FONT_SCALE
+            val labelStyle = x360Style(if (detailInline) 20.dp else 21.dp, if (lit) androidx.compose.ui.text.font.FontWeight.SemiBold else androidx.compose.ui.text.font.FontWeight.Normal, grow)
+            val detailColor = if (lit) Color.White else c.fg3
             if (detailInline) Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                 Text(text, style = labelStyle, color = labelColor, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (subtitle != null) Text(
@@ -531,8 +539,8 @@ fun XdMenuItem(
                     textAlign = androidx.compose.ui.text.style.TextAlign.End, modifier = Modifier.weight(1f),
                 )
             } else Column(Modifier.weight(1f)) {
-                Text(text, style = labelStyle, color = labelColor, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                if (subtitle != null) Text(subtitle, style = x360Style(14.dp), color = detailColor, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(text, style = labelStyle, color = labelColor, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                if (subtitle != null) Text(subtitle, style = x360Style(14.dp, maxScale = grow), color = detailColor, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
         }
         return

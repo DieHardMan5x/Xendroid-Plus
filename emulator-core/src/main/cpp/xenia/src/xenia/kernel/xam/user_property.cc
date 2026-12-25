@@ -32,15 +32,15 @@ Property::Property(uint32_t property_id, uint32_t value_size,
 }
 
 Property::Property(const uint8_t* serialized_data, size_t data_size)
-    : UserData(std::span<const uint8_t>(serialized_data, data_size)) {
-  property_id_ =
-      get_attribute_key(*reinterpret_cast<const uint32_t*>(serialized_data));
-}
+    : Property(std::span<const uint8_t>(serialized_data, data_size)) {}
 
 Property::Property(std::span<const uint8_t> serialized_data)
     : UserData(serialized_data) {
-  property_id_ = get_attribute_key(
-      *reinterpret_cast<const uint32_t*>(serialized_data.data()));
+  if (serialized_data.size() < kSerializedHeaderSize) {
+    return;
+  }
+
+  memcpy(&property_id_, serialized_data.data(), sizeof(AttributeKey));
 }
 
 std::vector<uint8_t> Property::Serialize() const {
@@ -65,11 +65,24 @@ std::optional<std::string> Property::SerializeToBase64() const {
 }
 
 std::optional<Property> Property::DeserializeBase64(const std::string base64) {
-  auto decoded = util::Base64Decode(base64);
-  if (!decoded || decoded->size() < sizeof(AttributeKey) + sizeof(X_USER_DATA)) {
+  const auto decoded = util::Base64Decode(base64);
+  if (!decoded || decoded->size() < kSerializedHeaderSize) {
     return std::nullopt;
   }
-  return xam::Property(std::span<const uint8_t>(*decoded));
+
+  AttributeKey property_id = {};
+  X_USER_DATA data = {};
+  memcpy(&property_id, decoded->data(), sizeof(AttributeKey));
+  memcpy(&data, decoded->data() + sizeof(AttributeKey), sizeof(X_USER_DATA));
+
+  if (!IsReceivedDataValid(property_id.value, data.type, data.data.binary.size,
+                           decoded->size() - kSerializedHeaderSize)) {
+    return std::nullopt;
+  }
+
+  Property property{std::span<const uint8_t>(*decoded)};
+  property.TerminateString();
+  return property;
 }
 
 void Property::WriteToGuest(XUSER_PROPERTY* property) const {
@@ -84,8 +97,11 @@ void Property::WriteToGuest(XUSER_PROPERTY* property) const {
     property->data.data.binary.size =
         static_cast<uint32_t>(extended_data_.size());
 
-    memcpy(kernel_memory()->TranslateVirtual(property->data.data.binary.ptr),
-           extended_data_.data(), extended_data_.size());
+    if (!extended_data_.empty() && property->data.data.binary.ptr) {
+      std::memcpy(
+          kernel_memory()->TranslateVirtual(property->data.data.binary.ptr),
+          extended_data_.data(), extended_data_.size());
+    }
   } else {
     memcpy(&property->data, &data_, sizeof(X_USER_DATA));
   }

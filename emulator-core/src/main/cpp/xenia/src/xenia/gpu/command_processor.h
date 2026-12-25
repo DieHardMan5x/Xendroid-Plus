@@ -27,13 +27,18 @@
 #include <vector>
 
 #include "../../../../xe_live_bench_logic.h"
+#include "xenia/base/cpu_topology.h"
 #include "xenia/base/cvar.h"
 #include "xenia/base/guest_gpu_progress.h"
 #include "xenia/base/math.h"
+#include "xenia/base/prime_core_arbiter.h"
 #include "xenia/base/ring_buffer.h"
+#include "xenia/gpu/command_processor_telemetry.h"
 #include "xenia/gpu/page_watch_refcount.h"
 #include "xenia/gpu/pm4_ib_cache.h"
 #include "xenia/gpu/pm4_noop_filter.h"
+#include "xenia/gpu/pm4_nop_skipper.h"
+#include "xenia/gpu/presentation_throttle.h"
 #include "xenia/gpu/recent_resolve_sig_set.h"
 #include "xenia/gpu/register_file.h"
 #include "xenia/gpu/tiling_band_draw_set.h"
@@ -376,7 +381,7 @@ class CommandProcessor {
 
   // Throttle presentation based on framerate_limit cvar.
   // Called after IssueSwap to limit host frame rate without affecting guest
-  // vblank timing.
+  // vblank timing, when DeferredSwapThrottle says.
   void ThrottlePresentation();
 
   // May be called not only from the command processor thread when the command
@@ -408,6 +413,9 @@ class CommandProcessor {
       const reg::DC_LUT_30_COLOR* new_gamma_ramp_256_entry_table,
       const reg::DC_LUT_PWL_DATA* new_gamma_ramp_pwl_rgb,
       uint32_t new_gamma_ramp_rw_component);
+  // DC_LUT_AUTOFILL: fills the 256-entry table's channels that the
+  // DC_LUT_WRITE_EN_MASK value enables with the linear ramp.
+  void AutofillGammaRamp256EntryTable(uint32_t write_enable_mask);
   virtual void RestoreEdramSnapshot(const void* snapshot) = 0;
 
   void InitializeRingBuffer(uint32_t ptr, uint32_t size_log2);
@@ -449,7 +457,27 @@ class CommandProcessor {
   virtual bool Save(ByteStream* stream);
   virtual bool Restore(ByteStream* stream);
 
+  // A6 (v0.6.0): Formats a structured diagnostic summary (recent submissions,
+  // driver info, ZeroFG/async submit state, active title) written to log and
+  // gpu_device_lost_report.txt on VK_ERROR_DEVICE_LOST before clean exit.
+  virtual std::string FormatDeviceLostDiagnosticSummary() const { return {}; }
+
+  // A8 (v0.6.0): Lock-free snapshot of the currently blocking PM4 packet (zero
+  // cost in hot draw path — written only when entering a wait/fence loop).
+  BlockingPacketTelemetry SnapshotBlockingPacketTelemetry() const noexcept {
+    return blocking_packet_telemetry_.Snapshot();
+  }
+  // For the waits of the command processor's threads outside of it.
+  AtomicBlockingPacketTelemetry& blocking_packet_telemetry() noexcept {
+    return blocking_packet_telemetry_;
+  }
+
  protected:
+  // From any thread, for the log of a pause that times out.
+  virtual HostSubmissionProgress GetHostSubmissionProgress() const {
+    return {};
+  }
+
   struct IndexBufferInfo {
     xenos::IndexFormat format = xenos::IndexFormat::kInt16;
     xenos::Endian endianness = xenos::Endian::kNone;
@@ -496,6 +524,8 @@ class CommandProcessor {
     // Intervals over 37, 50 and 70 ms (1.1x, 1.5x and 2.1x the 33.3 ms of a
     // 30 fps frame): the stutter an average hides.
     uint64_t long_intervals[3] = {};
+    // PM4 type 2 and zero packets not executed (gpu_skip_type2_nop_runs).
+    Pm4NopSkipStats nop_skips;
     uint64_t last_swap_ns = 0;
     uint64_t last_report_ns = 0;
   };
@@ -505,7 +535,7 @@ class CommandProcessor {
   // Returns 0 (and skips the clock read) when the breakdown is disabled.
   uint64_t FrameStatsBegin();
   // The same for the waits (for ring writes and WAIT_REG_MEM), also timed for
-  // gpu_performance_hint.
+  // gpu_performance_hint and prime_core_arbiter.
   uint64_t FrameWaitBegin();
   void FrameStatsEndDraw(uint64_t begin_ns);
   void FrameStatsEndWaitRegMem(uint64_t begin_ns);
@@ -526,6 +556,21 @@ class CommandProcessor {
   bool frame_hint_failed_ = false;
   int (*frame_hint_report_)(void*, int64_t) = nullptr;
   int (*frame_hint_update_target_)(void*, int64_t) = nullptr;
+
+  // The swap whose ThrottlePresentation is still to be done.
+  DeferredSwapThrottle swap_throttle_;
+
+  // prime_core_arbiter: keeps the GPU Commands thread or the guest scheduler's
+  // dispatch threads off the Prime core. Called at each swap.
+  void UpdatePrimeCoreArbiter(uint64_t frame_ns, uint64_t wait_ns);
+  PrimeCoreArbiter prime_core_arbiter_;
+  bool arbiter_affinity_set_ = false;
+  uint32_t arbiter_frames_since_set_ = 0;
+  uint64_t arbiter_gpu_cpu_ns_ = 0;
+  double arbiter_fps_ = 0.0;
+  // This thread's waits since the last swap.
+  uint64_t arbiter_wait_ns_ = 0;
+  uint64_t host_frame_last_swap_ns_ = 0;
 
   // Predicated tiling diagnostics: `adb shell setprop debug.xendroid.
   // pm4_bin_trace N` logs how the next N guest frames use bin select / bin
@@ -906,6 +951,10 @@ class CommandProcessor {
   void OnVIZSurveyDraw(bool measured);
   void OnVIZQueryResolved(uint32_t id, uint64_t generation, bool visible);
   bool PrepareVIZDraw(uint32_t token);
+  // 250e02169: Ensures pending VIZ query resolves for the requested
+  // PA_SC_VIZ_QUERY_STATUS_{0,1} word have landed before PM4_REG_TO_MEM reads
+  // the register, while keeping occlusion_query_viz=false by default on TBDR.
+  uint32_t ReadVIZQueryStatus(uint32_t reg_addr);
   void ResetVIZState() {
     viz_queries_.fill({});
     viz_draw_predicate_ = {};
@@ -1150,6 +1199,11 @@ class CommandProcessor {
 
   std::atomic<bool> paused_{false};
   std::atomic<uint32_t> resume_count_{0};
+  // A8 (v0.6.0): lock-free atomics written ONLY upon entering a blocking
+  // packet wait (PM4_WAIT_REG_MEM) or a wait of the host (HostWaitScope) so
+  // Pause() timeout & passive >2s watchdog can report the exact blocking
+  // packet/address/ref/mask/val, and what the host was waiting for.
+  AtomicBlockingPacketTelemetry blocking_packet_telemetry_;
   std::unique_ptr<xe::threading::Event> pause_resume_event_;
   std::mutex pause_checkpoint_mutex_;
   std::condition_variable pause_checkpoint_cv_;

@@ -255,6 +255,69 @@ inline constexpr bool ValidateEmulatorResumeOrder(
          idx_unpark < idx_client;
 }
 
+// Exact rational audio pump interval accumulator in nanoseconds.
+// Xenos Xbox 360 outputs 256 samples at 48 kHz = 16000 / 3 us
+// = 16,000,000 / 3 ns = 5,333,333 ns + 1/3 ns per tick.
+// Adding +1 ns every 3rd tick via integer remainder keeps cumulative drift at
+// strictly 0 ns across weeks of uptime without floating-point mantissa loss.
+struct AudioPumpPacer {
+  static constexpr int64_t kIntervalNumNs = 16000000;
+  static constexpr int64_t kIntervalDen = 3;
+  static constexpr int64_t kIntervalBaseNs = 5333333;
+  static constexpr uint32_t kIntervalRemThirds = 1u;
+  static constexpr uint32_t kIntervalApproxUs = 5333u;
+  static constexpr uint64_t kSlackNs = 400000u;
+
+  uint64_t next_pump_ns = 0;
+  uint32_t rem_thirds = 0;
+
+  void Reset() noexcept {
+    next_pump_ns = 0;
+    rem_thirds = 0;
+  }
+
+  // Computes one exact pump interval in nanoseconds and updates rem_thirds.
+  // For guest_time_scalar == 1.0 (or <= 0.0), uses pure integer rational math
+  // (5,333,333 ns + 1/3 ns -> +1 ns every 3rd tick).
+  uint64_t StepIntervalNs(double guest_time_scalar = 1.0) noexcept {
+    if (guest_time_scalar <= 0.0 || guest_time_scalar == 1.0) {
+      uint64_t step_ns = static_cast<uint64_t>(kIntervalBaseNs);
+      rem_thirds += kIntervalRemThirds;
+      if (rem_thirds >= 3u) {
+        rem_thirds -= 3u;
+        ++step_ns;
+      }
+      return step_ns;
+    }
+    const double scaled_thirds_f =
+        static_cast<double>(kIntervalNumNs) / guest_time_scalar;
+    const uint64_t scaled_thirds =
+        scaled_thirds_f >= 3.0
+            ? static_cast<uint64_t>(scaled_thirds_f + 0.5)
+            : 3u;
+    const uint64_t total_thirds = scaled_thirds + rem_thirds;
+    rem_thirds = static_cast<uint32_t>(total_thirds % 3u);
+    return total_thirds / 3u;
+  }
+
+  // Advances next_pump_ns from max(next_pump_ns, now_ns) by one exact interval
+  // and returns the previous deadline (0 for a newly registered/reset client).
+  uint64_t Advance(uint64_t now_ns, double guest_time_scalar = 1.0) noexcept {
+    const uint64_t due_ns = next_pump_ns;
+    uint64_t base_ns = due_ns;
+    if (due_ns <= now_ns) {
+      base_ns = now_ns;
+      rem_thirds = 0;
+    }
+    next_pump_ns = base_ns + StepIntervalNs(guest_time_scalar);
+    return due_ns;
+  }
+
+  static constexpr uint64_t WakeTargetNs(uint64_t deadline_ns) noexcept {
+    return deadline_ns > kSlackNs ? deadline_ns - kSlackNs : 0;
+  }
+};
+
 }  // namespace apu
 }  // namespace xe
 
@@ -284,7 +347,14 @@ class AudioSystem {
   // XAUDIO2_MAX_QUEUED_BUFFERS))
   static constexpr size_t kMinimumQueuedFrames = 4;
   static constexpr size_t kMaximumQueuedFrames = 64;
-  static constexpr uint32_t kAudioPumpInterval = 5333u;
+  // Exact base interval in nanoseconds (5,333,333 + 1/3 ns; see AudioPumpPacer).
+  static constexpr int64_t kAudioPumpIntervalNs =
+      AudioPumpPacer::kIntervalBaseNs;
+  static constexpr uint64_t kAudioIntervalSlackNs = AudioPumpPacer::kSlackNs;
+  // Microsecond approximation retained for coarse adaptive-queue stall
+  // heuristics; wall-clock pump pacing uses AudioPumpPacer in nanoseconds.
+  static constexpr uint32_t kAudioPumpInterval =
+      AudioPumpPacer::kIntervalApproxUs;
   static constexpr uint32_t kAudioIntervalSlack = 400u;
 
   virtual ~AudioSystem();
@@ -368,8 +438,8 @@ class AudioSystem {
     uint32_t callback_arg = 0;
     uint32_t wrapped_callback_arg = 0;
     bool in_use = false;
-    // Wall-clock deadline for this client's next pump.
-    uint64_t next_pump_us = 0;
+    // Exact rational nanosecond deadline pacer for this client's next pump.
+    AudioPumpPacer pump_pacer;
     std::atomic<uint32_t> frames_submitted{0};
     std::atomic<uint32_t> frames_processed{0};
     std::atomic<uint32_t> frames_dropped{0};

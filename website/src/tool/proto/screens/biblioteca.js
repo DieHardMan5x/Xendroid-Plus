@@ -40,6 +40,7 @@ Object.assign(NOTES, {
   'presets-off': ['app', 'A lista de perfis recomendados que vem no app está vazia nesta build, e os ajustes da comunidade só existem em builds com servidor; as publicadas não têm.'],
   pin: ['app', 'O alfinete fixa o ajuste nos ajustes rápidos da biblioteca e da ficha.'],
   dep: ['app', 'Quando um ajuste depende de outro, a linha diz por que não vale agora, em vez de falhar calada.'],
+  gbackup: ['app', 'Um arquivo .zip com tudo do jogo; a restauração mostra o que entra antes e pode ser desfeita.'],
   saves: ['app', 'Saves por perfil, com backup, restauração revisada e pasta de sincronização opcional.'],
 });
 
@@ -77,12 +78,13 @@ function viewBLib() {
 }
 
 /* ---------- C ---------- */
-const cBlades = () => [['recent', 'Recentes'], ['fav', 'Favoritos'], ['all', 'Todos'], ...COLS.map(c => ['col:' + c, c])];
+const cBlades = () => [['recent', 'Recentes'], ['fav', 'Favoritos'], ['all', 'Todos'], ...(roomTotal() ? [['online', 'Online']] : []), ...COLS.map(c => ['col:' + c, c])];
 function cList() {
   const b = S.cBlade;
   if (b === 'recent') return recents();
   if (b === 'fav') return sortList(GAMES.filter(isFav), 'recent');
   if (b === 'all') return sortList(GAMES.slice(), 'az');
+  if (b === 'online') return sortList(GAMES.filter(roomCount), 'online');
   return sortList(GAMES.filter(g => g.cols.includes(b.slice(4))), 'az');
 }
 function cInfo(g) {
@@ -138,6 +140,7 @@ action('c-blade', el => { S.cBlade = el.dataset.v; S.cIndex = 0; render(); });
 action('c-pick', el => { const i = Number(el.dataset.i); if (i === S.cIndex) openGame(el.dataset.gid, el); else cMove(0, i); });
 action('gsec', el => { const v = el.dataset.v; S.sec.game = isC() ? ({ ov: 'play' }[v] || (v.startsWith('set:') ? 'set' : v)) : v; render(); const b = document.getElementById('secbody') || document.getElementById('c-panel'); if (b) b.scrollTop = 0; });
 action('change:sort', el => { S.sort = el.value; render(); });
+action('change:compat', el => { S.lf = el.value; render(); });
 action('input:b-q', el => { S.q = el.value; const grid = document.getElementById('b-grid'); if (grid) { const l = libList(); grid.innerHTML = l.map(bCard).join('') || noMatch(); } schedulePins(); });
 action('input:s-q', el => { S.q = el.value; const res = document.getElementById('s-res'); if (res) { const l = libList(); res.innerHTML = l.map(bCard).join('') || '<div class="empty">Nenhum jogo corresponde à busca</div>'; } schedulePins(); });
 modal('search', () => { const l = libList(); return { wide: true, html: sheetHead('Buscar') + `<label class="search">${ic('search', 18)}<input id="s-q" type="search" placeholder="Buscar jogos ou Title ID" value="${esc(S.q)}" data-k="s-q" autocomplete="off" spellcheck="false" data-autofocus></label><div class="b-grid d-P" id="s-res" style="padding:0;overflow:visible">${l.map(bCard).join('') || '<div class="empty">Nenhum jogo corresponde à busca</div>'}</div>` }; });
@@ -150,7 +153,7 @@ screen('library', {
   tabStep(d) {
     const rot = (arr, cur) => arr[(arr.indexOf(cur) + d + arr.length) % arr.length];
     if (isC()) { S.cBlade = rot(cBlades().map(b => b[0]), S.cBlade); S.cIndex = 0; render(); const it = document.querySelector('#c-track .c-item.on'); if (it) it.focus({ preventScroll: true }); }
-    else { const fs = ['all', 'fav', ...COLS.map(c => 'col:' + c)]; S.lf = rot(fs, fs.includes(S.lf) ? S.lf : 'all'); render(); focusKey('bf-' + S.lf); }
+    else { const fs = ['all', 'fav', ...(roomTotal() ? ['online'] : []), ...COLS.map(c => 'col:' + c)]; S.lf = rot(fs, fs.includes(S.lf) ? S.lf : 'all'); render(); focusKey('bf-' + S.lf); }
   },
 });
 

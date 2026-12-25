@@ -23,10 +23,6 @@
     <string name="xd_cm_step3_game">It goes to the content folder and counts the next time the game starts.</string>
     <string name="xd_cm_pick_file">Choose a file…</string>
     <string name="xd_cm_free">Free: %1$s</string>
-    <string name="xd_cm_in_downloads">In Downloads</string>
-    <string name="xd_cm_looking">Looking in Downloads…</string>
-    <string name="xd_cm_downloads_none">No content package in Downloads.</string>
-    <string name="xd_cm_downloads_none_game">No package of this game in Downloads.</string>
     <string name="xd_cm_look_again">Look again</string>
     <string name="xd_cm_install">Install</string>
     <string name="xd_cm_found_game">Game · %1$s · goes to the library</string>
@@ -87,7 +83,6 @@
     <string name="xd_bm_legend">Median FPS of each run, in the order they ran</string>
     <string name="xd_bm_run_title">%1$s · %2$d FPS</string>
     <string name="xd_bm_side_cd">Side of the run of %1$s</string>
-    <string name="xd_bm_out">Leave out</string>
     <string name="xd_bm_k_order">Order</string>
     <string name="xd_bm_k_changed">What changed</string>
     <string name="xd_bm_k_pairs">B − A per pair</string>

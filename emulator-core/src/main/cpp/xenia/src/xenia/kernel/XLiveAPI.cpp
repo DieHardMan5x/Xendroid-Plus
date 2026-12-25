@@ -9,7 +9,10 @@
 
 #include <algorithm>
 #include <chrono>
+#include <future>
+#include <limits>
 #include <sstream>
+#include <thread>
 
 #include "xenia/base/platform.h"
 
@@ -20,6 +23,7 @@
 #include "xenia/emulator.h"
 #include "xenia/kernel/XLiveAPI.h"
 #include "xenia/kernel/net/nat_traversal.h"
+#include "xenia/kernel/net/netplay_session_routing.h"
 #include "xenia/kernel/systemlink.h"
 #include "xenia/kernel/user_module.h"
 #include "xenia/kernel/util/friends_util.h"
@@ -28,6 +32,7 @@
 #include "xenia/kernel/util/url_utils.h"
 
 DECLARE_bool(network_enabled);
+DECLARE_int32(systemlink_port_offset);
 
 DEFINE_string(api_address, "https://xenia-netplay-2a0298c0e3f4.herokuapp.com/",
               "Xenia Server Address e.g. IP:PORT", "Live");
@@ -58,8 +63,6 @@ DEFINE_bool(
     xstorage_user_data_backend, false,
     "Store user data on backend (not recommended), otherwise fallback locally.",
     "Live");
-
-DEFINE_bool(xhttp, false, "Toggles XHTTP.", "Live");
 
 using namespace rapidjson;
 
@@ -179,7 +182,10 @@ void XLiveAPI::GetXnAddrFromSessionObject(SessionObjectJSON session,
   XnAddr_ptr->inaOnline = ip_to_in_addr(session.HostAddress());
   XnAddr_ptr->ina = ip_to_in_addr(session.HostAddress());
 
-  const MacAddress mac_address = MacAddress(session.MacAddress());
+  // The server may answer without one.
+  const MacAddress mac_address =
+      IsHexNumber(session.MacAddress()) ? MacAddress(session.MacAddress())
+                                        : MacAddress(uint64_t{0});
   memcpy(XnAddr_ptr->abEnet, mac_address.raw(), MacAddress::MacAddressSize);
 
   XnAddr_ptr->wPortOnline = session.Port();
@@ -306,13 +312,6 @@ int32_t XLiveAPI::GetDesiredNetworkMode() const {
   return desired_network_mode_.load(std::memory_order_acquire);
 }
 
-void XLiveAPI::SetNetworkMode(uint32_t mode) {
-  OVERRIDE_int32(network_mode, mode);
-  const int32_t signed_mode = static_cast<int32_t>(mode);
-  SetCurrentNetworkMode(signed_mode);
-  desired_network_mode_.store(signed_mode, std::memory_order_release);
-}
-
 bool XLiveAPI::SelectNetworkMode(uint32_t mode, bool update_desired) {
   if (init_controller_.IsShutdownRequested()) {
     return false;
@@ -404,8 +403,6 @@ bool XLiveAPI::SelectNetworkMode(uint32_t mode, bool update_desired) {
   return switched_mode;
 }
 
-void XLiveAPI::SetXHttp(bool state) const { OVERRIDE_bool(xhttp, state); }
-
 void XLiveAPI::SetBindInterface(bool state) const {
   OVERRIDE_bool(bind_interface, state);
 }
@@ -452,6 +449,10 @@ void XLiveAPI::NotifyLiveSigninChangeIfNeeded(bool prev_effective_live) const {
 }
 
 void XLiveAPI::InitAsync() {
+  // System Link loads it too, but only when it is on.
+  net::NatTraversalService::Instance().SetPortOffset(
+      cvars::systemlink_port_offset);
+
   if (init_controller_.IsShutdownRequested() ||
       GetInitState() != InitState::Pending) {
     return;
@@ -756,7 +757,7 @@ std::string XLiveAPI::GetStatusJson() const {
       break;
   }
   const std::string api_addr = GetApiAddress();
-  const std::string online = OnlineIP_str();
+  const std::string online = ResolvePublicIpString();
   std::ostringstream ss;
   ss << "{";
   ss << "\"network_enabled\":" << (cvars::network_enabled ? "true" : "false") << ",";
@@ -786,6 +787,73 @@ uint16_t XLiveAPI::GetMappedBindPort(uint16_t guest_port) const {
   auto it = mapped_bind_ports_.find(guest_port);
   return it != mapped_bind_ports_.end() ? it->second : 0;
 }
+
+uint16_t XLiveAPI::GetReverseMappedConnectPort(uint16_t host_port) const {
+  if (host_port == 0) {
+    return 0;
+  }
+  std::lock_guard<std::mutex> lock(port_mapping_mutex_);
+  for (const auto& [external_port, mapped_port] : mapped_connect_ports_) {
+    if (mapped_port == host_port) {
+      return external_port;
+    }
+  }
+  return 0;
+}
+
+uint16_t XLiveAPI::GetReverseMappedBindPort(uint16_t host_port) const {
+  if (host_port == 0) {
+    return 0;
+  }
+  std::lock_guard<std::mutex> lock(port_mapping_mutex_);
+  for (const auto& [guest_port, mapped_port] : mapped_bind_ports_) {
+    if (mapped_port == host_port) {
+      return guest_port;
+    }
+  }
+  return 0;
+}
+
+std::string XLiveAPI::ResolvePublicIpString() const {
+  const std::string whoami_ip = OnlineIP_str();
+  const auto stun = net::NatTraversalService::Instance().LastStunResult();
+  const std::string stun_ip = stun.primary_v4.valid ? stun.primary_v4.ip : "";
+  const std::string upnp_ip =
+      net::NatTraversalService::Instance().UpnpWanAddress();
+  std::string local_adapter_ip;
+  if (kernel_state() && kernel_state()->emulator() &&
+      kernel_state()->emulator()->GetNetworkAdapterManager()) {
+    local_adapter_ip = kernel_state()
+                           ->emulator()
+                           ->GetNetworkAdapterManager()
+                           ->GetSelectedAdapterLocalIPString();
+  }
+  return net::ResolveBestSessionHostIp(whoami_ip, stun_ip, upnp_ip,
+                                       local_adapter_ip);
+}
+
+void XLiveAPI::CachePeerXnAddr(uint32_t ip_net_order, uint64_t mac_u64,
+                               uint64_t session_id) {
+  if (ip_net_order == 0) {
+    return;
+  }
+  std::lock_guard<std::mutex> lock(xnaddrCacheMutex);
+  if (mac_u64 != 0) {
+    macAddressCache[ip_net_order] = mac_u64;
+  }
+  if (session_id != 0) {
+    sessionIdCache[ip_net_order] = session_id;
+  }
+}
+
+namespace {
+
+inline bool IsHttpPostSuccess(uint64_t code) {
+  return code == static_cast<uint64_t>(HTTP_STATUS_CODE::HTTP_CREATED) ||
+         code == static_cast<uint64_t>(HTTP_STATUS_CODE::HTTP_OK);
+}
+
+}  // namespace
 
 void XLiveAPI::clearXnaddrCache() {
   std::lock_guard lock(xnaddrCacheMutex);
@@ -845,7 +913,7 @@ std::unique_ptr<HTTPResponseObjectJSON> XLiveAPI::Post(std::string endpoint,
   }
 
   chunk = ToResponseData(res);
-  if (chunk.http_code == HTTP_STATUS_CODE::HTTP_CREATED) {
+  if (IsHttpPostSuccess(chunk.http_code)) {
     return PraseResponse(chunk);
   }
 
@@ -967,6 +1035,42 @@ sockaddr_in XLiveAPI::Getwhoami(const std::string& endpoint) {
   return addr;
 }
 
+namespace {
+
+// A port of the list the server keeps for a title, or 0 if it isn't one.
+uint16_t PortFromJson(const Value& mapping, const char* name) {
+  const auto port = mapping.FindMember(name);
+  if (port == mapping.MemberEnd() || !port->value.IsUint() ||
+      port->value.GetUint() > std::numeric_limits<uint16_t>::max()) {
+    return 0;
+  }
+  return static_cast<uint16_t>(port->value.GetUint());
+}
+
+std::unordered_map<uint16_t, uint16_t> PortsFromJson(const Value& doc,
+                                                     const char* name) {
+  std::unordered_map<uint16_t, uint16_t> ports;
+  const auto mappings = doc.FindMember(name);
+  if (mappings == doc.MemberEnd() || !mappings->value.IsArray()) {
+    return ports;
+  }
+  for (const auto& mapping : mappings->value.GetArray()) {
+    if (!mapping.IsObject()) {
+      continue;
+    }
+    const uint16_t port = PortFromJson(mapping, "port");
+    const uint16_t mapped_to = PortFromJson(mapping, "mappedTo");
+    if (!port || !mapped_to) {
+      XELOGW("Port mappings: skipping a malformed {} entry", name);
+      continue;
+    }
+    ports[port] = mapped_to;
+  }
+  return ports;
+}
+
+}  // namespace
+
 void XLiveAPI::DownloadPortMappings() {
   std::string endpoint = BuildEndpoint(
       fmt::format("title/{:08X}/ports", kernel_state()->title_id()));
@@ -990,42 +1094,26 @@ void XLiveAPI::DownloadPortMappings() {
   std::vector<uint16_t> upnp_bind_ports;
   {
     std::lock_guard<std::mutex> lock(port_mapping_mutex_);
-    mapped_connect_ports_.clear();
-    mapped_bind_ports_.clear();
+    mapped_connect_ports_ = PortsFromJson(doc, "connect");
+    mapped_bind_ports_ = PortsFromJson(doc, "bind");
 
-    if (doc.HasMember("connect") && doc["connect"].IsArray()) {
-      for (const auto& port : doc["connect"].GetArray()) {
-        if (port.IsObject() && port.HasMember("port") &&
-            port.HasMember("mappedTo")) {
-          mapped_connect_ports_[static_cast<uint16_t>(port["port"].GetUint())] =
-              static_cast<uint16_t>(port["mappedTo"].GetUint());
-        }
-      }
-    }
-
-    if (doc.HasMember("bind") && doc["bind"].IsArray()) {
-      for (const auto& port : doc["bind"].GetArray()) {
-        if (port.IsObject() && port.HasMember("port") &&
-            port.HasMember("mappedTo")) {
-          const uint16_t guest_port =
-              static_cast<uint16_t>(port["port"].GetUint());
-          const uint16_t mapped_port =
-              static_cast<uint16_t>(port["mappedTo"].GetUint());
-          mapped_bind_ports_[guest_port] = mapped_port;
-          if (cvars::upnp && mapped_port != 0) {
-            upnp_bind_ports.push_back(mapped_port);
-          }
-        }
+    if (cvars::upnp) {
+      for (const auto& [guest_port, mapped_port] : mapped_bind_ports_) {
+        // The port XSocket::Bind will open for it: the server's knows neither
+        // the offset of this device nor the ports Android keeps for itself.
+        upnp_bind_ports.push_back(
+            net::NatTraversalService::Instance().TranslateGuestPort(
+                mapped_port));
       }
     }
   }
 
-  for (const uint16_t mapped_port : upnp_bind_ports) {
+  for (const uint16_t host_port : upnp_bind_ports) {
     if (IsInitCancelled()) {
       break;
     }
-    net::NatTraversalService::Instance().EnsureUpnpMappingAsync(
-        mapped_port, "", "", "UDP");
+    net::NatTraversalService::Instance().EnsureUpnpMappingAsync(host_port, "",
+                                                                "", "UDP");
   }
 
   XELOGI("Requested Port Mappings");
@@ -1106,13 +1194,17 @@ std::unique_ptr<HTTPResponseObjectJSON> XLiveAPI::RegisterPlayer(
   player.XUID(registered_xuid);
   player.Gamertag(user_profile->name());
   player.MachineID(GetLocalMachineId(mac_address));
-  player.HostAddress(OnlineIP_str());
+  const std::string public_ip = ResolvePublicIpString();
+  player.HostAddress(public_ip);
   player.MacAddress(mac_address.to_uint64());
   player.Settings(settings);
 
   std::string player_output;
   bool valid = player.Serialize(player_output);
-  assert_true(valid);
+  if (!valid) {
+    XELOGW("RegisterPlayer: failed to serialize player JSON");
+    return response;
+  }
 
   std::string endpoint = BuildEndpoint("players");
 
@@ -1124,21 +1216,20 @@ std::unique_ptr<HTTPResponseObjectJSON> XLiveAPI::RegisterPlayer(
     return response;
   }
 
-  if (response->StatusCode() != HTTP_STATUS_CODE::HTTP_CREATED) {
-    assert_always();
+  if (!IsHttpPostSuccess(response->StatusCode())) {
+    XELOGW("RegisterPlayer POST failed with status {} ({})",
+           static_cast<uint32_t>(response->StatusCode()), response->Message());
     return response;
   }
 
   XELOGI("POST Success");
 
-  auto player_lookup = FindPlayer(OnlineIP_str());
+  auto player_lookup = FindPlayer(public_ip);
 
   // Check for erroneous profile lookup
-  if (player_lookup->XUID() != player.XUID()) {
+  if (player_lookup && player_lookup->XUID() != player.XUID()) {
     XELOGI("XLiveAPI:: {} XUID mismatch!", player.Gamertag());
     xuid_mismatch_ = true;
-
-    // assert_always();
   } else {
     xuid_mismatch_ = false;
   }
@@ -1157,6 +1248,9 @@ const std::map<uint64_t, std::string> XLiveAPI::DeleteMyProfiles() {
 
   const auto deleted_profiles =
       response->Deserialize<DeleteMyProfilesObjectJSON>();
+  if (!deleted_profiles) {
+    return {};
+  }
 
   return deleted_profiles->GetDeletedProfiles();
 }
@@ -1181,14 +1275,15 @@ std::unique_ptr<PlayerObjectJSON> XLiveAPI::FindPlayer(std::string ip) {
   std::unique_ptr<HTTPResponseObjectJSON> response =
       Post(BuildEndpoint("players/find"), find_players_data);
 
-  if (response->StatusCode() != HTTP_STATUS_CODE::HTTP_CREATED) {
-    XELOGE("FindPlayers error message: {}", response->Message());
-    assert_always();
-
+  if (!IsHttpPostSuccess(response->StatusCode())) {
+    XELOGW("FindPlayers error message: {}", response->Message());
     return player;
   }
 
-  player = response->Deserialize<PlayerObjectJSON>();
+  auto deserialized = response->Deserialize<PlayerObjectJSON>();
+  if (deserialized) {
+    player = std::move(deserialized);
+  }
 
   XELOGI("Requesting {:016X} player details.", player->XUID().get());
 
@@ -1216,8 +1311,9 @@ void XLiveAPI::QoSPost(uint64_t sessionId, uint8_t* qosData, size_t qosLength) {
   std::unique_ptr<HTTPResponseObjectJSON> response =
       Post(endpoint, qosData, qosLength);
 
-  if (response->StatusCode() != HTTP_STATUS_CODE::HTTP_CREATED) {
-    assert_always();
+  if (!IsHttpPostSuccess(response->StatusCode())) {
+    XELOGW("QoSPost failed ({}): {}",
+           static_cast<uint32_t>(response->StatusCode()), response->Message());
     return;
   }
 
@@ -1234,8 +1330,7 @@ response_data XLiveAPI::QoSGet(uint64_t sessionId) {
 
   if (response->StatusCode() != HTTP_STATUS_CODE::HTTP_OK &&
       response->StatusCode() != HTTP_STATUS_CODE::HTTP_NO_CONTENT) {
-    XELOGE("QoSGet error message: {}", response->Message());
-    assert_always();
+    XELOGW("QoSGet error message: {}", response->Message());
 
     return response->RawResponse();
   }
@@ -1265,67 +1360,13 @@ void XLiveAPI::SessionModify(uint64_t sessionId,
   std::unique_ptr<HTTPResponseObjectJSON> response =
       Post(endpoint, reinterpret_cast<const uint8_t*>(buffer.GetString()));
 
-  if (response->StatusCode() != HTTP_STATUS_CODE::HTTP_CREATED) {
-    XELOGE("Modify error message: {}", response->Message());
-    assert_always();
+  if (!IsHttpPostSuccess(response->StatusCode())) {
+    XELOGW("Modify error message: {}", response->Message());
 
     return;
   }
 
   XELOGI("Send Modify data.");
-}
-
-std::vector<std::unique_ptr<SessionObjectJSON>> XLiveAPI::GetTitleSessions(
-    uint32_t title_id) {
-  if (!title_id) {
-    title_id = kernel_state()->title_id();
-  }
-
-  std::string endpoint =
-      BuildEndpoint(fmt::format("title/{:08X}/sessions/search", title_id));
-
-  std::unique_ptr<HTTPResponseObjectJSON> response = Get(endpoint);
-
-  std::vector<std::unique_ptr<SessionObjectJSON>> sessions;
-
-  if (response->StatusCode() != HTTP_STATUS_CODE::HTTP_OK) {
-    XELOGE("GetTitleSessions error message: {}", response->Message());
-    assert_always();
-
-    return sessions;
-  }
-
-  const char* raw_json = response->RawResponse().response;
-  if (!raw_json) {
-    XELOGW("GetTitleSessions: empty response body");
-    return sessions;
-  }
-
-  Document doc;
-  doc.Parse(raw_json);
-  if (doc.HasParseError() || !doc.IsArray()) {
-    XELOGW("GetTitleSessions: invalid JSON response (expected array)");
-    return sessions;
-  }
-
-  const Value& sessionsJsonArray = doc.GetArray();
-
-  for (Value::ConstValueIterator object_ptr = sessionsJsonArray.Begin();
-       object_ptr != sessionsJsonArray.End(); ++object_ptr) {
-    if (!object_ptr->IsObject()) {
-      continue;
-    }
-    std::unique_ptr<SessionObjectJSON> session =
-        std::make_unique<SessionObjectJSON>();
-    bool valid = session->Deserialize(object_ptr->GetObj());
-    assert_true(valid);
-
-    sessions.push_back(std::move(session));
-  }
-
-  XELOGI("GetTitleSessions found {} sessions.", sessions.size());
-
-  return sessions;
 }
 
 const std::vector<std::unique_ptr<SessionObjectJSON>> XLiveAPI::SessionSearch(
@@ -1343,17 +1384,24 @@ const std::vector<std::unique_ptr<SessionObjectJSON>> XLiveAPI::SessionSearch(
   doc.AddMember("resultsCount", data->num_results, doc.GetAllocator());
   doc.AddMember("numUsers", num_users, doc.GetAllocator());
 
-  const xam::XUSER_CONTEXT* contexts_ptr =
-      kernel_memory()->TranslateVirtual<xam::XUSER_CONTEXT*>(data->ctx_ptr);
+  std::vector<xam::XUSER_CONTEXT> guest_contexts;
+  if (data->ctx_ptr && data->num_ctx > 0) {
+    const xam::XUSER_CONTEXT* contexts_ptr =
+        kernel_memory()->TranslateVirtual<xam::XUSER_CONTEXT*>(data->ctx_ptr);
+    if (contexts_ptr) {
+      guest_contexts.assign(contexts_ptr, contexts_ptr + data->num_ctx);
+    }
+  }
 
-  const xam::XUSER_PROPERTY* properties_ptr =
-      kernel_memory()->TranslateVirtual<xam::XUSER_PROPERTY*>(data->props_ptr);
-
-  std::vector<xam::XUSER_CONTEXT> guest_contexts(contexts_ptr,
-                                                 contexts_ptr + data->num_ctx);
-
-  std::vector<xam::XUSER_PROPERTY> guest_properties(
-      properties_ptr, properties_ptr + data->num_props);
+  std::vector<xam::XUSER_PROPERTY> guest_properties;
+  if (data->props_ptr && data->num_props > 0) {
+    const xam::XUSER_PROPERTY* properties_ptr =
+        kernel_memory()->TranslateVirtual<xam::XUSER_PROPERTY*>(
+            data->props_ptr);
+    if (properties_ptr) {
+      guest_properties.assign(properties_ptr, properties_ptr + data->num_props);
+    }
+  }
 
   std::vector<xam::Property> property_filters;
   std::vector<std::string> serialized_property_filters;
@@ -1368,11 +1416,23 @@ const std::vector<std::unique_ptr<SessionObjectJSON>> XLiveAPI::SessionSearch(
   }
 
   for (auto& guest_property : guest_properties) {
-    const xam::Property property(
-        guest_property.property_id.get(), sizeof(xam::X_USER_DATA),
-        reinterpret_cast<uint8_t*>(&guest_property.data.data));
-
-    property_filters.push_back(property);
+    const uint32_t prop_id = guest_property.property_id.get();
+    if (xam::UserData::requires_additional_data(prop_id)) {
+      const uint32_t ext_ptr = guest_property.data.data.binary.ptr;
+      const uint32_t ext_size = std::min<uint32_t>(
+          guest_property.data.data.binary.size, xam::kMaxUserDataSize);
+      uint8_t* ext_host =
+          (ext_ptr && ext_size > 0)
+              ? kernel_memory()->TranslateVirtual<uint8_t*>(ext_ptr)
+              : nullptr;
+      if (ext_host && ext_size > 0) {
+        property_filters.emplace_back(prop_id, ext_size, ext_host);
+      }
+    } else {
+      property_filters.emplace_back(
+          prop_id, static_cast<uint32_t>(sizeof(xam::X_USER_DATA_UNION)),
+          reinterpret_cast<uint8_t*>(&guest_property.data.data));
+    }
   }
 
   for (const auto& property : property_filters) {
@@ -1410,9 +1470,8 @@ const std::vector<std::unique_ptr<SessionObjectJSON>> XLiveAPI::SessionSearch(
 
   std::vector<std::unique_ptr<SessionObjectJSON>> sessions;
 
-  if (response->StatusCode() != HTTP_STATUS_CODE::HTTP_CREATED) {
-    XELOGE("SessionSearch error message: {}", response->Message());
-    assert_always();
+  if (!IsHttpPostSuccess(response->StatusCode())) {
+    XELOGW("SessionSearch error message: {}", response->Message());
 
     return sessions;
   }
@@ -1440,7 +1499,10 @@ const std::vector<std::unique_ptr<SessionObjectJSON>> XLiveAPI::SessionSearch(
     std::unique_ptr<SessionObjectJSON> session =
         std::make_unique<SessionObjectJSON>();
     bool valid = session->Deserialize(object_ptr->GetObj());
-    assert_true(valid);
+    if (!valid) {
+      XELOGW("SessionSearch: skipping malformed session object");
+      continue;
+    }
 
     sessions.push_back(std::move(session));
   }
@@ -1462,13 +1524,15 @@ const std::unique_ptr<SessionObjectJSON> XLiveAPI::SessionDetails(
       std::make_unique<SessionObjectJSON>();
 
   if (response->StatusCode() != HTTP_STATUS_CODE::HTTP_OK) {
-    XELOGE("SessionDetails error message: {}", response->Message());
-    assert_always();
+    XELOGW("SessionDetails error message: {}", response->Message());
 
     return session;
   }
 
-  session = response->Deserialize<SessionObjectJSON>();
+  auto deserialized = response->Deserialize<SessionObjectJSON>();
+  if (deserialized) {
+    session = std::move(deserialized);
+  }
 
   XELOGI("Requesting Session Details.");
 
@@ -1498,7 +1562,7 @@ std::unique_ptr<SessionObjectJSON> XLiveAPI::XSessionMigration(
   const std::string xuid_str = fmt::format("{:016X}", xuid);
 
   doc.AddMember("xuid", xuid_str, doc.GetAllocator());
-  doc.AddMember("hostAddress", OnlineIP_str(), doc.GetAllocator());
+  doc.AddMember("hostAddress", ResolvePublicIpString(), doc.GetAllocator());
   doc.AddMember("macAddress", GetConsoleMacAddress().to_string(),
                 doc.GetAllocator());
   doc.AddMember("port", GetPlayerPort(), doc.GetAllocator());
@@ -1513,10 +1577,8 @@ std::unique_ptr<SessionObjectJSON> XLiveAPI::XSessionMigration(
   std::unique_ptr<SessionObjectJSON> session =
       std::make_unique<SessionObjectJSON>();
 
-  if (response->StatusCode() != HTTP_STATUS_CODE::HTTP_CREATED) {
-    XELOGE("XSessionMigration error message: {}", response->Message());
-
-    assert_always();
+  if (!IsHttpPostSuccess(response->StatusCode())) {
+    XELOGW("XSessionMigration error message: {}", response->Message());
 
     if (response->StatusCode() == HTTP_STATUS_CODE::HTTP_NOT_FOUND) {
       XELOGE("Cannot migrate session {:016X} not found.", sessionId);
@@ -1525,7 +1587,10 @@ std::unique_ptr<SessionObjectJSON> XLiveAPI::XSessionMigration(
     return session;
   }
 
-  session = response->Deserialize<SessionObjectJSON>();
+  auto deserialized = response->Deserialize<SessionObjectJSON>();
+  if (deserialized) {
+    session = std::move(deserialized);
+  }
 
   XELOGI("Sent XSessionMigration data.");
 
@@ -1544,13 +1609,15 @@ std::unique_ptr<ArbitrationObjectJSON> XLiveAPI::XSessionArbitration(
   std::unique_ptr<HTTPResponseObjectJSON> response = Get(endpoint);
 
   if (response->StatusCode() != HTTP_STATUS_CODE::HTTP_OK) {
-    XELOGE("XSessionArbitration error message: {}", response->Message());
-    assert_always();
+    XELOGW("XSessionArbitration error message: {}", response->Message());
 
     return arbitration;
   }
 
-  arbitration = response->Deserialize<ArbitrationObjectJSON>();
+  auto deserialized = response->Deserialize<ArbitrationObjectJSON>();
+  if (deserialized) {
+    arbitration = std::move(deserialized);
+  }
 
   return arbitration;
 }
@@ -1569,17 +1636,18 @@ bool XLiveAPI::SessionFlushStats(uint64_t sessionId,
 
   std::string output;
   bool valid = leaderboard.Serialize(output);
-  assert_true(valid);
+  if (!valid) {
+    XELOGW("SessionFlushStats: failed to serialize leaderboard JSON");
+    return false;
+  }
 
   XELOGNETD("{}:\n\n{}", __func__, output);
 
   std::unique_ptr<HTTPResponseObjectJSON> response =
       Post(endpoint, reinterpret_cast<const uint8_t*>(output.c_str()));
 
-  if (response->StatusCode() != HTTP_STATUS_CODE::HTTP_CREATED) {
-    XELOGE("{} error message: {}", __func__, response->Message());
-    // assert_always();
-
+  if (!IsHttpPostSuccess(response->StatusCode())) {
+    XELOGW("{} error message: {}", __func__, response->Message());
     return false;
   }
 
@@ -1592,15 +1660,18 @@ std::unique_ptr<LeaderboardObjectJSON> XLiveAPI::PostLeaderboardsRequest(
       std::make_unique<LeaderboardObjectJSON>();
 
   const auto [valid, request_json] = request.Serialize();
-  assert_true(valid);
+  if (!valid) {
+    XELOGW("PostLeaderboardsRequest: failed to serialize request");
+    return leaderboards;
+  }
 
   XELOGNETD("{}:\n\n{}", __func__, request_json);
 
   std::unique_ptr<HTTPResponseObjectJSON> response =
       Post(endpoint, reinterpret_cast<const uint8_t*>(request_json.c_str()));
 
-  if (response->StatusCode() != HTTP_STATUS_CODE::HTTP_CREATED) {
-    XELOGE("{} error message: {}", __func__, response->Message());
+  if (!IsHttpPostSuccess(response->StatusCode())) {
+    XELOGW("{} error message: {}", __func__, response->Message());
 
     return leaderboards;
   }
@@ -1667,8 +1738,8 @@ std::vector<uint32_t> XLiveAPI::EstimateRanks(
   std::unique_ptr<HTTPResponseObjectJSON> response =
       Post(endpoint, reinterpret_cast<const uint8_t*>(buffer.GetString()));
 
-  if (response->StatusCode() != HTTP_STATUS_CODE::HTTP_CREATED) {
-    XELOGE("{} error message: {}", __func__, response->Message());
+  if (!IsHttpPostSuccess(response->StatusCode())) {
+    XELOGW("{} error message: {}", __func__, response->Message());
 
     return ranks;
   }
@@ -1709,19 +1780,53 @@ void XLiveAPI::DeleteSession(uint64_t sessionId) {
 }
 
 // TODO(Adrian): Deprecate once we can detect user logoff better.
-void XLiveAPI::SessionHeartbeat(uint64_t session_id, uint64_t xuid) {
+bool XLiveAPI::SessionHeartbeat(uint64_t session_id, uint64_t xuid) {
+  if (!cvars::network_enabled || GetInitState() == InitState::Failed ||
+      !IsConnectedToServer()) {
+    return false;
+  }
+
+  bool expected = false;
+  if (!session_heartbeat_in_flight_->compare_exchange_strong(
+          expected, true, std::memory_order_acq_rel)) {
+    XELOGD("SessionHeartbeat: skipping overlapping heartbeat for {:016x}",
+           session_id);
+    return false;
+  }
+
   const std::string endpoint =
       BuildEndpoint(fmt::format("title/{:08X}/sessions/{:016x}/heartbeat",
                                 kernel_state()->title_id(), session_id));
-
   const std::string body = fmt::format(R"({{"xuid":"{:016X}"}})", xuid);
 
-  std::unique_ptr<HTTPResponseObjectJSON> response =
-      Post(endpoint, reinterpret_cast<const uint8_t*>(body.c_str()));
+  auto promise = std::make_shared<std::promise<bool>>();
+  std::future<bool> future = promise->get_future();
+  auto in_flight = session_heartbeat_in_flight_;
 
-  if (response->StatusCode() != HTTP_STATUS_CODE::HTTP_CREATED) {
-    XELOGE("SessionHeartbeat error message: {}", response->Message());
+  std::thread([endpoint, body, in_flight, promise]() {
+    bool ok = false;
+    HttpResponse res = HttpClient::PostJson(endpoint, body);
+    if (res.has_error()) {
+      XELOGW("SessionHeartbeat HttpClient error: {}", res.error);
+    } else if (res.status_code ==
+                   static_cast<int32_t>(HTTP_STATUS_CODE::HTTP_CREATED) ||
+               res.status_code ==
+                   static_cast<int32_t>(HTTP_STATUS_CODE::HTTP_OK)) {
+      ok = true;
+    } else {
+      XELOGW("SessionHeartbeat failed: HTTP {}", res.status_code);
+    }
+    in_flight->store(false, std::memory_order_release);
+    promise->set_value(ok);
+  }).detach();
+
+  if (future.wait_for(std::chrono::seconds(kSessionHeartbeatTimeoutSeconds)) !=
+      std::future_status::ready) {
+    XELOGW("SessionHeartbeat timed out after {}s for session {:016x}",
+           kSessionHeartbeatTimeoutSeconds, session_id);
+    return false;
   }
+  return future.get();
 }
 
 void XLiveAPI::DeleteAllSessionsByMac() {
@@ -1824,7 +1929,7 @@ void XLiveAPI::XSessionCreate(uint64_t sessionId, XGI_SESSION_CREATE* data) {
   session.PublicSlotsCount(data->num_slots_public);
   session.PrivateSlotsCount(data->num_slots_private);
   session.UserIndex(data->user_index);
-  session.HostAddress(OnlineIP_str());
+  session.HostAddress(ResolvePublicIpString());
   session.MacAddress(GetConsoleMacAddress().to_string());
   session.Port(GetPlayerPort());
 
@@ -1834,14 +1939,16 @@ void XLiveAPI::XSessionCreate(uint64_t sessionId, XGI_SESSION_CREATE* data) {
 
   std::string session_output;
   bool valid = session.Serialize(session_output);
-  assert_true(valid);
+  if (!valid) {
+    XELOGW("XSessionCreate: failed to serialize session JSON");
+    return;
+  }
 
   std::unique_ptr<HTTPResponseObjectJSON> response =
       Post(endpoint, reinterpret_cast<const uint8_t*>(session_output.c_str()));
 
-  if (response->StatusCode() != HTTP_STATUS_CODE::HTTP_CREATED) {
-    XELOGE("XSessionCreate error message: {}", response->Message());
-    assert_always();
+  if (!IsHttpPostSuccess(response->StatusCode())) {
+    XELOGW("XSessionCreate error message: {}", response->Message());
 
     return;
   }
@@ -1856,6 +1963,9 @@ void XLiveAPI::XSessionCreate(uint64_t sessionId, XGI_SESSION_CREATE* data) {
 const std::set<uint32_t> default_system_matchmaking_properties = {
     XPROPERTY_GAMER_PUID, XPROPERTY_GAMER_HOSTNAME};
 
+const std::set<uint32_t> default_system_matchmaking_contexts = {
+    XCONTEXT_GAME_TYPE, XCONTEXT_GAME_MODE};
+
 bool XLiveAPI::SessionPropertiesSet(uint64_t session_id, uint64_t xuid) {
   std::string endpoint =
       BuildEndpoint(fmt::format("title/{:08X}/sessions/{:016x}/properties",
@@ -1864,7 +1974,26 @@ bool XLiveAPI::SessionPropertiesSet(uint64_t session_id, uint64_t xuid) {
   std::unique_ptr<PropertiesObjectJSON> properties_json =
       std::make_unique<PropertiesObjectJSON>();
 
-  const auto user_profile = kernel_state()->xam_state()->GetUserProfile(xuid);
+  const xam::UserProfile* user_profile =
+      kernel_state()->xam_state()->GetUserProfile(xuid);
+  if (!user_profile) {
+    for (uint32_t idx = 0; idx < XUserMaxUserCount; ++idx) {
+      const auto* candidate = kernel_state()->xam_state()->GetUserProfile(idx);
+      if (!candidate) {
+        continue;
+      }
+      if (xuid == 0 || candidate->GetOnlineXUID() == xuid ||
+          candidate->GetLogonXUID() == xuid) {
+        user_profile = candidate;
+        break;
+      }
+    }
+  }
+  if (!user_profile) {
+    XELOGW("SessionPropertiesSet: no matching signed-in profile for {:016X}",
+           xuid);
+    return false;
+  }
 
   const auto propertie_ids =
       kernel_state()->xam_state()->user_tracker()->GetUserPropertyIds(
@@ -1919,20 +2048,19 @@ bool XLiveAPI::SessionPropertiesSet(uint64_t session_id, uint64_t xuid) {
         kernel_state()->emulator()->game_info_database()->GetContext(
             context_attribute.value);
 
-    if (context_property.has_value()) {
-      if (context_property->is_matchmaking) {
-        const auto property =
-            kernel_state()->xam_state()->user_tracker()->GetProperty(
-                user_profile->xuid(), context_attribute.value);
+    if ((context_property.has_value() && context_property->is_matchmaking) ||
+        default_system_matchmaking_contexts.contains(context_attribute.value)) {
+      const auto property =
+          kernel_state()->xam_state()->user_tracker()->GetProperty(
+              user_profile->xuid(), context_attribute.value);
 
-        if (property) {
-          properties.push_back(*property);
-        } else {
-          XELOGI("{}: Context {:08X} is unset!", __func__,
-                 context_attribute.value);
-        }
+      if (property) {
+        properties.push_back(*property);
+      } else {
+        XELOGI("{}: Context {:08X} is unset!", __func__,
+               context_attribute.value);
       }
-    } else {
+    } else if (!context_property.has_value()) {
       XELOGI("{}: Context {:08X} not found in SPA!", __func__,
              context_attribute.value);
     }
@@ -1942,16 +2070,18 @@ bool XLiveAPI::SessionPropertiesSet(uint64_t session_id, uint64_t xuid) {
 
   std::string properties_seralized;
   bool valid = properties_json->Serialize(properties_seralized);
-  assert_true(valid);
+  if (!valid) {
+    XELOGW("SessionPropertiesSet: failed to serialize properties JSON");
+    return false;
+  }
 
   auto const post_data =
       reinterpret_cast<const uint8_t*>(properties_seralized.c_str());
 
   std::unique_ptr<HTTPResponseObjectJSON> response = Post(endpoint, post_data);
 
-  if (response->StatusCode() != HTTP_STATUS_CODE::HTTP_CREATED) {
-    XELOGE("SessionPropertiesAdd error message: {}", response->Message());
-    assert_always();
+  if (!IsHttpPostSuccess(response->StatusCode())) {
+    XELOGW("SessionPropertiesAdd error message: {}", response->Message());
     return false;
   }
 
@@ -1968,13 +2098,15 @@ const std::vector<xam::Property> XLiveAPI::SessionPropertiesGet(
   std::unique_ptr<HTTPResponseObjectJSON> response = Get(endpoint);
 
   if (response->StatusCode() != HTTP_STATUS_CODE::HTTP_OK) {
-    XELOGE("SessionPropertiesGet error message: {}", response->Message());
-    assert_always();
+    XELOGW("SessionPropertiesGet error message: {}", response->Message());
 
     return {};
   }
 
   const auto properties = response->Deserialize<PropertiesObjectJSON>();
+  if (!properties) {
+    return {};
+  }
 
   return properties->Properties();
 }
@@ -1989,13 +2121,15 @@ SessionObjectJSON XLiveAPI::XSessionGet(uint64_t sessionId) {
   std::unique_ptr<HTTPResponseObjectJSON> response = Get(endpoint);
 
   if (response->StatusCode() != HTTP_STATUS_CODE::HTTP_OK) {
-    XELOGE("XSessionGet error message: {}", response->Message());
-    assert_always();
+    XELOGW("XSessionGet error message: {}", response->Message());
 
     return *session;
   }
 
-  session = response->Deserialize<SessionObjectJSON>();
+  auto deserialized = response->Deserialize<SessionObjectJSON>();
+  if (deserialized) {
+    session = std::move(deserialized);
+  }
 
   return *session;
 }
@@ -2015,8 +2149,7 @@ std::vector<X_TITLE_SERVER> XLiveAPI::GetServers() {
   std::unique_ptr<HTTPResponseObjectJSON> response = Get(endpoint);
 
   if (response->StatusCode() != HTTP_STATUS_CODE::HTTP_OK) {
-    XELOGE("GetServers error message: {}", response->Message());
-    assert_always();
+    XELOGW("GetServers error message: {}", response->Message());
 
     return xlsp_servers_;
   }
@@ -2079,13 +2212,15 @@ std::unique_ptr<ServicesObjectJSON> XLiveAPI::GetServices() {
       std::make_unique<ServicesObjectJSON>();
 
   if (response->StatusCode() != HTTP_STATUS_CODE::HTTP_OK) {
-    XELOGE("GetServices error message: {}", response->Message());
-    assert_always();
+    XELOGW("GetServices error message: {}", response->Message());
 
     return services;
   }
 
-  services = response->Deserialize<ServicesObjectJSON>();
+  auto deserialized = response->Deserialize<ServicesObjectJSON>();
+  if (deserialized) {
+    services = std::move(deserialized);
+  }
 
   return services;
 }
@@ -2130,9 +2265,8 @@ void XLiveAPI::SessionJoinRemote(uint64_t sessionId,
   std::unique_ptr<HTTPResponseObjectJSON> response =
       Post(endpoint, reinterpret_cast<const uint8_t*>(buffer.GetString()));
 
-  if (response->StatusCode() != HTTP_STATUS_CODE::HTTP_CREATED) {
-    XELOGE("SessionJoinRemote error message: {}", response->Message());
-    assert_always();
+  if (!IsHttpPostSuccess(response->StatusCode())) {
+    XELOGW("SessionJoinRemote error message: {}", response->Message());
   }
 }
 
@@ -2164,16 +2298,15 @@ void XLiveAPI::SessionLeaveRemote(uint64_t sessionId,
   std::unique_ptr<HTTPResponseObjectJSON> response =
       Post(endpoint, reinterpret_cast<const uint8_t*>(buffer.GetString()));
 
-  if (response->StatusCode() != HTTP_STATUS_CODE::HTTP_CREATED) {
-    XELOGE("SessionLeaveRemote error message: {}", response->Message());
-    assert_always();
+  if (!IsHttpPostSuccess(response->StatusCode())) {
+    XELOGW("SessionLeaveRemote error message: {}", response->Message());
   }
 }
 
 void XLiveAPI::SessionPreJoin(uint64_t sessionId,
                               const std::set<uint64_t>& xuids) {
   std::string endpoint =
-      BuildEndpoint(fmt::format("title/{:08X}/sessions/{:016X}/prejoin",
+      BuildEndpoint(fmt::format("title/{:08X}/sessions/{:016x}/prejoin",
                                 kernel_state()->title_id(), sessionId));
 
   Document doc;
@@ -2197,9 +2330,8 @@ void XLiveAPI::SessionPreJoin(uint64_t sessionId,
   std::unique_ptr<HTTPResponseObjectJSON> response =
       Post(endpoint, reinterpret_cast<const uint8_t*>(buffer.GetString()));
 
-  if (response->StatusCode() != HTTP_STATUS_CODE::HTTP_CREATED) {
-    XELOGE("SessionPreJoin error message: {}", response->Message());
-    assert_always();
+  if (!IsHttpPostSuccess(response->StatusCode())) {
+    XELOGW("SessionPreJoin error message: {}", response->Message());
   }
 }
 
@@ -2218,19 +2350,25 @@ std::unique_ptr<FriendsPresenceObjectJSON> XLiveAPI::GetFriendsPresence(
 
   std::string xuids_list;
   bool valid = friends->Serialize(xuids_list);
-  assert_true(valid);
+  if (!valid) {
+    XELOGW("GetFriendsPresence: failed to serialize request");
+    return friends;
+  }
 
   const uint8_t* xuids_data =
       reinterpret_cast<const uint8_t*>(xuids_list.c_str());
 
   std::unique_ptr<HTTPResponseObjectJSON> response = Post(endpoint, xuids_data);
 
-  if (response->StatusCode() != HTTP_STATUS_CODE::HTTP_CREATED) {
-    XELOGE("FriendsPresence error message: {}", response->Message());
+  if (!IsHttpPostSuccess(response->StatusCode())) {
+    XELOGW("FriendsPresence error message: {}", response->Message());
     return friends;
   }
 
-  friends = response->Deserialize<FriendsPresenceObjectJSON>();
+  auto deserialized = response->Deserialize<FriendsPresenceObjectJSON>();
+  if (deserialized) {
+    friends = std::move(deserialized);
+  }
 
   return friends;
 }
@@ -2244,8 +2382,8 @@ X_STORAGE_BUILD_SERVER_PATH_RESULT XLiveAPI::XStorageBuildServerPath(
 
   std::unique_ptr<HTTPResponseObjectJSON> response = Post(endpoint, nullptr);
 
-  if (response->StatusCode() != HTTP_STATUS_CODE::HTTP_CREATED) {
-    XELOGE("{}: {}", __func__, response->Message());
+  if (!IsHttpPostSuccess(response->StatusCode())) {
+    XELOGW("{}: {}", __func__, response->Message());
     return result;
   }
 
@@ -2277,8 +2415,7 @@ bool XLiveAPI::XStorageDelete(std::string server_path) {
   std::unique_ptr<HTTPResponseObjectJSON> response = Delete(endpoint);
 
   if (response->StatusCode() != HTTP_STATUS_CODE::HTTP_OK) {
-    XELOGE("XStorageDelete: {}", response->Message());
-    assert_always();
+    XELOGW("XStorageDelete: {}", response->Message());
 
     return false;
   }
@@ -2295,8 +2432,7 @@ std::vector<uint8_t> XLiveAPI::XStorageDownload(std::string server_path) {
 
   if (response->StatusCode() != HTTP_STATUS_CODE::HTTP_OK &&
       response->StatusCode() != HTTP_STATUS_CODE::HTTP_NO_CONTENT) {
-    XELOGE("XStorageDownload: {}", response->Message());
-    assert_always();
+    XELOGW("XStorageDownload: {}", response->Message());
 
     return buffer;
   }
@@ -2325,9 +2461,8 @@ X_STORAGE_UPLOAD_RESULT XLiveAPI::XStorageUpload(std::string server_path,
     return X_STORAGE_UPLOAD_RESULT::PAYLOAD_TOO_LARGE;
   }
 
-  if (response->StatusCode() != HTTP_STATUS_CODE::HTTP_CREATED) {
-    XELOGE("XStorageUpload: {}", response->Message());
-    assert_always();
+  if (!IsHttpPostSuccess(response->StatusCode())) {
+    XELOGW("XStorageUpload: {}", response->Message());
 
     return result;
   }
@@ -2357,7 +2492,11 @@ XLiveAPI::XStorageEnumerate(std::string server_path, uint32_t max_items) {
 
   std::string enumerate_limit;
   bool valid = enumerate_xstorage->Serialize(enumerate_limit);
-  assert_true(valid);
+  if (!valid) {
+    enumeration_result.first = std::move(enumerate_xstorage);
+    enumeration_result.second = false;
+    return enumeration_result;
+  }
 
   const uint8_t* enumerate_limit_data_ptr =
       reinterpret_cast<const uint8_t*>(enumerate_limit.c_str());
@@ -2365,10 +2504,8 @@ XLiveAPI::XStorageEnumerate(std::string server_path, uint32_t max_items) {
   std::unique_ptr<HTTPResponseObjectJSON> response =
       Post(endpoint, enumerate_limit_data_ptr);
 
-  if (response->StatusCode() != HTTP_STATUS_CODE::HTTP_CREATED) {
-    XELOGE("XStorageEnumerate: {}", response->Message());
-
-    assert_always();
+  if (!IsHttpPostSuccess(response->StatusCode())) {
+    XELOGW("XStorageEnumerate: {}", response->Message());
 
     enumeration_result.first = std::move(enumerate_xstorage);
     enumeration_result.second = false;
@@ -2376,10 +2513,14 @@ XLiveAPI::XStorageEnumerate(std::string server_path, uint32_t max_items) {
     return enumeration_result;
   }
 
-  enumerate_xstorage = response->Deserialize<XStorageFilesInfoObjectJSON>();
-
-  enumeration_result.first = std::move(enumerate_xstorage);
-  enumeration_result.second = true;
+  auto deserialized = response->Deserialize<XStorageFilesInfoObjectJSON>();
+  if (deserialized) {
+    enumeration_result.first = std::move(deserialized);
+    enumeration_result.second = true;
+  } else {
+    enumeration_result.first = std::move(enumerate_xstorage);
+    enumeration_result.second = false;
+  }
 
   return enumeration_result;
 }
@@ -2395,7 +2536,10 @@ std::unique_ptr<FindUsersObjectJSON> XLiveAPI::GetFindUsers(
 
   std::string find_users_serialized;
   bool valid = find_users->Serialize(find_users_serialized);
-  assert_true(valid);
+  if (!valid) {
+    XELOGW("GetFindUsers: failed to serialize request");
+    return find_users;
+  }
 
   const uint8_t* find_users_data =
       reinterpret_cast<const uint8_t*>(find_users_serialized.c_str());
@@ -2403,14 +2547,16 @@ std::unique_ptr<FindUsersObjectJSON> XLiveAPI::GetFindUsers(
   std::unique_ptr<HTTPResponseObjectJSON> response =
       Post(endpoint, find_users_data);
 
-  if (response->StatusCode() != HTTP_STATUS_CODE::HTTP_CREATED) {
-    XELOGE("GetFindUsers error message: {}", response->Message());
-    assert_always();
+  if (!IsHttpPostSuccess(response->StatusCode())) {
+    XELOGW("GetFindUsers error message: {}", response->Message());
 
     return find_users;
   }
 
-  find_users = response->Deserialize<FindUsersObjectJSON>();
+  auto deserialized = response->Deserialize<FindUsersObjectJSON>();
+  if (deserialized) {
+    find_users = std::move(deserialized);
+  }
 
   return find_users;
 }
@@ -2447,7 +2593,10 @@ void XLiveAPI::SetPresence(std::set<uint64_t> xuids) {
 
   std::string player_presence;
   bool valid = BuildRichPresenceRequest(xuids).Serialize(player_presence);
-  assert_true(valid);
+  if (!valid) {
+    XELOGW("SetPresence: failed to serialize request");
+    return;
+  }
 
   const uint8_t* player_presence_data =
       reinterpret_cast<const uint8_t*>(player_presence.c_str());
@@ -2455,9 +2604,8 @@ void XLiveAPI::SetPresence(std::set<uint64_t> xuids) {
   std::unique_ptr<HTTPResponseObjectJSON> response =
       Post(endpoint, player_presence_data);
 
-  if (response->StatusCode() != HTTP_STATUS_CODE::HTTP_CREATED) {
-    XELOGE("SetPresence error message: {}", response->Message());
-    assert_always();
+  if (!IsHttpPostSuccess(response->StatusCode())) {
+    XELOGW("SetPresence error message: {}", response->Message());
   }
 }
 
@@ -2489,7 +2637,10 @@ bool XLiveAPI::SetUsersSettings(user_settingids_map settings) {
 
   std::string user_settings_json;
   bool valid = user_settingsObj.Serialize(user_settings_json);
-  assert_true(valid);
+  if (!valid) {
+    XELOGW("SetUsersSettings: failed to serialize request");
+    return false;
+  }
 
   const uint8_t* user_settings_data =
       reinterpret_cast<const uint8_t*>(user_settings_json.c_str());
@@ -2497,9 +2648,8 @@ bool XLiveAPI::SetUsersSettings(user_settingids_map settings) {
   std::unique_ptr<HTTPResponseObjectJSON> response =
       Post(endpoint, user_settings_data);
 
-  if (response->StatusCode() != HTTP_STATUS_CODE::HTTP_CREATED) {
-    XELOGE("{} error message: {}", __func__, response->Message());
-    assert_always();
+  if (!IsHttpPostSuccess(response->StatusCode())) {
+    XELOGW("{} error message: {}", __func__, response->Message());
 
     return false;
   }
@@ -2515,7 +2665,10 @@ user_settings_map XLiveAPI::GetUsersSettings(user_settingids_map settings) {
 
   std::string user_settings_json;
   bool valid = user_settingsObj.Serialize(user_settings_json);
-  assert_true(valid);
+  if (!valid) {
+    XELOGW("GetUsersSettings: failed to serialize request");
+    return {};
+  }
 
   const uint8_t* user_settings_data =
       reinterpret_cast<const uint8_t*>(user_settings_json.c_str());
@@ -2523,14 +2676,16 @@ user_settings_map XLiveAPI::GetUsersSettings(user_settingids_map settings) {
   std::unique_ptr<HTTPResponseObjectJSON> response =
       Post(endpoint, user_settings_data);
 
-  if (response->StatusCode() != HTTP_STATUS_CODE::HTTP_CREATED) {
-    XELOGE("{} error message: {}", __func__, response->Message());
-    // assert_always();
+  if (!IsHttpPostSuccess(response->StatusCode())) {
+    XELOGW("{} error message: {}", __func__, response->Message());
 
     return {};
   }
 
   auto result = response->Deserialize<GetUserSettingsObjectJSON>();
+  if (!result) {
+    return {};
+  }
 
   return result->Settings();
 }
@@ -2547,41 +2702,32 @@ std::vector<uint8_t> XLiveAPI::GetUserGamerpicTile(uint64_t xuid,
   uint32_t setting_id =
       static_cast<uint32_t>(xam::UserSettingId::XPROFILE_GAMERCARD_PICTURE_KEY);
 
-  bool has_gamerpic_key = false;
+  std::optional<xam::GamerPictureKey> gamerpic_key;
 
   if (settings.contains(xuid)) {
     if (settings.at(xuid).contains(xe::kernel::kDashboardID)) {
       for (const auto& setting :
            settings.at(xuid).at(xe::kernel::kDashboardID)) {
         if (setting.get_setting_id() == setting_id) {
-          has_gamerpic_key = true;
+          gamerpic_key = xam::GetGamerPictureKey(setting);
         }
       }
     }
   }
 
-  if (!has_gamerpic_key) {
+  if (!gamerpic_key) {
     return {};
   }
 
-  xam::UserSetting gamerpic_setting =
-      settings.at(xuid).at(xe::kernel::kDashboardID).front();
-
-  std::string gamerpic_key_data =
-      xe::to_utf8(std::get<std::u16string>(gamerpic_setting.get_host_data()));
-
-  const xam::GamerPictureKey gamerpic_key =
-      *reinterpret_cast<const xam::GamerPictureKey*>(gamerpic_key_data.c_str());
-
   std::vector<uint8_t> gamerpic = {};
 
-  uint32_t tile_id = gamerpic_key.GetBigTileId();
+  uint32_t tile_id = gamerpic_key->GetBigTileId();
 
   if (small_tile) {
-    tile_id = gamerpic_key.GetSmallTileId();
+    tile_id = gamerpic_key->GetSmallTileId();
   }
 
-  gamerpic = DownloadGamerpicTile(gamerpic_key.GetTitleId(), tile_id);
+  gamerpic = DownloadGamerpicTile(gamerpic_key->GetTitleId(), tile_id);
 
   return gamerpic;
 }
@@ -2603,7 +2749,11 @@ TitleGamerpicsObjectJSON XLiveAPI::GetTitleGamerpic(uint32_t title_id) {
     return {};
   }
 
-  return *response->Deserialize<TitleGamerpicsObjectJSON>();
+  auto deserialized = response->Deserialize<TitleGamerpicsObjectJSON>();
+  if (!deserialized) {
+    return {};
+  }
+  return *deserialized;
 }
 
 std::set<uint32_t> XLiveAPI::GetSupportedGamerpicTitles() {
@@ -2656,7 +2806,11 @@ std::optional<PageGamerpicsObjectJSON> XLiveAPI::GetGamerpicPage(
     return std::nullopt;
   }
 
-  return *response->Deserialize<PageGamerpicsObjectJSON>();
+  auto deserialized = response->Deserialize<PageGamerpicsObjectJSON>();
+  if (!deserialized) {
+    return std::nullopt;
+  }
+  return *deserialized;
 }
 
 std::map<uint32_t, std::vector<uint8_t>> XLiveAPI::GetMultiGameInfo(
@@ -2676,7 +2830,8 @@ std::map<uint32_t, std::vector<uint8_t>> XLiveAPI::GetMultiGameInfo(
   std::map<uint32_t, std::vector<uint8_t>> images = {};
 
   if (games_info.size() != images_data.size()) {
-    assert_always();
+    XELOGW("GetMultiGameInfo: response count {} != expected {}",
+           games_info.size(), images_data.size());
     return images;
   }
 
@@ -2710,7 +2865,8 @@ std::map<uint32_t, std::vector<uint8_t>> XLiveAPI::GetMultiGamerpics(
   std::map<std::uint32_t, std::vector<uint8_t>> gamerpics = {};
 
   if (gamerpics_data.size() != urls.size()) {
-    assert_always();
+    XELOGW("GetMultiGamerpics: response count {} != expected {}",
+           gamerpics_data.size(), urls.size());
     return gamerpics;
   }
 
@@ -2778,17 +2934,18 @@ std::map<uint64_t, std::vector<uint8_t>> XLiveAPI::GetMultiGamerpicsFromXUIDs(
         if (setting.get_setting_id() ==
             static_cast<uint32_t>(
                 xam::UserSettingId::XPROFILE_GAMERCARD_PICTURE_KEY)) {
-          const xam::GamerPictureKey gamerpic_key =
-              *reinterpret_cast<const xam::GamerPictureKey*>(
-                  xe::to_utf8(std::get<std::u16string>(setting.get_host_data()))
-                      .c_str());
+          const auto gamerpic_key = xam::GetGamerPictureKey(setting);
 
-          const uint32_t tile_id = fsmall ? gamerpic_key.GetSmallTileId()
-                                          : gamerpic_key.GetBigTileId();
+          if (!gamerpic_key) {
+            continue;
+          }
+
+          const uint32_t tile_id = fsmall ? gamerpic_key->GetSmallTileId()
+                                          : gamerpic_key->GetBigTileId();
 
           const std::string gamerpic_cdn =
               fmt::format("https://assets.xboxgamer.pics/titles/{:x}/{:x}.png",
-                          gamerpic_key.GetTitleId(), tile_id);
+                          gamerpic_key->GetTitleId(), tile_id);
 
           cdn_parts.push_back(gamerpic_cdn);
 
@@ -2854,8 +3011,7 @@ std::vector<uint8_t> XLiveAPI::DownloadRandomGamerpic() {
   std::unique_ptr<HTTPResponseObjectJSON> response = Get(endpoint);
 
   if (response->StatusCode() != HTTP_STATUS_CODE::HTTP_OK) {
-    XELOGE("{} error message: {}", __func__, response->Message());
-    assert_always();
+    XELOGW("{} error message: {}", __func__, response->Message());
 
     return {};
   }

@@ -1,3 +1,5 @@
+@file:OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+
 package xendroid.compose.ui.patches
 
 import android.content.ClipData
@@ -5,43 +7,60 @@ import android.content.ClipboardManager
 import android.content.Context
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Clear
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material3.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.launch
 import xendroid.compose.R
 import xendroid.compose.patches.AspectRatioPatchHelper
-import xendroid.compose.patches.AspectRatioPatchHelper.QuickFilter
 import xendroid.compose.patches.GamePatchesViewModel
-import xendroid.compose.patches.PatchEntry
+import xendroid.compose.patches.PatchConflict
 import xendroid.compose.patches.PatchFile
+import xendroid.compose.patches.PatchFilter
+import xendroid.compose.patches.PatchUpdate
+import xendroid.compose.patches.PatchVersion
+import xendroid.compose.patches.patchItemsOf
+import xendroid.compose.ui.design.NoteTone
+import xendroid.compose.ui.design.PadButton
+import xendroid.compose.ui.design.Xd
+import xendroid.compose.ui.design.XdButton
+import xendroid.compose.ui.design.XdButtonKind
+import xendroid.compose.ui.design.XdButtonSize
+import xendroid.compose.ui.design.XdCard
+import xendroid.compose.ui.design.XdChip
+import xendroid.compose.ui.design.XdHint
+import xendroid.compose.ui.design.XdIcons
+import xendroid.compose.ui.design.XdNote
+import xendroid.compose.ui.design.XdSheet
+import xendroid.compose.ui.design.XdSingleScreen
+import xendroid.compose.ui.design.XdText
+import xendroid.compose.ui.design.XdTextInput
+import xendroid.compose.ui.design.defaultHints
 
 /**
- * Lists the bundled and user patches for one game, grouped by file, with instant search,
- * quick filter chips (All / Enabled / 60 FPS / Widescreen), and a built-in 20:9 & 21:9
- * ultrawide aspect-ratio patch generator & IEEE-754 `be32` helper.
+ * Lists the bundled and user patches for one game, grouped by file, on the list the in-game
+ * overlay also uses ([XdPatchesList]), plus the ultrawide (20:9 / 21:9) patch generator.
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun GamePatchesScreen(
     vm: GamePatchesViewModel,
@@ -53,33 +72,38 @@ fun GamePatchesScreen(
     val pickFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) vm.importUserPatch(uri)
     }
-    var removing by remember { mutableStateOf<PatchFile?>(null) }
+    val pickPatch = { pickFile.launch(arrayOf("*/*")) }
+    var removing by rememberSaveable { mutableStateOf<String?>(null) }
     var aspectDialogOpen by rememberSaveable { mutableStateOf(false) }
+    var query by rememberSaveable { mutableStateOf("") }
+    var filter by rememberSaveable { mutableStateOf(PatchFilter.ALL) }
+    val focus = rememberPatchListFocus()
+    val scope = rememberCoroutineScope()
+
+    val loaded = state as? GamePatchesViewModel.UiState.Loaded
+    val files = loaded?.files.orEmpty()
 
     message?.let { text ->
-        AlertDialog(
-            onDismissRequest = vm::clearMessage,
-            text = { Text(text) },
-            confirmButton = { TextButton(onClick = vm::clearMessage) { Text(stringResource(R.string.common_ok)) } },
-        )
+        XdSheet(
+            onDismiss = vm::clearMessage,
+            title = null,
+            actions = { XdButton(stringResource(R.string.common_ok), vm::clearMessage, kind = XdButtonKind.PRIMARY, size = XdButtonSize.LG) },
+        ) { Text(text, style = XdText.body, color = Xd.colors.fg) }
     }
-    removing?.let { file ->
-        AlertDialog(
-            onDismissRequest = { removing = null },
-            title = { Text(stringResource(R.string.pt_remove_title, file.variantLabel)) },
-            text = { Text(stringResource(R.string.pt_remove_note)) },
-            confirmButton = {
-                TextButton(onClick = { removing = null; vm.removeUserPatch(file) }) {
-                    Text(stringResource(R.string.common_remove))
-                }
+    files.firstOrNull { it.fileName == removing }?.let { file ->
+        XdSheet(
+            onDismiss = { removing = null },
+            title = stringResource(R.string.pt_remove_title, file.variantLabel),
+            actions = {
+                XdButton(stringResource(R.string.common_cancel), { removing = null }, kind = XdButtonKind.GHOST, size = XdButtonSize.LG)
+                XdButton(stringResource(R.string.common_remove), { removing = null; vm.removeUserPatch(file) },
+                    kind = XdButtonKind.DANGER, size = XdButtonSize.LG)
             },
-            dismissButton = { TextButton(onClick = { removing = null }) { Text(stringResource(R.string.common_cancel)) } },
-        )
+        ) { Text(stringResource(R.string.pt_remove_note), style = XdText.body, color = Xd.colors.fg2) }
     }
     if (aspectDialogOpen) {
-        val hasTemplate = (state as? GamePatchesViewModel.UiState.Loaded)?.hasAspectTemplate == true
-        AspectRatioHelperDialog(
-            hasTemplate = hasTemplate,
+        AspectRatioHelperSheet(
+            hasTemplate = loaded?.hasAspectTemplate == true,
             onDismiss = { aspectDialogOpen = false },
             onGenerate = { ratio, label, customAddress ->
                 aspectDialogOpen = false
@@ -88,205 +112,130 @@ fun GamePatchesScreen(
         )
     }
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = {
-                    Text(
-                        if (gameName.isNotBlank()) stringResource(R.string.pt_title_game, gameName) else stringResource(R.string.pt_title),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.common_back))
-                    }
-                },
-                actions = {
-                    TextButton(onClick = { aspectDialogOpen = true }) {
-                        Text(stringResource(R.string.pt_aspect_btn))
-                    }
-                    IconButton(onClick = { pickFile.launch(arrayOf("*/*")) }) {
-                        Icon(Icons.Default.Add, contentDescription = stringResource(R.string.pt_add))
-                    }
-                },
-            )
+    XdSingleScreen(
+        title = if (gameName.isNotBlank()) stringResource(R.string.pt_title_game, gameName) else stringResource(R.string.pt_title),
+        onBack = onBack,
+        headIcon = XdIcons.patch,
+        scroll = false,
+        actions = {
+            XdButton(stringResource(R.string.pt_aspect_btn), { aspectDialogOpen = true }, Modifier.heightIn(min = 48.dp), size = XdButtonSize.LG)
         },
-    ) { padding ->
-        Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
-            when (val s = state) {
-                GamePatchesViewModel.UiState.Loading -> CircularProgressIndicator()
-                GamePatchesViewModel.UiState.Empty ->
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                        modifier = Modifier.padding(24.dp),
-                    ) {
-                        Text(stringResource(R.string.pt_empty), style = MaterialTheme.typography.bodyLarge)
-                        OutlinedButton(onClick = { aspectDialogOpen = true }) {
-                            Text(stringResource(R.string.pt_aspect_title))
-                        }
-                    }
-                is GamePatchesViewModel.UiState.Error ->
-                    Text(s.message, modifier = Modifier.padding(24.dp))
-                is GamePatchesViewModel.UiState.Loaded ->
-                    PatchList(
-                        files = s.files,
-                        conflicts = s.conflicts,
-                        versions = s.versions,
-                        versionKnown = s.versionKnown,
-                        onToggle = vm::toggle,
-                        onUpdate = vm::update,
-                        onRemove = { removing = it },
-                    )
+        hints = defaultHints(sections = false) + listOf(
+            XdHint("X", stringResource(R.string.patches_hint_search)) { scope.launch { focus.toSearch() } },
+            XdHint("Y", stringResource(R.string.patches_add), pickPatch),
+        ),
+        onPad = { button ->
+            when (button) {
+                PadButton.X -> { scope.launch { focus.toSearch() }; true }
+                PadButton.Y -> { pickPatch(); true }
+                else -> false
             }
-        }
-    }
-}
-
-@Composable
-private fun PatchList(
-    files: List<PatchFile>,
-    conflicts: List<xendroid.compose.patches.PatchConflict>,
-    versions: Map<String, xendroid.compose.patches.PatchVersion.Match>,
-    versionKnown: Boolean,
-    onToggle: (PatchFile, PatchEntry, Boolean) -> Unit,
-    onUpdate: (PatchFile, GamePatchesViewModel.UpdateAction) -> Unit,
-    onRemove: (PatchFile) -> Unit,
-) {
-    var query by rememberSaveable { mutableStateOf("") }
-    var filter by rememberSaveable { mutableStateOf(QuickFilter.ALL) }
-    val showHeaders = files.size > 1
-    val filteredFiles = remember(files, query, filter) {
-        files.mapNotNull { file ->
-            val matching = file.entries.filter { AspectRatioPatchHelper.matches(it, file.variantLabel, query, filter) }
-            if (matching.isEmpty()) null else file to matching
-        }
-    }
-
-    LazyColumn(Modifier.fillMaxSize()) {
-        item(key = "search-bar") {
-            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
-                OutlinedTextField(
-                    value = query,
-                    onValueChange = { query = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                    placeholder = { Text(stringResource(R.string.pt_search_hint)) },
-                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-                    trailingIcon = {
-                        if (query.isNotEmpty()) {
-                            IconButton(onClick = { query = "" }) {
-                                Icon(Icons.Default.Clear, contentDescription = stringResource(R.string.common_cancel))
-                            }
+        },
+    ) {
+        when (val s = state) {
+            GamePatchesViewModel.UiState.Loading ->
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = Xd.colors.acc) }
+            is GamePatchesViewModel.UiState.Error -> XdNote(s.message, tone = NoteTone.ERROR)
+            // An empty catalog is the same list with nothing in it, so adding a file works there too.
+            else -> {
+                val labels = remember(files) { files.associate { it.fileName to it.variantLabel } }
+                XdPatchesList(
+                    items = remember(files) { patchItemsOf(files) },
+                    filter = filter,
+                    query = query,
+                    onToggle = { item ->
+                        files.firstOrNull { it.fileName == item.fileName }?.let { file ->
+                            file.entries.firstOrNull { "${file.fileName}#${it.index}" == item.id }
+                                ?.let { vm.toggle(file, it, !item.enabled) }
                         }
                     },
-                )
-                Row(
-                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    val chips = listOf(
-                        QuickFilter.ALL to stringResource(R.string.xd_set_filter_all),
-                        QuickFilter.ENABLED to stringResource(R.string.pt_filter_enabled),
-                        QuickFilter.FPS_60 to "60 FPS",
-                        QuickFilter.WIDESCREEN to stringResource(R.string.pt_filter_widescreen),
-                    )
-                    for ((kind, label) in chips) {
-                        FilterChip(
-                            selected = filter == kind,
-                            onClick = { filter = kind },
-                            label = { Text(label) },
+                    onImport = pickPatch,
+                    onFilter = { filter = it },
+                    onQuery = { query = it },
+                    focus = focus,
+                    // Outside a game nothing is live: the chip and the row marks would say the same on every row.
+                    filters = PatchFilter.entries - PatchFilter.LIVE,
+                    showScope = false,
+                    labelOf = { labels[it.fileName] ?: it.fileName },
+                    group = { fileName ->
+                        files.firstOrNull { it.fileName == fileName }?.let { file ->
+                            FileHeader(
+                                file = file,
+                                named = files.size > 1,
+                                version = loaded?.versions?.get(fileName),
+                                onRemove = { removing = fileName },
+                                onUpdate = { vm.update(file, it) },
+                            )
+                        }
+                    },
+                    header = {
+                        ListNotes(
+                            versionKnown = loaded?.versionKnown ?: true,
+                            conflicts = loaded?.conflicts.orEmpty(),
+                            onAspect = if (files.isEmpty()) ({ aspectDialogOpen = true }) else null,
                         )
-                    }
-                }
-            }
-        }
-        item(key = "note") {
-            Text(
-                stringResource(R.string.pt_note),
-                style = MaterialTheme.typography.bodySmall,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
-            )
-        }
-        if (!versionKnown) {
-            item(key = "version-unknown") {
-                Text(
-                    stringResource(R.string.pt_version_unknown),
-                    style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                    },
+                    emptyText = if (files.isEmpty()) stringResource(R.string.pt_empty) else null,
                 )
             }
-        }
-        if (conflicts.isNotEmpty()) {
-            item(key = "conflicts") {
-                OutlinedCard(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
-                    Text(
-                        stringResource(R.string.pt_conflicts) + "\n" + conflicts.map {
-                            stringResource(R.string.pt_conflict_line, it.first, it.second, "0x%08X".format(it.address))
-                        }.joinToString("\n"),
-                        style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.padding(12.dp),
-                    )
-                }
-            }
-        }
-        if (filteredFiles.isEmpty()) {
-            item(key = "no-search-results") {
-                Text(
-                    stringResource(R.string.pt_search_empty),
-                    style = MaterialTheme.typography.bodyMedium,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 20.dp),
-                )
-            }
-        }
-        for ((file, entries) in filteredFiles) {
-            if (showHeaders || file.mine) {
-                item(key = "hdr:${file.fileName}") {
-                    Row(
-                        Modifier.fillMaxWidth().padding(start = 16.dp, top = 12.dp, bottom = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            if (file.mine) stringResource(R.string.pt_added_by_you, file.variantLabel) else file.variantLabel,
-                            style = MaterialTheme.typography.titleSmall,
-                            modifier = Modifier.weight(1f),
-                        )
-                        if (file.mine) TextButton(onClick = { onRemove(file) }) { Text(stringResource(R.string.common_remove)) }
-                    }
-                }
-            }
-            when (versions[file.fileName]) {
-                xendroid.compose.patches.PatchVersion.Match.YOURS -> item(key = "ver:${file.fileName}") {
-                    VersionLine(stringResource(R.string.pt_version_yours), MaterialTheme.colorScheme.primary)
-                }
-                xendroid.compose.patches.PatchVersion.Match.OTHER -> item(key = "ver:${file.fileName}") {
-                    VersionLine(stringResource(R.string.pt_version_other), MaterialTheme.colorScheme.error)
-                }
-                else -> {}
-            }
-            file.update?.let { update ->
-                item(key = "upd:${file.fileName}") { CatalogUpdateCard(update) { onUpdate(file, it) } }
-            }
-            items(entries, key = { "${file.fileName}#${it.index}" }) { entry ->
-                PatchRow(
-                    entry = entry,
-                    onCheckedChange = { checked -> onToggle(file, entry, checked) },
-                )
-            }
-            item(key = "div:${file.fileName}") { HorizontalDivider() }
         }
     }
 }
 
+/** What holds for the whole list: when patches apply, whose version they are, which ones clash. */
 @Composable
-private fun AspectRatioHelperDialog(
+private fun ListNotes(versionKnown: Boolean, conflicts: List<PatchConflict>, onAspect: (() -> Unit)?) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        XdNote(stringResource(R.string.pt_note))
+        if (!versionKnown) XdNote(stringResource(R.string.pt_version_unknown))
+        if (conflicts.isNotEmpty()) {
+            val lines = conflicts.map { stringResource(R.string.pt_conflict_line, it.first, it.second, "0x%08X".format(it.address)) }
+            XdNote(stringResource(R.string.pt_conflicts) + "\n" + lines.joinToString("\n"), tone = NoteTone.WARN)
+        }
+        if (onAspect != null) XdButton(stringResource(R.string.pt_aspect_title), onAspect, Modifier.heightIn(min = 48.dp), size = XdButtonSize.LG)
+    }
+}
+
+/** Heads one file's rows: its name (when it matters), its version and news from the catalog. */
+@Composable
+private fun FileHeader(
+    file: PatchFile,
+    named: Boolean,
+    version: PatchVersion.Match?,
+    onRemove: () -> Unit,
+    onUpdate: (GamePatchesViewModel.UpdateAction) -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (named || file.mine) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    if (file.mine) stringResource(R.string.pt_added_by_you, file.variantLabel) else file.variantLabel,
+                    style = XdText.label, color = Xd.colors.fg2, modifier = Modifier.weight(1f),
+                )
+                if (file.mine) {
+                    XdButton(stringResource(R.string.common_remove), onRemove, Modifier.heightIn(min = 48.dp),
+                        kind = XdButtonKind.GHOST, size = XdButtonSize.LG, icon = XdIcons.trash)
+                }
+            }
+        }
+        when (version) {
+            PatchVersion.Match.YOURS -> XdNote(stringResource(R.string.pt_version_yours), tone = NoteTone.OK)
+            PatchVersion.Match.OTHER -> XdNote(stringResource(R.string.pt_version_other), tone = NoteTone.ERROR)
+            else -> {}
+        }
+        file.update?.let { CatalogUpdateCard(it, onUpdate) }
+    }
+}
+
+@Composable
+private fun AspectRatioHelperSheet(
     hasTemplate: Boolean,
     onDismiss: () -> Unit,
     onGenerate: (Float, String, String?) -> Unit,
 ) {
     val context = LocalContext.current
+    val c = Xd.colors
+    val controller = Xd.controller
     val metrics = context.resources.displayMetrics
     val screenW = maxOf(metrics.widthPixels, metrics.heightPixels).coerceAtLeast(1)
     val screenH = minOf(metrics.widthPixels, metrics.heightPixels).coerceAtLeast(1)
@@ -299,122 +248,69 @@ private fun AspectRatioHelperDialog(
     val activeHex = remember(activeRatio) { runCatching { AspectRatioPatchHelper.floatToBe32Hex(activeRatio) }.getOrDefault("0x400E38E4") }
     val canCreate = hasTemplate || customAddr.trim().isNotEmpty()
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.pt_aspect_title)) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(stringResource(R.string.pt_aspect_desc), style = MaterialTheme.typography.bodySmall)
-                Row(
-                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    for (preset in AspectRatioPatchHelper.Preset.entries) {
-                        FilterChip(
-                            selected = selectedPreset == preset,
-                            onClick = { selectedPreset = preset },
-                            label = { Text(preset.label) },
-                        )
-                    }
-                    FilterChip(
-                        selected = selectedPreset == null,
-                        onClick = { selectedPreset = null },
-                        label = { Text(stringResource(R.string.pt_aspect_screen)) },
-                    )
-                }
-                OutlinedCard(Modifier.fillMaxWidth()) {
-                    Row(
-                        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text(
-                            "$activeLabel · ${"%.4f".format(activeRatio)} · $activeHex",
-                            style = MaterialTheme.typography.bodyMedium,
-                            modifier = Modifier.weight(1f),
-                        )
-                        TextButton(onClick = {
-                            (context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager)
-                                ?.setPrimaryClip(ClipData.newPlainText("be32", activeHex))
-                        }) {
-                            Text(stringResource(R.string.xd_copy))
-                        }
-                    }
-                }
-                if (!hasTemplate) {
-                    OutlinedTextField(
-                        value = customAddr,
-                        onValueChange = { customAddr = it.take(18) },
-                        singleLine = true,
-                        label = { Text(stringResource(R.string.pt_aspect_addr_label)) },
-                        placeholder = { Text("0x82012340") },
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(
-                enabled = canCreate,
-                onClick = { onGenerate(activeRatio, activeLabel, customAddr.trim().ifEmpty { null }) },
-            ) {
-                Text(stringResource(R.string.pt_aspect_create))
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) }
-        },
-    )
-}
-
-@Composable
-private fun VersionLine(text: String, color: androidx.compose.ui.graphics.Color) {
-    Text(text, style = MaterialTheme.typography.bodySmall, color = color,
-        modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp))
-}
-
-/** L10: news about this file's bundled catalog: applied by itself (undo) or waiting (preview). */
-@Composable
-private fun CatalogUpdateCard(update: xendroid.compose.patches.PatchUpdate, onAction: (GamePatchesViewModel.UpdateAction) -> Unit) {
-    val gone = update.dropped.takeIf { it.isNotEmpty() }?.let { " " + stringResource(R.string.pt_dropped, it.joinToString(", ")) } ?: ""
-    OutlinedCard(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
-        Column(Modifier.padding(12.dp)) {
-            Text(
-                if (update.pending) {
-                    stringResource(R.string.pt_update_pending, update.keptOn.size) + gone
-                } else {
-                    stringResource(R.string.pt_updated, update.keptOn.size) + gone
-                },
-                style = MaterialTheme.typography.bodySmall,
+    XdSheet(
+        onDismiss = onDismiss,
+        title = stringResource(R.string.pt_aspect_title),
+        actions = {
+            XdButton(stringResource(R.string.common_cancel), onDismiss, kind = XdButtonKind.GHOST, size = XdButtonSize.LG)
+            XdButton(
+                stringResource(R.string.pt_aspect_create),
+                { onGenerate(activeRatio, activeLabel, customAddr.trim().ifEmpty { null }) },
+                kind = XdButtonKind.PRIMARY, size = XdButtonSize.LG, enabled = canCreate,
             )
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                if (update.pending) {
-                    TextButton(onClick = { onAction(GamePatchesViewModel.UpdateAction.KEEP_MINE) }) { Text(stringResource(R.string.pt_keep_mine)) }
-                    TextButton(onClick = { onAction(GamePatchesViewModel.UpdateAction.APPLY) }) { Text(stringResource(R.string.pt_update)) }
-                } else {
-                    if (update.canUndo) {
-                        TextButton(onClick = { onAction(GamePatchesViewModel.UpdateAction.UNDO) }) { Text(stringResource(R.string.pt_undo)) }
-                    }
-                    TextButton(onClick = { onAction(GamePatchesViewModel.UpdateAction.DISMISS) }) { Text(stringResource(R.string.common_ok)) }
-                }
+        },
+    ) {
+        Text(stringResource(R.string.pt_aspect_desc), style = XdText.note, color = c.fg2)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            for (preset in AspectRatioPatchHelper.Preset.entries) {
+                XdChip(preset.label, selectedPreset == preset, { selectedPreset = preset }, Modifier.heightIn(min = 48.dp))
             }
+            XdChip(stringResource(R.string.pt_aspect_screen), selectedPreset == null, { selectedPreset = null }, Modifier.heightIn(min = 48.dp))
+        }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("$activeLabel · ${"%.4f".format(activeRatio)} · $activeHex", style = XdText.body, color = c.fg, modifier = Modifier.weight(1f))
+            XdButton(stringResource(R.string.xd_copy), {
+                (context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager)
+                    ?.setPrimaryClip(ClipData.newPlainText("be32", activeHex))
+            }, Modifier.heightIn(min = 48.dp), size = XdButtonSize.LG, icon = XdIcons.copy)
+        }
+        if (!hasTemplate) {
+            Text(stringResource(R.string.pt_aspect_addr_label), style = XdText.note, color = c.fg3)
+            XdTextInput(
+                value = customAddr,
+                onValueChange = { customAddr = it.take(18) },
+                placeholder = "0x82012340",
+                width = 240.dp,
+                keyboardOnFocus = !controller,
+            )
         }
     }
 }
 
+/** L10: news about this file's bundled catalog: applied by itself (undo) or waiting (preview). */
 @Composable
-private fun PatchRow(entry: PatchEntry, onCheckedChange: (Boolean) -> Unit) {
-    ListItem(
-        headlineContent = { Text(entry.name) },
-        supportingContent = {
-            val sub = listOfNotNull(
-                entry.desc?.takeIf { it.isNotBlank() },
-                entry.author?.takeIf { it.isNotBlank() }?.let { stringResource(R.string.pt_by, it) },
-            ).joinToString("\n")
-            if (sub.isNotBlank()) Text(sub)
-        },
-        trailingContent = {
-            Switch(checked = entry.isEnabled, onCheckedChange = onCheckedChange)
-        },
-    )
+private fun CatalogUpdateCard(update: PatchUpdate, onAction: (GamePatchesViewModel.UpdateAction) -> Unit) {
+    val gone = update.dropped.takeIf { it.isNotEmpty() }?.let { " " + stringResource(R.string.pt_dropped, it.joinToString(", ")) } ?: ""
+    XdCard {
+        Text(
+            if (update.pending) {
+                stringResource(R.string.pt_update_pending, update.keptOn.size) + gone
+            } else {
+                stringResource(R.string.pt_updated, update.keptOn.size) + gone
+            },
+            style = XdText.note, color = Xd.colors.fg2,
+        )
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            val action: @Composable (Int, GamePatchesViewModel.UpdateAction) -> Unit = { label, what ->
+                XdButton(stringResource(label), { onAction(what) }, Modifier.heightIn(min = 48.dp), size = XdButtonSize.LG)
+            }
+            if (update.pending) {
+                action(R.string.pt_keep_mine, GamePatchesViewModel.UpdateAction.KEEP_MINE)
+                action(R.string.pt_update, GamePatchesViewModel.UpdateAction.APPLY)
+            } else {
+                if (update.canUndo) action(R.string.pt_undo, GamePatchesViewModel.UpdateAction.UNDO)
+                action(R.string.common_ok, GamePatchesViewModel.UpdateAction.DISMISS)
+            }
+        }
+    }
 }

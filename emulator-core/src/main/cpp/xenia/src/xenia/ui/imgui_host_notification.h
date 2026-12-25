@@ -12,6 +12,7 @@
 
 #include "third_party/imgui/imgui.h"
 #include "xenia/ui/imgui_dialog.h"
+#include "xenia/ui/host_notification.h"
 #include "xenia/ui/imgui_drawer.h"
 #include "xenia/ui/imgui_notification.h"
 
@@ -45,6 +46,15 @@ class HostNotificationWindow final : ImGuiHostNotification {
 
   void OnDraw(ImGuiIO& io) override;
 };
+
+// Shown by the front end if it draws the notifications itself (see
+// host_notification.h), by the drawer otherwise, and only logged without
+// either.
+void ShowHostNotification(ImGuiDrawer* imgui_drawer,
+                          HostNotificationMessage message,
+                          const std::string& title,
+                          const std::string& description,
+                          uint8_t user_index = 0, uint8_t position_id = 10);
 
 }  // namespace ui
 }  // namespace xe

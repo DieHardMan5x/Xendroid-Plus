@@ -10,7 +10,9 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.HorizontalDivider
@@ -44,6 +46,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import xendroid.compose.R
 import xendroid.compose.compatibility.CompatCatalog
+import xendroid.compose.core.FrontendLaunch
 import xendroid.compose.data.Game
 import xendroid.compose.data.GameCollections
 import xendroid.compose.data.GameFormat
@@ -58,6 +61,7 @@ import xendroid.compose.ui.design.ChartCaption
 import xendroid.compose.ui.design.FpsChart
 import xendroid.compose.ui.design.FrameTimeChart
 import xendroid.compose.ui.design.GameCover
+import xendroid.compose.ui.design.LocalXdToast
 import xendroid.compose.ui.design.NoteTone
 import xendroid.compose.ui.design.Xd
 import xendroid.compose.ui.design.XdButton
@@ -79,6 +83,7 @@ import xendroid.compose.ui.design.XdStatusPill
 import xendroid.compose.ui.design.XdSwitch
 import xendroid.compose.ui.design.XdText
 import xendroid.compose.ui.design.XdTwoColumns
+import xendroid.compose.ui.design.statePlate
 import xendroid.compose.ui.library.CoverArt
 import xendroid.compose.ui.library.GameActions
 import xendroid.compose.ui.library.GameLibraryViewModel
@@ -135,7 +140,7 @@ class GameCards(
                 Text(game.name, style = XdText.hero, color = c.fg, maxLines = 3, overflow = TextOverflow.Ellipsis)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     XdStatusPill(compatShortText(data.status(game)), data.status(game).tone(), Modifier.align(Alignment.CenterVertically))
-                    Text(if (played != null) listOfNotNull(playTime(played), playedAgo(played)).joinToString(" · ")
+                    Text(if (played != null) listOfNotNull(playTime(played), playedAgo(played, inSentence = playTime(played) != null)).joinToString(" · ")
                         else stringResource(R.string.xd_lib_never_played), style = XdText.bodySm, color = c.fg2,
                         modifier = Modifier.align(Alignment.CenterVertically))
                 }
@@ -302,10 +307,39 @@ class GameCards(
     @Composable
     fun Data() {
         val context = LocalContext.current
+        val toast = LocalXdToast.current
+        val scope = rememberCoroutineScope()
         val custom = remember(game.identityKey, art) { !art.smart || library.hasCustomCover(game) }
+        val exportXendroidLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(FrontendLaunch.SHORTCUT_MIME)) { uri ->
+            if (uri == null) return@rememberLauncherForActivityResult
+            scope.launch {
+                val ok = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val payload = FrontendLaunch.formatShortcut(
+                            path = game.launchUri,
+                            titleId = info?.titleId ?: game.titleId,
+                            name = game.name,
+                        )
+                        context.contentResolver.openOutputStream(uri, "wt")?.use { out ->
+                            out.write(payload.toByteArray(Charsets.UTF_8))
+                            out.flush()
+                        } ?: error("OutputStream unavailable")
+                    }.isSuccess
+                }
+                toast.show(
+                    context.getString(
+                        if (ok) R.string.xd_data_export_xendroid_done else R.string.xd_data_export_xendroid_failed,
+                        game.name,
+                    ),
+                )
+            }
+        }
         XdCard {
             XdListRow(stringResource(R.string.lib_saves), icon = XdIcons.save, subtitle = stringResource(R.string.xd_data_saves_sub)) {
                 XdButton(stringResource(R.string.xd_data_saves_open), links.onSaves, size = XdButtonSize.SM, enabled = info?.titleId != null)
+            }
+            XdListRow(stringResource(R.string.xd_ctl_tool_editor), icon = XdIcons.controller) {
+                XdButton(stringResource(R.string.te_open_editor), links.onTouchLayout, size = XdButtonSize.SM, enabled = info?.titleId != null)
             }
             val cache = info?.shaderCache
             XdListRow(stringResource(R.string.xd_data_cache), icon = XdIcons.layers,
@@ -338,11 +372,28 @@ class GameCards(
                 subtitle = stringResource(R.string.xd_data_shortcut_sub)) {
                 XdButton(stringResource(R.string.xd_data_create), { actions.shortcut(game) }, size = XdButtonSize.SM, kind = XdButtonKind.GHOST)
             }
+            XdListRow(stringResource(R.string.xd_data_export_xendroid), icon = XdIcons.share,
+                subtitle = stringResource(R.string.xd_data_export_xendroid_sub)) {
+                XdButton(
+                    stringResource(R.string.xd_data_export),
+                    {
+                        exportXendroidLauncher.launch(
+                            FrontendLaunch.suggestShortcutFileName(game.name, info?.titleId ?: game.titleId ?: "game"),
+                        )
+                    },
+                    size = XdButtonSize.SM,
+                    kind = XdButtonKind.GHOST,
+                )
+            }
             val runs = data.played(game)?.runs ?: 0
             XdListRow(stringResource(R.string.lib_sessions), icon = XdIcons.timeline, divider = false,
                 subtitle = if (runs > 0) pluralStringResource(R.plurals.xd_data_runs, runs, runs) else stringResource(R.string.xd_data_no_runs)) {
                 XdButton(stringResource(R.string.xd_data_open), links.onDiagnostics, size = XdButtonSize.SM, kind = XdButtonKind.GHOST)
             }
+        }
+        (info?.titleId ?: game.titleId)?.takeIf { it.matches(Regex("(?i)[0-9a-f]{8}")) && it != "00000000" }?.let { id ->
+            Spacer(Modifier.height(10.dp))
+            xendroid.compose.ui.saves.GameBackupCard(xendroid.compose.ui.saves.rememberGameBackup(id.uppercase()), game.name)
         }
     }
 
@@ -734,7 +785,8 @@ class GameCards(
                                     Text(
                                         stringResource(R.string.xd_plugins_missing_file, entry.file),
                                         style = XdText.tiny,
-                                        color = c.warn,
+                                        modifier = Modifier.statePlate(c, c.warnTone),
+                                        color = c.warnTone.word,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
@@ -811,6 +863,8 @@ class GameCards(
                 if (files == 0) none else android.text.format.Formatter.formatShortFileSize(context, bytes)
             } ?: "—") else null,
         ))
+        if (xendroid.compose.ui.content.rememberOwnLooseList(info?.titleId ?: game.titleId))
+            XdNote(stringResource(R.string.loose_own_list), tone = NoteTone.WARN)
     }
 
     @Composable

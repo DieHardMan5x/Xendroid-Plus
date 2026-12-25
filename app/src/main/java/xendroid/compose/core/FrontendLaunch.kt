@@ -2,6 +2,7 @@ package xendroid.compose.core
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.net.Uri
 import android.os.Environment
 import android.os.ParcelFileDescriptor
@@ -30,8 +31,80 @@ typealias ShortcutTarget = FrontendLaunch.ShortcutTarget
 object FrontendLaunch {
     private const val TAG = "FrontendLaunch"
     const val SHORTCUT_EXTENSION = ".xendroid"
+    /** For the "create document" picker: Android appends ".txt" to a text/plain document whose
+     *  name has another extension, which left "Game.xendroid.txt". */
+    const val SHORTCUT_MIME = "application/octet-stream"
     const val MAX_SHORTCUT_BYTES = 8 * 1024
     private const val MAX_SHORTCUT_DEPTH = 1
+    /** C4 (`DC-WASHED`): sRGB/default window color mode enforced before creating `SurfaceView`. */
+    const val WINDOW_COLOR_MODE_DEFAULT: Int = ActivityInfo.COLOR_MODE_DEFAULT
+    private val VALID_GAMMA_RANGE = 0..3
+
+    /**
+     * C4 (`DC-WASHED`): deterministic window color mode and `kernel_display_gamma_type` passed to
+     * the native core so external frontend launches (Daijishō, ES-DE, Beacon, `.xendroid`) render
+     * with identical colorimetry and profile initialization as launches from the internal library.
+     */
+    data class LaunchDisplayConfig(
+        val windowColorMode: Int = WINDOW_COLOR_MODE_DEFAULT,
+        /** Null when no config value was read: nothing is passed and the core's default stands. */
+        val kernelDisplayGammaType: Int? = null,
+        val fromExternalFrontend: Boolean = false,
+    ) {
+        fun toLaunchArgs(existingArgs: List<String> = emptyList()): List<String> {
+            val alreadySet = existingArgs.any { arg ->
+                arg.startsWith("--kernel_display_gamma_type=", ignoreCase = true)
+            }
+            val gamma = kernelDisplayGammaType ?: return emptyList()
+            return if (alreadySet) emptyList() else listOf("--kernel_display_gamma_type=$gamma")
+        }
+    }
+
+    /**
+     * Resolves deterministic display config: per-game `kernel_display_gamma_type` takes priority
+     * over global config; with neither read, none is forced on the core.
+     */
+    fun resolveLaunchDisplayConfig(
+        globalGammaType: Int?,
+        perGameGammaType: Int?,
+        fromExternalFrontend: Boolean,
+        titleKnown: Boolean = true,
+    ): LaunchDisplayConfig {
+        // An argument wins over the game's own file, which only the core can find when the title is not known yet.
+        val gamma = if (!titleKnown) null else perGameGammaType?.takeIf { it in VALID_GAMMA_RANGE }
+            ?: globalGammaType?.takeIf { it in VALID_GAMMA_RANGE }
+        return LaunchDisplayConfig(
+            windowColorMode = WINDOW_COLOR_MODE_DEFAULT,
+            kernelDisplayGammaType = gamma,
+            fromExternalFrontend = fromExternalFrontend,
+        )
+    }
+
+    /** Pure helper: true when a launch originated from an external frontend or shortcut intent. */
+    fun isExternalFrontendLaunch(
+        hasGameUriExtra: Boolean,
+        hasAutoStartExtra: Boolean,
+        hasDataUri: Boolean,
+        hasInternalLaunchToken: Boolean,
+        hasTitleIdExtra: Boolean = false,
+    ): Boolean = when {
+        hasAutoStartExtra -> true
+        hasDataUri && !hasGameUriExtra -> true
+        !hasInternalLaunchToken && !hasTitleIdExtra -> true
+        else -> false
+    }
+
+    /** Android [Intent] overload of [isExternalFrontendLaunch]. */
+    fun isExternalFrontendIntent(intent: Intent?, hasValidInternalToken: Boolean): Boolean {
+        intent ?: return false
+        return isExternalFrontendLaunch(
+            hasGameUriExtra = !intent.getStringExtra("game_uri").isNullOrBlank(),
+            hasAutoStartExtra = !intent.getStringExtra("AutoStartFile").isNullOrBlank(),
+            hasDataUri = intent.data != null,
+            hasInternalLaunchToken = hasValidInternalToken,
+            hasTitleIdExtra = !intent.getStringExtra("title_id").isNullOrBlank(),
+        )
+    }
 
     private val UNSAFE_FILENAME_CHARS = Regex("""[\\/:*?"<>|\u0000-\u001F]+""")
     private val COLLAPSE_SPACES = Regex("""\s+""")

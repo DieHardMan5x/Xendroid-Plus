@@ -61,7 +61,7 @@ class FirstRunReturnTest {
         val compress = container.gameCompressViewModelFactory().create(GameCompressViewModel::class.java)
         freshInstall()
         compose.app(InputMode.TOUCH) {
-            GameLibraryScreen(vm, {}, {}, {}, {}, {}, { _, _, _, _ -> }, { _, _ -> }, { _, _ -> }, { _, _ -> }, {}, {}, {}, compress)
+            GameLibraryScreen(vm, {}, {}, compress)
         }
         compose.waitForIdle()
         assertTrue("the assistant opens on a fresh install", shown(R.string.fr_welcome))
@@ -86,7 +86,7 @@ class FirstRunReturnTest {
         compose.app(InputMode.TOUCH) {
             // A new key is the library composed again, as after coming back from another area.
             key(visit) {
-                GameLibraryScreen(vm, {}, {}, {}, {}, {}, { _, _, _, _ -> }, { _, _ -> }, { _, _ -> }, { _, _ -> }, {}, {}, {}, compress,
+                GameLibraryScreen(vm, {}, {}, compress,
                     assistantRequested = requested, onAssistantHandled = { requested = false })
             }
         }
