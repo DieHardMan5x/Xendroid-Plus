@@ -3,6 +3,7 @@ package xendroid.compose.companion
 import java.net.ConnectException
 import java.net.InetAddress
 import java.net.Socket
+import java.net.SocketException
 import java.util.Collections
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
