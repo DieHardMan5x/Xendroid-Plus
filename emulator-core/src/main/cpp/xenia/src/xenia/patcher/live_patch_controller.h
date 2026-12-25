@@ -237,7 +237,10 @@ class LivePatchController {
  public:
   explicit LivePatchController(LivePatchHost* host = nullptr);
 
-  void SetHost(LivePatchHost* host);
+  // A title's enabled patches may be applied before the host can tell of a
+  // multiplayer session, as in a relaunch. With one active, this turns the
+  // enabled cheats off and returns how many.
+  size_t SetHost(LivePatchHost* host);
 
   // Replaces the catalog for the active title. Existing original-byte
   // snapshots are preserved when |preserve_snapshots| is true (e.g. when

@@ -16,7 +16,6 @@
 #include <sstream>
 
 #include "xenia/kernel/XLiveAPI.h"
-#include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/net/nat_traversal.h"
 #include "xenia/kernel/net/p2p_manager.h"
 #include "xenia/kernel/systemlink.h"
@@ -2470,7 +2469,7 @@ namespace ae {
     extern int32_t live_patches_disable_all_cheats();
     extern int32_t live_patch_import(const std::string& file_name,
                                      const std::string& toml_content);
-    extern int32_t set_network_mode_live(int32_t network_mode);
+    extern bool netplay_status_json(std::string& out);
 }
 
 namespace {
@@ -2628,11 +2627,8 @@ static jstring j_p2p_status_json(JNIEnv* env, jobject thiz) {
 }
 
 static jstring j_netplay_status_json(JNIEnv* env, jobject thiz) {
-    auto* ks = xe::kernel::KernelState::shared();
-    if (ks && ks->GetXboxLiveAPI()) {
-        const std::string json = ks->GetXboxLiveAPI()->GetStatusJson();
-        return env->NewStringUTF(json.c_str());
-    }
+    std::string json;
+    if (ae::netplay_status_json(json)) return env->NewStringUTF(json.c_str());
     std::ostringstream ss;
     ss << "{";
     ss << "\"network_enabled\":" << (cvars::network_enabled ? "true" : "false") << ",";
@@ -2681,14 +2677,6 @@ static jint j_native_import_live_patch(JNIEnv* env, jobject thiz,
     const std::string name = jstring_to_std_string(env, file_name);
     const std::string content = jstring_to_std_string(env, toml_content);
     return static_cast<jint>(ae::live_patch_import(name, content));
-}
-
-static jint j_native_set_network_mode_live(JNIEnv* env, jobject thiz,
-                                           jint network_mode) {
-    (void)env;
-    (void)thiz;
-    return static_cast<jint>(
-        ae::set_network_mode_live(static_cast<int32_t>(network_mode)));
 }
 
 int register_xendroid_Emulator(JNIEnv* env){
@@ -2792,7 +2780,6 @@ int register_xendroid_Emulator(JNIEnv* env){
             ,{"nativeSetLivePatchEnabled", "(Ljava/lang/String;ZZ)I", (void *) j_native_set_live_patch_enabled}
             ,{"nativeDisableAllLiveCheats", "()I", (void *) j_native_disable_all_live_cheats}
             ,{"nativeImportLivePatch", "(Ljava/lang/String;Ljava/lang/String;)I", (void *) j_native_import_live_patch}
-            ,{"nativeSetNetworkModeLive", "(I)I", (void *) j_native_set_network_mode_live}
     };
     const int rc = env->RegisterNatives(g_class_Emulator,methods, sizeof(methods)/sizeof(methods[0]));
     if (rc == JNI_OK) {

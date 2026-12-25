@@ -241,6 +241,11 @@ void KernelState::ShutdownDispatchThread() {
     }
     dispatch_cond_.notify_all();
     dispatch_thread_->Wait(0, 0, 0, nullptr);
+    // Nothing completes these any more, and a guest thread may be waiting in
+    // CancelOverlapped, where the scheduler's shutdown can't reach it.
+    std::lock_guard<std::mutex> req_lock(deferred_overlapped_mutex_);
+    deferred_overlapped_requests_.clear();
+    deferred_overlapped_cond_.notify_all();
   }
 }
 

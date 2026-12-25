@@ -58,12 +58,8 @@
 #include "xenia/kernel/net/p2p_manager.h"
 #include "xenia/kernel/systemlink.h"
 #include "xenia/kernel/util/http_client_android.h"
-#include "xenia/kernel/xam/profile_manager.h"
-#include "xenia/kernel/xam/user_profile.h"
 #include "xenia/kernel/xam/user_signin_util.h"
-#include "xenia/kernel/xam/user_tracker.h"
 #include "xenia/kernel/xam/xam_module.h"
-#include "xenia/kernel/xam/xam_state.h"
 #include "xenia/vfs/devices/host_path_device.h"
 #include "xenia/vfs/saf_tree_device.h"
 
@@ -160,9 +156,7 @@ DECLARE_bool(debug);
 DECLARE_bool(host_present_from_non_ui_thread);
 DECLARE_string(vulkan_lib_path);
 DECLARE_bool(gpu_headless);
-DECLARE_bool(live_signin);
 DECLARE_bool(network_enabled);
-DECLARE_int32(network_mode);
 
 DEFINE_bool(discord, false, "Enable Discord rich presence", "General");
 
@@ -721,7 +715,6 @@ void EmulatorApp::emu_thr_main() {
         app_context().RequestDeferredQuit();
         return;
     }
-    ae::set_subsystems_ready(true);
     auto attach_live_patch_hooks = [](xe::Emulator* e) {
         if (!e || !e->patcher() || !e->memory()) return;
         xe::patcher::Patcher::RuntimeHooks hooks;
@@ -766,6 +759,7 @@ void EmulatorApp::emu_thr_main() {
         e->patcher()->AttachLiveRuntime(e->memory(), std::move(hooks));
     };
     attach_live_patch_hooks(emu.get());
+    ae::set_subsystems_ready(true);
     if (!cvars::gpu_headless) {
         app_context().CallInUIThreadSynchronous(
                 [this]() { emu_window->SetupGraphicsSystemPresenterPainting(); });
@@ -976,8 +970,8 @@ void EmulatorApp::emu_thr_main() {
         XELOGI("on_launch {}",
                game_title.empty() ? "Unknown Title" : std::string(game_title));
         ae::publish_vulkan_tier(emu.get());
-        ae::set_subsystems_ready(true);
         attach_live_patch_hooks(emu.get());
+        ae::set_subsystems_ready(true);
         // Mirror desktop xenia_main.cc:722-731 — re-bind the presenter to the
         // persistent ANativeWindow after a new graphics system is built (first
         // boot OR in-process relaunch). Async mirrors the boot path (:448-449);
@@ -1260,26 +1254,40 @@ namespace ae{
     bool frame_trace_available(){
         return XE_ENABLE_TRACE_WRITER_INSTRUMENTATION == 1;
     }
+    // For the JNI calls that use what a relaunch destroys: false, without calling
+    // fn, when there is nothing to use. See RunWithSubsystems for what fn can't do.
+    template <typename Function>
+    static bool with_emulator(Function&& fn) {
+        if (!g_app_context || !g_windowed_app_ref || !g_windowed_app_ref->emu ||
+            shutting_down.load(std::memory_order_acquire)) {
+            return false;
+        }
+        return g_app_context->RunWithSubsystems(
+            [&] { fn(g_windowed_app_ref->emu.get()); });
+    }
     bool request_frame_trace(){
 #if XE_ENABLE_TRACE_WRITER_INSTRUMENTATION == 1
         if(!g_windowed_app_ref || !g_windowed_app_ref->emu) return false;
-        xe::Emulator* e = g_windowed_app_ref->emu.get();
-        xe::gpu::GraphicsSystem* gs = e->graphics_system();
-        xe::gpu::CommandProcessor* cp = gs ? gs->command_processor() : nullptr;
-        if(!cp) return false;
         // Made here, where a failure is a return value: the trace writer's own
         // create_directories throws on the GPU thread when it fails.
-        std::filesystem::path dir = e->storage_root() / "traces";
+        std::filesystem::path dir = g_windowed_app_ref->emu->storage_root() / "traces";
         std::error_code ec;
         std::filesystem::create_directories(dir, ec);
         if(ec){
             XELOGE("GPU trace: can't create {}: {}", xe::path_to_utf8(dir), ec.message());
             return false;
         }
-        // The request's state belongs to the GPU thread; the trace starts at
-        // its next swap and ends at the one after.
-        cp->CallInThread([cp, dir]() { cp->RequestFrameTrace(dir); });
-        return true;
+        bool requested = false;
+        with_emulator([&](xe::Emulator* e) {
+            xe::gpu::GraphicsSystem* gs = e->graphics_system();
+            xe::gpu::CommandProcessor* cp = gs ? gs->command_processor() : nullptr;
+            if(!cp) return;
+            // The request's state belongs to the GPU thread; the trace starts at
+            // its next swap and ends at the one after.
+            cp->CallInThread([cp, dir]() { cp->RequestFrameTrace(dir); });
+            requested = true;
+        });
+        return requested;
 #else
         return false;
 #endif
@@ -1302,11 +1310,12 @@ namespace ae{
         return emulator->is_title_open() ? emulator->title_id() : 0;
     }
     std::vector<uint64_t> module_hashes() {
-        // Same lifetime rule as active_title_id.
-        if (!g_windowed_app_ref || !g_windowed_app_ref->emu) return {};
-        auto* emulator = g_windowed_app_ref->emu.get();
-        if (!emulator->is_title_open() || !emulator->patcher()) return {};
-        return emulator->patcher()->ModuleHashes(emulator->title_id());
+        std::vector<uint64_t> hashes;
+        with_emulator([&](xe::Emulator* emu) {
+            if (!emu->is_title_open() || !emu->patcher()) return;
+            hashes = emu->patcher()->ModuleHashes(emu->title_id());
+        });
+        return hashes;
     }
     void pause(){
         // Serialized off-UI-thread pause with a bounded ANR-safe timeout
@@ -1616,147 +1625,70 @@ namespace ae{
     }
 
     void live_patches_notify_mp_state() {
-        if (shutting_down.load(std::memory_order_acquire) ||
-            !subsystems_ready.load(std::memory_order_acquire) ||
-            !g_windowed_app_ref || !g_windowed_app_ref->emu) {
-            return;
-        }
-        auto* emu = g_windowed_app_ref->emu.get();
-        if (!emu || !emu->patcher()) return;
-        const auto mp_kind = current_mp_session_kind();
-        const size_t reverted =
-            emu->patcher()->OnMultiplayerSessionStateChanged(mp_kind);
-        if (reverted > 0) {
-            XELOGW("LivePatchController: Auto-reverted {} active cheat(s) on MP state {}",
-                   reverted, xe::patcher::MultiplayerBlockReason(mp_kind));
-        }
+        with_emulator([](xe::Emulator* emu) {
+            if (!emu->patcher()) return;
+            const auto mp_kind = current_mp_session_kind();
+            const size_t reverted =
+                emu->patcher()->OnMultiplayerSessionStateChanged(mp_kind);
+            if (reverted > 0) {
+                XELOGW("LivePatchController: Auto-reverted {} active cheat(s) on MP state {}",
+                       reverted, xe::patcher::MultiplayerBlockReason(mp_kind));
+            }
+        });
     }
 
     std::string live_patches_list_json() {
-        if (shutting_down.load(std::memory_order_acquire) ||
-            !subsystems_ready.load(std::memory_order_acquire) ||
-            !g_windowed_app_ref || !g_windowed_app_ref->emu) {
-            return "{\"titleId\":\"\",\"multiplayerBlock\":\"\",\"achievementsTainted\":false,\"patches\":[]}";
-        }
-        auto* emu = g_windowed_app_ref->emu.get();
-        if (!emu || !emu->is_title_open() || !emu->patcher()) {
-            return "{\"titleId\":\"\",\"multiplayerBlock\":\"\",\"achievementsTainted\":false,\"patches\":[]}";
-        }
-        return emu->patcher()->ListLivePatchesJson();
+        std::string json =
+            "{\"titleId\":\"\",\"multiplayerBlock\":\"\",\"achievementsTainted\":false,\"patches\":[]}";
+        with_emulator([&](xe::Emulator* emu) {
+            if (!emu->is_title_open() || !emu->patcher()) return;
+            json = emu->patcher()->ListLivePatchesJson();
+        });
+        return json;
     }
 
     int32_t live_patch_set_enabled(const std::string& patch_id, bool enabled,
                                    bool persist_to_file) {
-        if (shutting_down.load(std::memory_order_acquire) ||
-            !subsystems_ready.load(std::memory_order_acquire) ||
-            !g_windowed_app_ref || !g_windowed_app_ref->emu) {
-            return static_cast<int32_t>(xe::patcher::LivePatchStatus::kNotReady);
-        }
-        auto* emu = g_windowed_app_ref->emu.get();
-        if (!emu || !emu->is_title_open() || !emu->patcher()) {
-            return static_cast<int32_t>(xe::patcher::LivePatchStatus::kNotReady);
-        }
-        const auto res = emu->patcher()->SetLivePatchEnabled(
-            patch_id, enabled, persist_to_file);
-        return static_cast<int32_t>(res.status);
+        auto status = xe::patcher::LivePatchStatus::kNotReady;
+        with_emulator([&](xe::Emulator* emu) {
+            if (!emu->is_title_open() || !emu->patcher()) return;
+            status = emu->patcher()
+                         ->SetLivePatchEnabled(patch_id, enabled, persist_to_file)
+                         .status;
+        });
+        return static_cast<int32_t>(status);
     }
 
     int32_t live_patches_disable_all_cheats() {
-        if (shutting_down.load(std::memory_order_acquire) ||
-            !subsystems_ready.load(std::memory_order_acquire) ||
-            !g_windowed_app_ref || !g_windowed_app_ref->emu) {
-            return static_cast<int32_t>(xe::patcher::LivePatchStatus::kNotReady);
-        }
-        auto* emu = g_windowed_app_ref->emu.get();
-        if (!emu || !emu->is_title_open() || !emu->patcher()) {
-            return static_cast<int32_t>(xe::patcher::LivePatchStatus::kNotReady);
-        }
-        return static_cast<int32_t>(emu->patcher()->DisableAllLiveCheats());
+        int32_t result = static_cast<int32_t>(xe::patcher::LivePatchStatus::kNotReady);
+        with_emulator([&](xe::Emulator* emu) {
+            if (!emu->is_title_open() || !emu->patcher()) return;
+            result = static_cast<int32_t>(emu->patcher()->DisableAllLiveCheats());
+        });
+        return result;
     }
 
     int32_t live_patch_import(const std::string& file_name,
                               const std::string& toml_content) {
-        if (shutting_down.load(std::memory_order_acquire) ||
-            !subsystems_ready.load(std::memory_order_acquire) ||
-            !g_windowed_app_ref || !g_windowed_app_ref->emu) {
-            return static_cast<int32_t>(xe::patcher::LivePatchStatus::kNotReady);
-        }
-        auto* emu = g_windowed_app_ref->emu.get();
-        if (!emu || !emu->is_title_open() || !emu->patcher()) {
-            return static_cast<int32_t>(xe::patcher::LivePatchStatus::kNotReady);
-        }
-        return emu->patcher()->ImportLivePatch(file_name, toml_content);
+        int32_t result = static_cast<int32_t>(xe::patcher::LivePatchStatus::kNotReady);
+        with_emulator([&](xe::Emulator* emu) {
+            if (!emu->is_title_open() || !emu->patcher()) return;
+            result = emu->patcher()->ImportLivePatch(file_name, toml_content);
+        });
+        return result;
     }
 
-    int32_t set_network_mode_live(int32_t network_mode) {
-        if (network_mode < xe::kernel::xam::kNetworkModeOffline ||
-            network_mode > xe::kernel::xam::kNetworkModeXboxLive) {
-            return -1;
-        }
-        const bool enable_network =
-            network_mode != xe::kernel::xam::kNetworkModeOffline;
-        if (cvar::ConfigVars) {
-            if (auto it = cvar::ConfigVars->find("network_enabled");
-                it != cvar::ConfigVars->end() && it->second) {
-                if (auto* cv = dynamic_cast<cvar::ConfigVar<bool>*>(it->second)) {
-                    cv->SetGameConfigValue(enable_network);
-                }
-            }
-            if (auto it = cvar::ConfigVars->find("network_mode");
-                it != cvar::ConfigVars->end() && it->second) {
-                if (auto* cv = dynamic_cast<cvar::ConfigVar<int32_t>*>(it->second)) {
-                    cv->SetGameConfigValue(network_mode);
-                }
-            }
-        }
-        cvars::network_enabled = enable_network;
-        cvars::network_mode = network_mode;
-        xe::kernel::XLiveAPI::SetCurrentNetworkMode(network_mode);
-
-        const bool effective_live = xe::kernel::xam::ResolveEffectiveLiveSignin(
-            cvars::live_signin, cvars::network_enabled, network_mode);
-        XELOGI("nativeSetNetworkModeLive: mode={}, network_enabled={}, effective_live={}",
-               network_mode, enable_network, effective_live);
-
-        // Enforce cheat auto-revert immediately when entering Xbox Live or System Link P2P.
-        live_patches_notify_mp_state();
-
-        if (shutting_down.load(std::memory_order_acquire) ||
-            !subsystems_ready.load(std::memory_order_acquire) ||
-            !g_windowed_app_ref || !g_windowed_app_ref->emu) {
-            return 0;
-        }
-        auto* emu = g_windowed_app_ref->emu.get();
-        auto* ks = emu ? emu->kernel_state() : nullptr;
-        if (!ks) {
-            return 0;
-        }
-        if (auto* xbl = ks->GetXboxLiveAPI()) {
-            xbl->SetNetworkMode(static_cast<uint32_t>(network_mode));
-            if (network_mode == xe::kernel::xam::kNetworkModeXboxLive &&
-                xbl->GetInitState() != xe::kernel::XLiveAPI::InitState::Success) {
-                xbl->InitAsync();
-            }
-        }
-        uint32_t signed_in_mask = 0;
-        if (auto* xam_state = ks->xam_state()) {
-            if (auto* tracker = xam_state->user_tracker()) {
-                tracker->RefreshGamerPuid();
-            }
-            if (auto* pm = xam_state->profile_manager()) {
-                signed_in_mask = static_cast<uint32_t>(
-                    pm->GetUsedUserSlots().to_ulong());
-            }
-        }
-        const auto notif = xe::kernel::xam::ResolveLiveStartupNotifications(
-            cvars::network_enabled, network_mode);
-        ks->BroadcastNotification(xe::kXNotificationSystemSignInChanged,
-                                  signed_in_mask);
-        ks->BroadcastNotification(xe::kXNotificationLiveConnectionChanged,
-                                  notif.connection_status);
-        ks->BroadcastNotification(xe::kXNotificationLiveLinkStateChanged,
-                                  notif.link_state);
-        return static_cast<int32_t>(signed_in_mask);
+    // False with no Xbox Live client to ask.
+    bool netplay_status_json(std::string& out) {
+        bool filled = false;
+        with_emulator([&](xe::Emulator* emu) {
+            auto* ks = emu->kernel_state();
+            auto* xbl = ks ? ks->GetXboxLiveAPI() : nullptr;
+            if (!xbl) return;
+            out = xbl->GetStatusJson();
+            filled = true;
+        });
+        return filled;
     }
 
 }

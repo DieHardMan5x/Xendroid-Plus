@@ -312,13 +312,6 @@ int32_t XLiveAPI::GetDesiredNetworkMode() const {
   return desired_network_mode_.load(std::memory_order_acquire);
 }
 
-void XLiveAPI::SetNetworkMode(uint32_t mode) {
-  OVERRIDE_int32(network_mode, mode);
-  const int32_t signed_mode = static_cast<int32_t>(mode);
-  SetCurrentNetworkMode(signed_mode);
-  desired_network_mode_.store(signed_mode, std::memory_order_release);
-}
-
 bool XLiveAPI::SelectNetworkMode(uint32_t mode, bool update_desired) {
   if (init_controller_.IsShutdownRequested()) {
     return false;

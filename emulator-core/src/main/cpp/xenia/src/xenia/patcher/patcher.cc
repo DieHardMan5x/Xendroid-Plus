@@ -301,7 +301,11 @@ LivePatchRecord Patcher::ToLivePatchRecord(const std::string& filename,
 
 void Patcher::AttachLiveRuntime(Memory* memory, RuntimeHooks hooks) {
   live_host_->Configure(memory, std::move(hooks));
-  live_controller_.SetHost(live_host_.get());
+  const size_t reverted = live_controller_.SetHost(live_host_.get());
+  if (reverted > 0) {
+    XELOGW("Patcher: Turned {} enabled cheat(s) off, a multiplayer session is active",
+           reverted);
+  }
 }
 
 void Patcher::DetachLiveRuntime() {

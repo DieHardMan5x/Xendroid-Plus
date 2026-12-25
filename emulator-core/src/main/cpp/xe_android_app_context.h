@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <functional>
 #include <mutex>
+#include <shared_mutex>
 #include <thread>
 #include <utility>
 
@@ -35,14 +36,29 @@ public:
     // then.
     void CallInUIThreadWithSubsystems(std::function<void()> function) {
         CallInUIThread([this, function = std::move(function)] {
-            std::lock_guard<std::mutex> lock(subsystems_mutex_);
+            std::shared_lock<std::shared_mutex> lock(subsystems_mutex_);
             if (subsystems_usable_) function();
         });
     }
+    // For the app's own threads: runs the function here and now, or returns
+    // false with the subsystems gone. The function must neither wait for the UI
+    // thread nor call this again: set_subsystems_usable may be waiting in between.
+    template <typename Function>
+    bool RunWithSubsystems(Function&& function) {
+        std::shared_lock<std::shared_mutex> lock(subsystems_mutex_);
+        if (!subsystems_usable_) return false;
+        function();
+        return true;
+    }
     // Set to false before the subsystems go away: once it returns, no function
-    // of the above is running, and none will.
+    // of the two above is running, and none will. Opening twice, as the first
+    // boot does, waits for no reader.
     void set_subsystems_usable(bool usable) {
-        std::lock_guard<std::mutex> lock(subsystems_mutex_);
+        if (usable) {
+            std::shared_lock<std::shared_mutex> lock(subsystems_mutex_);
+            if (subsystems_usable_) return;
+        }
+        std::unique_lock<std::shared_mutex> lock(subsystems_mutex_);
         subsystems_usable_ = usable;
     }
 
@@ -111,7 +127,7 @@ private:
     bool loop_exited_ = false;
     std::condition_variable loop_exited_cond_;
 
-    std::mutex subsystems_mutex_;
+    std::shared_mutex subsystems_mutex_;
     bool subsystems_usable_ = false;
 };
 

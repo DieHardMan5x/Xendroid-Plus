@@ -775,7 +775,7 @@ if (Test-Path $V060CacheBudgetSrc) {
   $Passed++
 }
 
-# The file of the pipelines' binaries (vulkan_pipeline_binary), and the order of the calls to the driver.
+# The file of the pipelines' binaries (vulkan_pipeline_binary): what it keeps and what it drops.
 $V060BinaryStoreSrc = Join-Path $TestDir "v060_pipeline_binary_store_test.cc"
 if (Test-Path $V060BinaryStoreSrc) {
   $V060BinaryStoreExe = Join-Path $BuildDir "v060_pipeline_binary_store_test.exe"

@@ -395,15 +395,6 @@ fun smart30FpsLock(): Boolean =
     /** Imports and merges a `.patch.toml` string into the live catalog for the active title. */
     fun importLivePatch(fileName: String, tomlContent: String): Int =
         if (booted) core.nativeImportLivePatch(fileName, tomlContent) else Emulator.LIVE_PATCH_NOT_READY
-
-    /**
-     * Switches `cvars::network_mode` (0=Offline, 1=LAN/P2P, 2=Xbox Live) in runtime, refreshes
-     * `ProfileManager`/`ResolveEffectiveLiveSignin`, auto-reverts active cheats on MP entry, and
-     * broadcasts `kXNotificationSystemSignInChanged` + `kXNotificationLiveConnectionChanged`.
-     * Returns signed-in slot bitmask (>= 0) on success or < 0 on invalid mode / error.
-     */
-    fun setNetworkModeLive(networkMode: Int): Int =
-        if (booted) core.nativeSetNetworkModeLive(networkMode) else -2
 }
 
 /** Structured Live Patch operation result mirroring native `xe::patcher::LivePatchStatus`. */

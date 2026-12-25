@@ -409,9 +409,13 @@ RestoredPatchState DecideRestoredPatchState(const RestoredPatchFacts& facts) {
 
 LivePatchController::LivePatchController(LivePatchHost* host) : host_(host) {}
 
-void LivePatchController::SetHost(LivePatchHost* host) {
+size_t LivePatchController::SetHost(LivePatchHost* host) {
   std::lock_guard<std::recursive_mutex> lk(mutex_);
   host_ = host;
+  if (!host_ || EffectiveMultiplayerLocked() == MultiplayerSessionKind::kNone) {
+    return 0;
+  }
+  return RevertAllActiveCheatsLocked();
 }
 
 void LivePatchController::ResolveRecordMetadata(LivePatchRecord& rec) {

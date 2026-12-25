@@ -208,7 +208,7 @@ public class Emulator extends xendroid.emulator.Emulator{
     public native String p2p_status_json();
     public native String netplay_status_json();
 
-    // ---- Live Patches & Cheats + Live Network Mode JNI bridge (v0.6.0).
+    // ---- Live Patches & Cheats JNI bridge.
     public static final int LIVE_PATCH_OK_LIVE = 0;
     public static final int LIVE_PATCH_OK_NEXT_BOOT = 1;
     public static final int LIVE_PATCH_NOT_READY = -1;
@@ -224,8 +224,6 @@ public class Emulator extends xendroid.emulator.Emulator{
     public native int nativeSetLivePatchEnabled(String patchId, boolean enabled, boolean persistToFile);
     public native int nativeDisableAllLiveCheats();
     public native int nativeImportLivePatch(String fileName, String tomlContent);
-    public native int nativeSetNetworkModeLive(int networkMode);
-
     // ---- Real-path (All Files Access) scan probes: take an ABSOLUTE host path
     // (no Context: no ContentResolver / fd). The core's real-path DiscImageDevice /
     // DiscZarchiveDevice / Extract*Metadata back these. format: 0=ISO, 1=XEX_FOLDER,

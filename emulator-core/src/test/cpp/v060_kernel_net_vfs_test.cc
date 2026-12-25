@@ -225,6 +225,20 @@ void TestSourceContracts(const std::string& cpp_root) {
   assert(ks_cc.find("Clock::ScaleGuestDurationMillis(") != std::string::npos);
   assert(ks_cc.find("delayed_dispatch_heap_.clear();") !=
          std::string::npos);
+  // With its thread gone, nothing completes a request: a CancelOverlapped that
+  // waits for one has to be let go. Only the calls are checked here, not the race.
+  const size_t shutdown_begin =
+      ks_cc.find("void KernelState::ShutdownDispatchThread() {");
+  assert(shutdown_begin != std::string::npos);
+  const std::string shutdown = ks_cc.substr(
+      shutdown_begin, ks_cc.find("\n}", shutdown_begin) - shutdown_begin);
+  const size_t thread_ended = shutdown.find("dispatch_thread_->Wait(");
+  assert(thread_ended != std::string::npos);
+  const size_t forgotten =
+      shutdown.find("deferred_overlapped_requests_.clear();", thread_ended);
+  assert(forgotten != std::string::npos);
+  assert(shutdown.find("deferred_overlapped_cond_.notify_all();", forgotten) !=
+         std::string::npos);
 
   // e3f15839f: GDFX directory-table ordinal sort helper in both ISO and SVOD.
   assert(disc_cc.find("SortGdfxEntriesByOrdinal(ordered_entries);") !=

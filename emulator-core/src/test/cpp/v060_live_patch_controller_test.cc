@@ -380,6 +380,59 @@ void TestBootPatchSnapshotAndRevert() {
                     host.data_mem.begin() + 0x500));
 }
 
+// A title that loads another one gets a new controller, whose host only learns
+// of the multiplayer session after the file's enabled patches were applied.
+void TestSetHostTurnsCheatsOffInMultiplayer() {
+  for (const MultiplayerSessionKind kind :
+       {MultiplayerSessionKind::kXboxLive,
+        MultiplayerSessionKind::kSystemLinkP2p, MultiplayerSessionKind::kNone}) {
+    FakeHost host;
+    LivePatchController ctrl(&host);
+    const std::vector<uint8_t> data = host.data_mem;
+    const std::vector<uint8_t> text = host.text_mem;
+
+    LivePatchRecord cheat;
+    cheat.id = "boot#0";
+    cheat.file_name = "boot.patch.toml";
+    cheat.name = "God Mode";
+    cheat.enabled = true;
+    cheat.writes = {{FakeHost::kDataBase + 0x500u, {0xFF, 0xFF, 0xFF, 0xFF}}};
+    LivePatchRecord fps;
+    fps.id = "boot#1";
+    fps.file_name = "boot.patch.toml";
+    fps.name = "60 FPS";
+    fps.enabled = true;
+    fps.writes = {{FakeHost::kTextBase + 0x400u, {0x60, 0x00, 0x00, 0x00}}};
+    ctrl.SetCatalog(0x4D530805u, {cheat, fps});
+
+    std::fill_n(host.data_mem.begin() + 0x500, 4, uint8_t(0xFF));
+    ctrl.RecordBootAppliedPatch(
+        cheat.id, {{FakeHost::kDataBase + 0x500u,
+                    {data.begin() + 0x500, data.begin() + 0x504}}});
+    std::copy(fps.writes[0].bytes.begin(), fps.writes[0].bytes.end(),
+              host.text_mem.begin() + 0x400);
+    ctrl.RecordBootAppliedPatch(
+        fps.id, {{FakeHost::kTextBase + 0x400u,
+                  {text.begin() + 0x400, text.begin() + 0x404}}});
+    assert(ctrl.ActivePatchCount() == 2u);
+
+    host.mp_kind = kind;
+    const size_t reverted = ctrl.SetHost(&host);
+    if (kind == MultiplayerSessionKind::kNone) {
+      assert(reverted == 0u);
+      assert(ctrl.ActivePatchCount() == 2u);
+      assert(host.data_mem[0x500] == 0xFF);
+    } else {
+      assert(reverted == 1u);
+      assert(ctrl.ActivePatchCount() == 1u);
+      assert(host.data_mem == data);
+    }
+    assert(std::equal(fps.writes[0].bytes.begin(), fps.writes[0].bytes.end(),
+                      host.text_mem.begin() + 0x400));
+    assert(ctrl.SetHost(nullptr) == 0u);
+  }
+}
+
 void TestModulesKeepTheTitlesCatalog() {
   constexpr uint32_t kTitle = 0x4D530805u;
   constexpr uint32_t kOtherTitle = 0x545408A7u;
@@ -472,6 +525,7 @@ int main() {
   TestAddressConflictDetection();
   TestMultiplayerGuardAndAutoRevert();
   TestBootPatchSnapshotAndRevert();
+  TestSetHostTurnsCheatsOffInMultiplayer();
   TestModulesKeepTheTitlesCatalog();
   std::printf("v060_live_patch_controller_test: ALL PASSED\n");
   return 0;

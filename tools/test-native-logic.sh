@@ -390,7 +390,7 @@ done
 # What happens to a title's VkPipelineCache over the runs of a game (#274).
 "${cxx[@]}" "${flags[@]}" -Werror "$test/v060_pipeline_cache_budget_test.cc" -o "$build/v060_pipeline_cache_budget_test"
 "$build/v060_pipeline_cache_budget_test"
-# The file of the pipelines' binaries (vulkan_pipeline_binary), and the order of the calls to the driver.
+# The file of the pipelines' binaries (vulkan_pipeline_binary): what it keeps and what it drops.
 "${cxx[@]}" "${flags[@]}" -Werror -pthread "$test/v060_pipeline_binary_store_test.cc" -o "$build/v060_pipeline_binary_store_test"
 "$build/v060_pipeline_binary_store_test"
 # The calls of vulkan_pipeline_binary to the driver, over vk* functions made up by the test.

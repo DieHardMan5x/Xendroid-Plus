@@ -273,6 +273,65 @@ void TestNothingReadsSubsystemsThatAreGone() {
   }
 }
 
+// The app's menu and HUD read the subsystems from threads of their own, while a
+// title that loads another one destroys them.
+void TestAnAppThreadIsWaitedFor() {
+  Watchdog watchdog("an app thread's read");
+  UiThread ui;
+  AndroidWindowedAppContext& context = ui.context();
+
+  bool ran = false;
+  CHECK(!context.RunWithSubsystems([&] { ran = true; }));
+  CHECK(!ran);
+
+  for (int i = 0; i < 200; ++i) {
+    std::atomic<bool> subsystems_alive{true};
+    std::atomic<bool> running{false};
+    context.set_subsystems_usable(true);
+    std::thread app_thread([&] {
+      context.RunWithSubsystems([&] {
+        running = true;
+        for (int read = 0; read < 20; ++read) {
+          CHECK(subsystems_alive);
+          std::this_thread::yield();
+        }
+      });
+    });
+    while (i % 2 && !running) std::this_thread::yield();
+    context.set_subsystems_usable(false);
+    subsystems_alive = false;
+    app_thread.join();
+  }
+  CHECK(!context.RunWithSubsystems([&] { ran = true; }));
+  CHECK(!ran);
+
+  // A slow one, as the router's answer in the HUD, holds neither another app
+  // thread nor the UI thread, and the end waits for them all.
+  context.set_subsystems_usable(true);
+  std::atomic<int> inside{0};
+  std::atomic<int> finished{0};
+  std::promise<void> release;
+  std::shared_future<void> released = release.get_future().share();
+  auto read = [&] {
+    ++inside;
+    released.wait();
+    std::this_thread::sleep_for(20ms);
+    ++finished;
+  };
+  std::thread first([&] { CHECK(context.RunWithSubsystems(read)); });
+  std::thread second([&] { CHECK(context.RunWithSubsystems(read)); });
+  context.CallInUIThreadWithSubsystems(read);
+  while (inside < 3) std::this_thread::yield();
+  // Opened again meanwhile, as the first boot does: that waits for none of them.
+  context.set_subsystems_usable(true);
+  CHECK(finished == 0);
+  release.set_value();
+  context.set_subsystems_usable(false);
+  CHECK(finished == 3);
+  first.join();
+  second.join();
+}
+
 }  // namespace
 
 int main() {
@@ -283,6 +342,7 @@ int main() {
   TestUiThreadDefersToItself();
   TestQuitRunsWhatIsQueuedAndRefusesTheRest();
   TestNothingReadsSubsystemsThatAreGone();
+  TestAnAppThreadIsWaitedFor();
   std::printf("v060_ui_loop_test: PASS\n");
   return 0;
 }
