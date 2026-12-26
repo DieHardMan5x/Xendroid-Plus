@@ -521,6 +521,11 @@ static const Quirk kQuirks[] = {
     // 2394, #268, 2026-12-19).
     {0x45410950, "memexport_enable", true,
      "its loading waits for what the GPU writes with memory export"},
+    // Battlefield 4 too, on the same device: three starts without it stopped
+    // loading at frames 423, 471 and 575, one with it went past frame 2000
+    // (#268, 2026-12-25).
+    {0x454109BA, "memexport_enable", true,
+     "its loading waits for what the GPU writes with memory export"},
     // Forza Motorsport 4 resolves its car shadow's 16-bit fixed depth moments
     // as signed integers with an exponent bias of +10 and samples them as
     // integers times 2^-15 (num_format integer, exponent adjust -15). Packed
