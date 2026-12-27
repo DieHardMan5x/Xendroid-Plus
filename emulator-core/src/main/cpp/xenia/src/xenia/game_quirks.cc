@@ -682,6 +682,13 @@ static const Quirk kQuirks[] = {
     // unless fast resolves are copied back to guest RAM (#114, #186).
     {0x4541097B, "readback_resolve", "fast",
      "indoor pitch surface requires fast resolve copy to RAM (#114, #186)"},
+    // Far Cry 4 (Dunia 2): the CPU reads GPU-written shadow/lighting data (HDR
+    // adaptation) back every frame; with 'uma' the deferred read watch leaves
+    // those reads a frame behind and lighting flickers in 16 px blocks while
+    // panning. 'fast' copies the CPU-read resolves back in the same frame
+    // ('all' is unnecessary and drops the room from 30 to 10 fps).
+    {0x555308CA, "readback_resolve", "fast",
+     "shadows and lighting flicker in blocks from stale CPU-read resolves"},
     // Halo 3: software round-toward-zero in vertex shaders causes tree foliage
     // and leaves to flicker between lit and dark shading every frame (#147).
     {0x4D5307E6, "alu_round_toward_zero", false,
