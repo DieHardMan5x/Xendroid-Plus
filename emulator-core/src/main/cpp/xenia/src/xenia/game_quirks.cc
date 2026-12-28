@@ -746,6 +746,23 @@ static const Quirk kQuirks[] = {
     {0x425607E7, "shared_memory_zero_copy_qualcomm", true,
      "the host-mapped shared memory path breaks it on Qualcomm proprietary",
      IsQualcommProprietaryDriver},
+    // Just Cause (534307D5): the bridge/road material asks for trilinear
+    // filtering with anisotropic filtering disabled, and its prefiltered mips
+    // (1024x512 DXT2_3 asphalt tf0, and the 64x64 detail noise tf2 tiled with
+    // uv0 * 32) collapse to their flat averages a short distance ahead. The
+    // pebbled brown near road gives way to a smooth beige band at a fixed
+    // distance across the road, with a hard seam (also visible while stopped or
+    // driving, in every weather). 16x anisotropic filtering keeps the oblique
+    // road texture sharp, and a -2 mipmap LOD bias keeps the asphalt and detail
+    // noise mips in their textured levels into the distance (AYANEO Pocket FIT
+    // Elite, Adreno 830, Turnip WN-Turnip-1.19-b: locked 30 FPS, 32.7-33.5 ms,
+    // GPU 70-79% vs 77-79% without). Per-game configs still override both.
+    {0x534307D5, "anisotropic_override", int64_t(5),
+     "road mips flatten into a smooth beige band at distance without "
+     "anisotropic filtering"},
+    {0x534307D5, "gpu_texture_lod_bias", int64_t(-2),
+     "detail noise and asphalt mips flatten into a beige band a few metres "
+     "ahead"},
 };
 
 // Same path/priority as a per-game config file.
