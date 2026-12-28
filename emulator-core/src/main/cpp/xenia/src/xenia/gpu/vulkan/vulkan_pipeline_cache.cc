@@ -3874,6 +3874,7 @@ bool VulkanPipelineCache::EnsurePipelineCreated(
   {
     using DSM = SpirvShaderTranslator::Modification::DepthStencilMode;
     bool ps_writes_f24 = false;
+    bool ps_applies_polygon_offset = false;
     bool draw_samples_as_pixels = false;
     bool ps_writes_depth = false;
     if (creation_arguments.pixel_shader) {
@@ -3884,6 +3885,9 @@ bool VulkanPipelineCache::EnsurePipelineCreated(
                       dsm == DSM::kFloat24TruncatingPolygonOffset ||
                       dsm == DSM::kFloat24Rounding ||
                       dsm == DSM::kFloat24RoundingPolygonOffset;
+      ps_applies_polygon_offset = dsm == DSM::kPolygonOffset ||
+                                  dsm == DSM::kFloat24TruncatingPolygonOffset ||
+                                  dsm == DSM::kFloat24RoundingPolygonOffset;
       draw_samples_as_pixels =
           !render_target_cache_.IsDrawResolutionScaled() &&
           ps_mod.pixel.resolution_scale_native;
@@ -3902,15 +3906,16 @@ bool VulkanPipelineCache::EnsurePipelineCreated(
         creation_arguments.pixel_shader != nullptr
             ? cvars::vulkan_float24_ps_sample_shading
             : cvars::vulkan_float24_substitute_sample_shading;
-    if (float24_sample_shading_allowed &&
+    // Must match SpirvShaderTranslator::IsSampleRate.
+    if ((float24_sample_shading_allowed || ps_applies_polygon_offset) &&
         wave7_spirv::ShouldEnableSampleRateShading(
             edram_fragment_shader_interlock,
             host_msaa_samples != xenos::MsaaSamples::k1X,
             vulkan_device->properties().sampleRateShading,
             fragment_shader_override != VK_NULL_HANDLE,
-            creation_arguments.pixel_shader != nullptr, ps_writes_f24,
-            draw_samples_as_pixels, ps_writes_depth, is_float24_substitute_fs,
-            depth_state_needs_f24)) {
+            creation_arguments.pixel_shader != nullptr,
+            ps_writes_f24 || ps_applies_polygon_offset, draw_samples_as_pixels,
+            ps_writes_depth, is_float24_substitute_fs, depth_state_needs_f24)) {
       multisample_state.sampleShadingEnable = VK_TRUE;
       multisample_state.minSampleShading = 1.0f;
     }

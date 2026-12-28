@@ -1029,10 +1029,14 @@ class SpirvShaderTranslator : public ShaderTranslator {
   // needs its own depth value for intersections to be antialiased.
   // With it turned off, the depth of the center of the pixel is written to all
   // the covered samples.
+  // Shader polygon offset always needs it: the surface below has per-sample
+  // depth, so a biased pixel center loses the test on the samples closer to the
+  // camera once the depth slope within the pixel exceeds the separation.
   bool IsSampleRate() const {
     return is_pixel_shader() && !IsDrawSamplesAsPixels() &&
-           DSV_IsWritingFloat24Depth() && !current_shader().writes_depth() &&
-           IsFloat24SampleShadingAllowed();
+           !current_shader().writes_depth() &&
+           (DSV_IsApplyingPolygonOffset() ||
+            (DSV_IsWritingFloat24Depth() && IsFloat24SampleShadingAllowed()));
   }
   bool IsFloat24SampleShadingAllowed() const {
     return is_depth_only_fragment_shader_

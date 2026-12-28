@@ -384,6 +384,8 @@ inline constexpr bool ShouldUseFloat24DepthOnlySubstitute(
 // shader (either a guest PS in kFloat24* mode that does not write oDepth and
 // is not drawing samples as pixels, or the float24_{truncate,round} substitute
 // depth-only fragment shader) and the draw's depth state requires float24.
+// Shader polygon offset replaces raster depth the same way, so its callers pass
+// it as ps_writes_float24 too.
 inline bool ShouldEnableSampleRateShading(
     bool edram_fragment_shader_interlock, bool host_msaa_multisampled,
     bool sample_rate_shading_supported, bool has_fragment_shader_override,
