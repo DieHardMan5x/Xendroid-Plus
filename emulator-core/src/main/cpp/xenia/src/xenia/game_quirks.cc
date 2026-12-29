@@ -634,6 +634,13 @@ static const Quirk kQuirks[] = {
      "prevents UE3 decal flicker and z-fighting"},
     {0x4D5307E8, "vulkan_async_skip_draws", false,
      "wait for new pipelines instead of dropping their draws (missing parts)"},
+    // Assassin's Creed II (Anvil): the fast occlusion query estimate makes
+    // geometry seen through the doorway (window frames, floor, columns) and
+    // other objects flicker between drawn and missing every frame, and lens
+    // flares show through walls; wait for the real sample counts instead
+    // (xenia-canary game-compatibility #64).
+    {0x5553083B, "occlusion_query", "strict",
+     "geometry flickers as fast occlusion query estimates arrive a frame late"},
     // Peter Jackson's King Kong: inline APC delivery inside synchronous file
     // reads deadlocks the audio/streaming worker.
     {0x555307D3, "file_read_no_apc_inline", true,
