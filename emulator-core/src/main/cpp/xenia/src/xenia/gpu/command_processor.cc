@@ -2215,9 +2215,15 @@ void CommandProcessor::WorkerThreadMain() {
       do {
         // If we spin around too much, revert to a "low-power" state.
         if (loop_count > cvars::gpu_stall_spin_iterations) {
-          constexpr int wait_time_ms = 2;
-          xe::threading::Wait(write_ptr_index_event_.get(), true,
-                              std::chrono::milliseconds(wait_time_ms));
+          if (IsStrictZpdPollNeeded()) {
+            // The guest may be waiting for the report, so it needs to be written
+            // as soon as the GPU is done with it.
+            xe::threading::NanoSleep(kStrictZPDIdlePollIntervalNs);
+          } else {
+            constexpr int wait_time_ms = 2;
+            xe::threading::Wait(write_ptr_index_event_.get(), true,
+                                std::chrono::milliseconds(wait_time_ms));
+          }
         } else {
           xe::threading::MaybeYield();
         }
@@ -4049,7 +4055,10 @@ void CommandProcessor::ArmStrictZpdPendingRetire(ReportHandle report_handle,
   zpd_pending_retire_stalls_ = 0;
   zpd_pending_retire_start_ms_ = Clock::QueryHostUptimeMillis();
 
-  const bool callback_ok = EnsureStrictZpdReadWatchRegistered();
+  // The read watch is for awaiting the GPU only when the guest needs the report.
+  // With polling, the report is written without awaiting the GPU at all.
+  const bool callback_ok = !IsStrictZpdRetiredByPolling() &&
+                           EnsureStrictZpdReadWatchRegistered();
   const StrictZpdArmPlan plan = zpd_strict_watch_.PrepareArm(
       report_record_base,
       static_cast<uint32_t>(sizeof(xenos::xe_gpu_depth_sample_counts)),
@@ -4101,6 +4110,10 @@ void CommandProcessor::PumpPendingRetireIfDemanded() {
   if (zpd_pending_retire_handle_ == kInvalidReportHandle) {
     return;
   }
+  if (IsStrictZpdRetiredByPolling()) {
+    PollCompletedSubmission();
+    return;
+  }
   const StrictZpdRetireReason reason =
       zpd_strict_watch_.EvaluateActiveRetire(/*has_pending_retire=*/true);
   if (reason != StrictZpdRetireReason::kDefer) {
@@ -4120,8 +4133,9 @@ void CommandProcessor::PollStrictZpdPendingRetireOnWait(
     return;
   }
 
+  const bool retired_by_polling = IsStrictZpdRetiredByPolling();
   StrictZpdRetireReason reason = StrictZpdRetireReason::kDefer;
-  if (!force_poll_completion) {
+  if (!force_poll_completion && !retired_by_polling) {
     reason = zpd_strict_watch_.EvaluateIdleRetire(
         /*has_pending_retire=*/true, FrameStatsNow(),
         /*same_slot_reuse=*/false);
@@ -4135,6 +4149,14 @@ void CommandProcessor::PollStrictZpdPendingRetireOnWait(
 
   if (zpd_pending_retire_handle_ == kInvalidReportHandle) {
     zpd_strict_watch_.ResetIdleTimer();
+    return;
+  }
+
+  if (retired_by_polling) {
+    if (Clock::QueryHostUptimeMillis() - zpd_pending_retire_start_ms_ >=
+        kStrictZPDPollBackstopMs) {
+      PumpPendingRetire();
+    }
     return;
   }
 

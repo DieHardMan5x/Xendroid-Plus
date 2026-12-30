@@ -107,6 +107,13 @@ struct ResolveRange {
 constexpr uint32_t kStrictZPDRetireMaxStalls = 16;
 // Millisecond deadline for strict ZPD retire.
 constexpr uint64_t kStrictZPDRetireDeadlineMs = 2;
+// Where polling the GPU progress doesn't wait for the GPU, strict ZPD reports
+// are retired by polling alone. Awaiting the submission is only a backstop there
+// (for a lost device, for instance), for a report pending for this long.
+constexpr uint64_t kStrictZPDPollBackstopMs = 100;
+// How often the GPU progress is polled for strict ZPD reports with no commands
+// to execute.
+constexpr int64_t kStrictZPDIdlePollIntervalNs = 100'000;
 
 // Cap for the fast-mode cached delta map.  Games reuse a small set of report
 // addresses so this should never be hit, but prevents unbounded growth if a
@@ -755,6 +762,9 @@ class CommandProcessor {
   virtual void ReturnFromWait();
 
   virtual void PollCompletedSubmission() {}
+  // Whether strict ZPD reports are retired by PollCompletedSubmission alone,
+  // which must not wait for the GPU then.
+  virtual bool IsStrictZpdRetiredByPolling() const { return false; }
 
   // Used by strict ZPD to distinguish normal in flight latency from a
   // genuinely stuck report.
@@ -1002,6 +1012,11 @@ class CommandProcessor {
   void PollStrictZpdPendingRetireOnWait(bool always_poll_viz, bool allow_rearm,
                                         bool force_poll_completion = true);
   void ResetStrictZpdIdleTimer() { zpd_strict_watch_.ResetIdleTimer(); }
+  // Whether there's a strict ZPD report to poll the GPU progress for.
+  bool IsStrictZpdPollNeeded() const {
+    return zpd_pending_retire_handle_ != kInvalidReportHandle &&
+           IsStrictZpdRetiredByPolling();
+  }
   static void ZpdStrictReadCallbackThunk(void* context_ptr,
                                          uint32_t physical_address_start,
                                          uint32_t length);

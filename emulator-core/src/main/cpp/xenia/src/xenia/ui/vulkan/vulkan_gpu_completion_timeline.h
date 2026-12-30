@@ -225,6 +225,22 @@ class VulkanGPUCompletionTimeline : public GPUCompletionTimeline {
     return bounded_collection_.load(std::memory_order_relaxed);
   }
 
+  // Turnip on the kgsl kernel interface waits for a pending fence even in
+  // vkGetFenceStatus. With completion events, every submission sets a VkEvent
+  // as its last command, and PollPendingFences doesn't query the fence of a
+  // submission before its event is set, so it doesn't wait for the GPU.
+  void SetCompletionEventsEnabled(bool enabled) {
+    completion_events_enabled_.store(enabled, std::memory_order_relaxed);
+  }
+  bool completion_events_enabled() const {
+    return completion_events_enabled_.load(std::memory_order_relaxed);
+  }
+  // Records setting the completion event of the submission at the end of its
+  // command buffer, outside a render pass. Does nothing if the events are
+  // disabled or can't be created - polling the submission may wait then.
+  void CmdSetCompletionEvent(VkCommandBuffer command_buffer,
+                             uint64_t submission_index);
+
   // Driver fence status polls and waits done by this timeline, and the time
   // spent in them, since the previous call.
   struct DriverWaitStats {
@@ -269,6 +285,15 @@ class VulkanGPUCompletionTimeline : public GPUCompletionTimeline {
   // <Submission index, fence>, in submission index order.
   std::deque<std::pair<uint64_t, VkFence>> pending_submission_fences_;
 
+  // Moves the events of the submissions up to `completed_submission` to the
+  // free ones. Call with timeline_mutex_ held, after their fences are signaled.
+  void ReclaimCompletionEventsLocked(uint64_t completed_submission);
+
+  std::atomic<bool> completion_events_enabled_{false};
+  std::vector<VkEvent> free_completion_events_;
+  // <Submission index, event>, in submission index order. Not all submissions
+  // have one.
+  std::deque<std::pair<uint64_t, VkEvent>> pending_completion_events_;
 #ifndef NDEBUG
   size_t fences_acquired_ = 0;
 #endif

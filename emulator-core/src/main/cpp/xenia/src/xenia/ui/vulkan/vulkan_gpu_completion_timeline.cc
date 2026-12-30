@@ -69,6 +69,55 @@ VulkanGPUCompletionTimeline::~VulkanGPUCompletionTimeline() {
                                                free_fences_.back(), nullptr);
     free_fences_.pop_back();
   }
+
+  ReclaimCompletionEventsLocked(UINT64_MAX);
+  for (VkEvent event : free_completion_events_) {
+    vulkan_device_->functions().vkDestroyEvent(vulkan_device_->device(), event,
+                                               nullptr);
+  }
+}
+
+void VulkanGPUCompletionTimeline::CmdSetCompletionEvent(
+    const VkCommandBuffer command_buffer, const uint64_t submission_index) {
+  if (!completion_events_enabled()) {
+    return;
+  }
+  const VulkanDevice::Functions& dfn = vulkan_device_->functions();
+  const VkDevice device = vulkan_device_->device();
+  VkEvent event = VK_NULL_HANDLE;
+  {
+    std::lock_guard<std::mutex> lock(timeline_mutex_);
+    if (!free_completion_events_.empty()) {
+      event = free_completion_events_.back();
+      free_completion_events_.pop_back();
+    }
+  }
+  if (event != VK_NULL_HANDLE) {
+    if (dfn.vkResetEvent(device, event) != VK_SUCCESS) {
+      dfn.vkDestroyEvent(device, event, nullptr);
+      event = VK_NULL_HANDLE;
+    }
+  }
+  if (event == VK_NULL_HANDLE) {
+    const VkEventCreateInfo event_create_info = {
+        VK_STRUCTURE_TYPE_EVENT_CREATE_INFO};
+    if (dfn.vkCreateEvent(device, &event_create_info, nullptr, &event) !=
+        VK_SUCCESS) {
+      return;
+    }
+  }
+  dfn.vkCmdSetEvent(command_buffer, event, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
+  std::lock_guard<std::mutex> lock(timeline_mutex_);
+  pending_completion_events_.emplace_back(submission_index, event);
+}
+
+void VulkanGPUCompletionTimeline::ReclaimCompletionEventsLocked(
+    const uint64_t completed_submission) {
+  while (!pending_completion_events_.empty() &&
+         pending_completion_events_.front().first <= completed_submission) {
+    free_completion_events_.push_back(pending_completion_events_.front().second);
+    pending_completion_events_.pop_front();
+  }
 }
 
 std::optional<VulkanGPUCompletionTimeline::FenceAcquisition>
@@ -349,6 +398,7 @@ void VulkanGPUCompletionTimeline::PollPendingFences(
   // can concurrently enqueue new submissions without contention.
   constexpr size_t kPollBatchSize = 16;
   std::pair<uint64_t, VkFence> batch[kPollBatchSize];
+  VkEvent batch_events[kPollBatchSize];
 
   for (;;) {
     size_t batch_count = 0;
@@ -360,7 +410,21 @@ void VulkanGPUCompletionTimeline::PollPendingFences(
         if (entry.first > last_submission || batch_count >= kPollBatchSize) {
           break;
         }
+        batch_events[batch_count] = VK_NULL_HANDLE;
         batch[batch_count++] = entry;
+      }
+      size_t event_batch_index = 0;
+      for (const auto& entry : pending_completion_events_) {
+        while (event_batch_index < batch_count &&
+               batch[event_batch_index].first < entry.first) {
+          ++event_batch_index;
+        }
+        if (event_batch_index >= batch_count) {
+          break;
+        }
+        if (batch[event_batch_index].first == entry.first) {
+          batch_events[event_batch_index] = entry.second;
+        }
       }
     }
     if (batch_count == 0) {
@@ -371,6 +435,13 @@ void VulkanGPUCompletionTimeline::PollPendingFences(
     uint64_t highest_completed = 0;
     bool stopped = false;
     for (size_t i = 0; i < batch_count; ++i) {
+      if (batch_events[i] != VK_NULL_HANDLE &&
+          vulkan_device_->functions().vkGetEventStatus(
+              vulkan_device_->device(), batch_events[i]) == VK_EVENT_RESET) {
+        // The GPU is still executing the submission.
+        stopped = true;
+        break;
+      }
       const uint64_t poll_begin_ns = TimelineNowNs();
       const VkResult fence_status = vulkan_device_->functions().vkGetFenceStatus(
           vulkan_device_->device(), batch[i].second);
@@ -408,6 +479,7 @@ void VulkanGPUCompletionTimeline::PollPendingFences(
           free_fences_.push_back(pending_submission_fences_.front().second);
           pending_submission_fences_.pop_front();
         }
+        ReclaimCompletionEventsLocked(highest_completed);
       }
       SetCompletedSubmission(highest_completed);
       completed_submission_cached_.store(highest_completed,
@@ -483,6 +555,7 @@ void VulkanGPUCompletionTimeline::AwaitSubmissionImpl(
         free_fences_.push_back(pending_submission_fences_.front().second);
         pending_submission_fences_.pop_front();
       }
+      ReclaimCompletionEventsLocked(target_submission);
     }
   }
 

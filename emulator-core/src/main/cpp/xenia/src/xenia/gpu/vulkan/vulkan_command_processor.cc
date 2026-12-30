@@ -434,6 +434,15 @@ DEFINE_int32(
     "GPU");
 
 DEFINE_int32(
+    vulkan_strict_zpd_submission_draws, 100,
+    "While a game uses occlusion queries with occlusion_query = \"strict\", submit "
+    "to the GPU at the first render pass boundary after this many draws: the game "
+    "waits for the results, so the GPU has to get to them early. 0 - only submit "
+    "like without the queries. Turnip only. Assassin's Creed II: 26-28 -> 53 fps "
+    "with 100 (AYANEO Pocket FIT Elite, Adreno 830).",
+    "GPU");
+
+DEFINE_int32(
     vulkan_early_submit_fence_poll, -1,
     "Whether to query the fences before a full queue keeps the submission being "
     "recorded from being ended early for a GPU about to run out of work: 0 - "
@@ -1712,7 +1721,10 @@ void VulkanCommandProcessor::PrepareForWait() {
   if (flush_action.close_open_submission) {
     EndSubmission(false);
   }
-  if (flush_action.drain_submit_worker && !device_lost_) {
+  // With polling alone, the submission is noticed once it's completed without
+  // waiting for the Submit Worker, and new guest commands are executed sooner.
+  if (flush_action.drain_submit_worker && !device_lost_ &&
+      !IsStrictZpdRetiredByPolling()) {
     DrainSubmitWorker();
   }
   if (flush_action.poll_completion && !device_lost_) {
@@ -11080,7 +11092,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
     if (ShouldSubmitAtDrawLimit(GetEarlySubmitInput(submission_draws))) {
       EndSubmission(false);
     }
-  } else {
+  } else if (!EndSubmissionForStrictZPD()) {
     EndSubmissionIfGpuStarved();
   }
   MaybeSplitSubmissionForRenderPasses();
@@ -11143,6 +11155,31 @@ bool VulkanCommandProcessor::FlushPendingEarlySubmitIfSafe() {
   return true;
 }
 
+bool VulkanCommandProcessor::EndSubmissionForStrictZPD() {
+  // The guest waits for the results of strict queries, so its frame takes as
+  // long as the GPU needs to get to them. Only for Turnip on kgsl (the only
+  // driver with completion events), where it was measured.
+  if (cvars::vulkan_strict_zpd_submission_draws <= 0 ||
+      draws_since_submission_ <
+          uint32_t(cvars::vulkan_strict_zpd_submission_draws) ||
+      !completion_timeline_.completion_events_enabled() ||
+      frame_current_ - strict_zpd_last_query_frame_ > 1) {
+    return false;
+  }
+  switch (EvaluateStrictZpdSubmit(GetEarlySubmitInput(
+      uint32_t(cvars::vulkan_strict_zpd_submission_draws)))) {
+    case EarlySubmitDecision::kSuppress:
+      return false;
+    case EarlySubmitDecision::kArmPending:
+      early_submit_pending_ = true;
+      break;
+    case EarlySubmitDecision::kSubmitNow:
+      EndSubmission(false);
+      break;
+  }
+  return true;
+}
+
 void VulkanCommandProcessor::EndSubmissionIfGpuStarved() {
   // After every draw, so with as little as possible for most of them.
   if (draws_since_submission_ < kEarlySubmitMinDraws ||
@@ -11154,7 +11191,9 @@ void VulkanCommandProcessor::EndSubmissionIfGpuStarved() {
   if (ShouldPollForEarlySubmit(
           input,
           IsEarlySubmitPollAllowed(cvars::vulkan_early_submit_fence_poll,
-                                   is_fence_status_query_blocking_))) {
+                                   is_fence_status_query_blocking_ &&
+                                       !completion_timeline_
+                                            .completion_events_enabled()))) {
     // The GPU starves when only the newest submission may be unfinished. The
     // newer fences have no say in it, and querying them could wait for the
     // whole queue.
@@ -12781,6 +12820,9 @@ bool VulkanCommandProcessor::CloseZPDQuery(ReportHandle report_handle,
   resolve.uses_fsi_counter = zpd_active_query_is_fsi_;
   resolve.report_handle = report_handle;
   zpd_resolves_in_flight_.push_back(resolve);
+  if (GetZPDMode() == ZPDMode::kStrict && !IsVIZReportHandle(report_handle)) {
+    strict_zpd_last_query_frame_ = frame_current_;
+  }
 
   out_submission = resolve.submission;
 
@@ -14398,6 +14440,9 @@ void VulkanCommandProcessor::ExecuteAndSubmitChunkOnWorker(
                              &fs_timestamp_barrier, 0, nullptr, 0, nullptr);
   }
 
+  completion_timeline_.CmdSetCompletionEvent(command_buffer.buffer,
+                                             submission_index);
+
   const VkResult end_result = dfn.vkEndCommandBuffer(command_buffer.buffer);
   if (end_result != VK_SUCCESS) {
     XELOGE("GPU Submit Worker: Failed to end a Vulkan command buffer ({})",
@@ -14469,6 +14514,9 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
       return false;
     }
   }
+
+  completion_timeline_.SetCompletionEventsEnabled(
+      is_fence_status_query_blocking_ && GetZPDMode() == ZPDMode::kStrict);
 
   bool is_closing_frame = is_swap && frame_open_;
 
@@ -14785,6 +14833,9 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
                                  VK_PIPELINE_STAGE_HOST_BIT, 0, 1,
                                  &fs_timestamp_barrier, 0, nullptr, 0, nullptr);
       }
+
+      completion_timeline_.CmdSetCompletionEvent(command_buffer.buffer,
+                                                 submission_index);
 
       if (dfn.vkEndCommandBuffer(command_buffer.buffer) != VK_SUCCESS) {
         XELOGE("Failed to end a Vulkan command buffer");

@@ -1368,6 +1368,9 @@ class VulkanCommandProcessor final : public CommandProcessor {
 
   void PrepareForWait() override;
   void PollCompletedSubmission() override;
+  bool IsStrictZpdRetiredByPolling() const override {
+    return completion_timeline_.completion_events_enabled();
+  }
   // The same without querying the fences of the submissions after the specified.
   void PollCompletedSubmissionUpTo(uint64_t last_submission);
 
@@ -2125,6 +2128,11 @@ class VulkanCommandProcessor final : public CommandProcessor {
   bool zpd_active_query_is_fsi_ = false;
   bool zpd_fsi_counter_index_force_update_ = true;
   std::deque<PendingQueryResolve> zpd_resolves_in_flight_;
+  // The last frame with a strict ZPD query, 0 if there was none.
+  uint64_t strict_zpd_last_query_frame_ = 0;
+  // Ends the submission, or arms ending it at the next render pass boundary, for
+  // the GPU to get to strict ZPD queries early. Returns whether it did either.
+  bool EndSubmissionForStrictZPD();
   // Fallback buffer for EDRAM descriptor binding 2.
   VkBuffer zpd_fsi_counter_sink_buffer_ = VK_NULL_HANDLE;
   VkDeviceMemory zpd_fsi_counter_sink_buffer_memory_ = VK_NULL_HANDLE;

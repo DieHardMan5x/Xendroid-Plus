@@ -180,6 +180,24 @@ KickedSecond PlayKickedSecond(bool is_mali_or_panvk, bool cpu_reads) {
   return second;
 }
 
+// vulkan_strict_zpd_submission_draws: the guest waits for the results of its
+// queries, so a full queue doesn't hold it back, but a pass isn't split for it.
+void TestStrictZpdSubmitWaitsForPassNotQueue() {
+  TbdrEarlySubmitInput in = ReadyInput(100u, 100u);
+  in.in_flight_submissions = 5u;
+  assert(EvaluateStrictZpdSubmit(in) == EarlySubmitDecision::kSubmitNow);
+  in.in_render_pass = true;
+  assert(EvaluateStrictZpdSubmit(in) == EarlySubmitDecision::kArmPending);
+
+  in.draws_since_submission = 99u;
+  assert(EvaluateStrictZpdSubmit(in) == EarlySubmitDecision::kSuppress);
+  in = ReadyInput(100u, 0u);
+  assert(EvaluateStrictZpdSubmit(in) == EarlySubmitDecision::kSuppress);
+  in = ReadyInput(100u, 100u);
+  in.scratch_buffer_used = true;
+  assert(EvaluateStrictZpdSubmit(in) == EarlySubmitDecision::kSuppress);
+}
+
 void TestPrimaryBufferEnd() {
   // Mali and PanVK: 30 a second here too, the rest waits for the next one.
   KickedSecond second = PlayKickedSecond(true, false);
@@ -476,6 +494,7 @@ int main() {
   TestAdaptiveThresholdFormula();
   TestWaitIsOwedToUnfinishedDraws();
   TestDrawLimitDependsOnNeitherQueueNorPass();
+  TestStrictZpdSubmitWaitsForPassNotQueue();
   TestPrimaryBufferEnd();
   TestFencesAreQueriedOnlyWhenTheQueueDecides();
   TestTbdrPassBoundaryGateAndRateCap();

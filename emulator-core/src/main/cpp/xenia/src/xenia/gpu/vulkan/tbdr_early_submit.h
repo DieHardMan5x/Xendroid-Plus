@@ -202,6 +202,18 @@ inline bool ShouldSubmitAtDrawLimit(const TbdrEarlySubmitInput& in) {
          CanSubmitMidFrame(in);
 }
 
+// How to end the submission that has `threshold_draws` draws or more so the GPU
+// gets to its strict ZPD queries early. The guest is waiting for them, so it
+// doesn't matter how much the GPU still has to do.
+inline EarlySubmitDecision EvaluateStrictZpdSubmit(
+    const TbdrEarlySubmitInput& in) {
+  if (!ShouldSubmitAtDrawLimit(in)) {
+    return EarlySubmitDecision::kSuppress;
+  }
+  return in.in_render_pass ? EarlySubmitDecision::kArmPending
+                           : EarlySubmitDecision::kSubmitNow;
+}
+
 // Whether to end the submission at the end of a primary buffer. What the
 // guest's CPU gets from it can't wait for the next one: the ring may stay empty
 // until the CPU has it. The rest can, and does on Mali and PanVK.
