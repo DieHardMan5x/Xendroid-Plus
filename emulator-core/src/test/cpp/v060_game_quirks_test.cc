@@ -110,6 +110,7 @@ int g_failures = 0;
   } while (0)
 
 constexpr uint32_t kBattlefield3 = 0x45410950;
+constexpr uint32_t kBattlefield4 = 0x454109BA;
 constexpr uint32_t kBattlefield2ModernCombat = 0x454107DB;
 constexpr uint32_t kFable2 = 0x4D5307F1;
 constexpr uint32_t kCallOfDutyWorldAtWar = 0x4156081C;
@@ -212,6 +213,15 @@ void TestBattlefield3(Launcher& launcher) {
   CHECK_EQ(cvars::force_depth_clamp, true);
 }
 
+void TestBattlefield4(Launcher& launcher) {
+  launcher.Launch(kBattlefield4);
+  CHECK_EQ(cvars::memexport_enable, true);
+
+  launcher.SaveForTitle(kBattlefield4, "[GPU]\nmemexport_enable = false\n");
+  launcher.Launch(kBattlefield4);
+  CHECK_EQ(cvars::memexport_enable, false);
+}
+
 // Near and far clipping were off in World at War, by the ID of another game.
 void TestDepthClamp(Launcher& launcher) {
   for (uint32_t spider_man : {kSpiderManWebOfShadows,
@@ -261,6 +271,7 @@ int main(int argc, char** argv) {
     Launcher launcher;
     TestDepthClamp(launcher);
     TestBattlefield3(launcher);
+    TestBattlefield4(launcher);
     TestFable2(launcher);
   }
   if (g_failures) {
