@@ -1,0 +1,22 @@
+title_name = "Battlefield 3"
+title_id = "45410950"
+hash = "0CCFC5453F640FCC" # BF.Main.xex, campaign disc 511536A8
+
+[[patch]]
+    name = "Fix render-job reuse during campaign loads"
+    desc = "Wait for the previous GPU fence before clearing the render job's completion flags. This lets the worker release the active command buffer slot while the next job waits to reuse it."
+    category = "fix"
+    is_enabled = true
+
+    [[patch.be32]]
+        address = 0x82FD6630 # Do not clear the flags before waiting on the prior fence.
+        value = 0x60000000
+    [[patch.be32]]
+        address = 0x82FD6690 # stw r30,104(r31): clear the flags once the prior fence has retired.
+        value = 0x93DF0068
+    [[patch.be32]]
+        address = 0x82FD66A0 # addi r8,r31,16: keep the caller-block copy destination.
+        value = 0x391F0010
+    [[patch.be32]]
+        address = 0x82FD66F8 # addi r11,r31,16: keep the fallback block's copy source.
+        value = 0x397F0010

@@ -521,11 +521,6 @@ static const Quirk kQuirks[] = {
     // 2394, #268, 2026-12-19).
     {0x45410950, "memexport_enable", true,
      "its loading waits for what the GPU writes with memory export"},
-    // On Vulkan's host-mapped fallback, a new campaign can stall after the
-    // Semper Fidelis loading screen when memory export readbacks are deferred.
-    // Make each draw's exported data visible as soon as the draw completes.
-    {0x45410950, "memexport_readback_deferred", false,
-     "deferred memory export readback can stall a new campaign"},
     // Forza Motorsport 4 resolves its car shadow's 16-bit fixed depth moments
     // as signed integers with an exponent bias of +10 and samples them as
     // integers times 2^-15 (num_format integer, exponent adjust -15). Packed
