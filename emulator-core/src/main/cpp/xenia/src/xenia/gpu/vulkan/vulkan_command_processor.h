@@ -3240,6 +3240,14 @@ class VulkanCommandProcessor final : public CommandProcessor {
 
   // Temporary storage for memexport stream constants used in the draw.
   std::vector<draw_util::MemExportRange> memexport_ranges_;
+  // memexport_enable_on_cpu_read: the ranges (address to largest size) exported
+  // to with memexport_enable off, and a bit per 4 KB page of them for the read
+  // callback, which runs on guest threads. Done once the CPU has read one.
+  std::unordered_map<uint32_t, uint32_t> unseen_memexport_ranges_;
+  std::unique_ptr<std::atomic<uint64_t>[]> memexport_watched_pages_;
+  // The page the CPU was seen reading, or UINT32_MAX.
+  std::atomic<uint32_t> memexport_cpu_read_address_{UINT32_MAX};
+  bool memexport_cpu_read_handled_ = false;
 
   // Vertex shaders with memory export translated to compute shaders
   // (kMemExportCompute) for GPUs without vertexPipelineStoresAndAtomics, plus
@@ -3342,6 +3350,12 @@ class VulkanCommandProcessor final : public CommandProcessor {
   // memory, and the command processor running out of commands, await the GPU
   // - command_processor_memexport.inc).
   void ApplyCompletedMemexportReadbacks(uint64_t completed_submission);
+  // memexport_enable_on_cpu_read: once the CPU has read a page exported to with
+  // memexport_enable off, turns it on for the title and writes the output so far
+  // to guest memory. Only between draws, as it awaits the GPU.
+  bool EnableMemexportAfterCpuRead();
+  // Read-watches the ranges the current draw exported to.
+  void WatchMemexportForCpuReads();
   // Byte-wise: the bytes of a range that differ between the snapshot taken
   // before an export and the GPU's copy after it, to guest memory. False if
   // the GPU's copy could not be read.

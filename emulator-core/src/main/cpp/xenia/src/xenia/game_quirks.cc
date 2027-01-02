@@ -819,6 +819,11 @@ void RecordUserGameConfigOverride(const char* cvar_name) {
   UserGameConfigKeys().insert(cvar_name);
 }
 
+bool IsUserGameConfigKey(const char* cvar_name) {
+  std::lock_guard<std::mutex> lock(QuirkStateMutex());
+  return UserGameConfigKeys().count(cvar_name) > 0;
+}
+
 size_t ApplyDeferredHostQuirks() {
   uint32_t title_id = 0;
   std::unordered_set<std::string> user_keys;

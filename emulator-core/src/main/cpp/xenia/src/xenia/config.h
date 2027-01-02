@@ -31,6 +31,10 @@ std::filesystem::path GetBundledDataPath(const std::string& subdirectory);
 // Extract title_id from a game file and load its config overrides.
 // Returns the title_id if successful, 0 otherwise.
 uint32_t LoadGameConfigForFile(const std::filesystem::path& game_path);
+// Turns memexport_enable on for the running title and remembers it for its next
+// launches (config/<title_id>.memexport), unless it's already on or the title's
+// own config file sets it. Returns whether it turned it on.
+bool EnableMemexportForTitle();
 void SaveConfig();
 void SaveGameConfig(uint32_t title_id, const toml::table& config_table);
 void SaveGameConfigSetting(xe::Emulator* emulator, const char* section,

@@ -258,6 +258,15 @@ DEFINE_bool(
     "GPU");
 
 DEFINE_bool(
+    memexport_enable_on_cpu_read, true,
+    "With memexport_enable off, watch the memory that export writes for reads "
+    "by the CPU. The first one turns memexport_enable on for the title, writes "
+    "the output so far to guest memory, and is remembered for the title's next "
+    "launches. Titles that only consume their export output on the GPU keep the "
+    "faster path.",
+    "GPU");
+
+DEFINE_bool(
     memexport_await_fences, false,
     "Wait for the GPU to finish outstanding memory export before signalling a "
     "fence the guest reads, so exported data is in guest RAM by the time the "

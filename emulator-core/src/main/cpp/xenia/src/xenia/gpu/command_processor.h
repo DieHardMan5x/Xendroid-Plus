@@ -404,6 +404,10 @@ class CommandProcessor {
   void AwaitMemexportForCoherency(uint32_t base_bytes, uint32_t size_bytes) {}
   bool AwaitMemexportReadbacks(const char* reason) { return false; }
   bool MemexportReadbacksPending() const { return false; }
+  // Shadowed by backends that can tell that the guest CPU reads export output
+  // while memexport_enable is off, and turn it on then. Returns whether it just
+  // did.
+  bool EnableMemexportAfterCpuRead() { return false; }
 
   virtual void RestoreRegisters(uint32_t first_register,
                                 const uint32_t* register_values,

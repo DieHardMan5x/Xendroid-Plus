@@ -1399,6 +1399,11 @@ bool COMMAND_PROCESSOR::ExecutePacketType3_WAIT_REG_MEM(
                                                          : "register wait")) {
         continue;
       }
+      // The same for export output the CPU was found to read only now
+      // (memexport_enable_on_cpu_read).
+      if (COMMAND_PROCESSOR::EnableMemexportAfterCpuRead()) {
+        continue;
+      }
       if (COMMAND_PROCESSOR::has_held_guest_signals()) {
         size_t held_before = held_guest_signals_.size();
         COMMAND_PROCESSOR::SubmitHeldSignals();

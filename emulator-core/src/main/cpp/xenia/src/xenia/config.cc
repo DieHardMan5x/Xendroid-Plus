@@ -44,6 +44,8 @@ DEFINE_uint32(
     "seamless updates if default value of any option is changed.",
     "Config");
 
+DECLARE_bool(memexport_enable);
+
 namespace config {
 std::string config_name = "xenia-edge.config.toml";
 std::filesystem::path config_folder;
@@ -68,6 +70,47 @@ std::filesystem::path GetBundledDataPath(const std::string& subdirectory) {
 // happens routinely on Adreno/Turnip. The in-app editor is the only intended writer
 // of the config files; the emulator process only reads them at boot.
 bool game_config_loaded = false;
+
+// The title whose config LoadGameConfigForFile applied last.
+static uint32_t loaded_title_id = 0;
+
+// Present for a title whose CPU was seen reading memory export output
+// (memexport_enable_on_cpu_read).
+static std::filesystem::path GetMemexportMarkerPath(uint32_t title_id) {
+  return config_folder / "config" / fmt::format("{:08X}.memexport", title_id);
+}
+
+static bool ApplyLearnedMemexport() {
+  if (!cvar::ConfigVars) {
+    return false;
+  }
+  auto it = cvar::ConfigVars->find("memexport_enable");
+  if (it == cvar::ConfigVars->end()) {
+    return false;
+  }
+  toml::value<bool> value{true};
+  static_cast<cvar::IConfigVar*>(it->second)->LoadGameConfigValue(&value);
+  game_config_loaded = true;
+  return true;
+}
+
+bool EnableMemexportForTitle() {
+  if (cvars::memexport_enable || !loaded_title_id ||
+      xe::game_quirks::IsUserGameConfigKey("memexport_enable") ||
+      !ApplyLearnedMemexport()) {
+    return false;
+  }
+  const auto marker_path = GetMemexportMarkerPath(loaded_title_id);
+  std::error_code error;
+  std::filesystem::create_directories(marker_path.parent_path(), error);
+  std::ofstream marker(marker_path);
+  marker << "memexport_enable: the title's CPU reads memory export output. "
+            "Delete this file to forget it.\n";
+  if (!marker) {
+    XELOGW("Could not write {}", xe::path_to_utf8(marker_path));
+  }
+  return true;
+}
 
 bool sortCvar(cvar::IConfigVar* a, cvar::IConfigVar* b) {
   if (a->category() < b->category()) {
@@ -328,6 +371,13 @@ uint32_t LoadGameConfigForFile(const std::filesystem::path& game_path) {
   // Per-title quirks at game-config priority; the file below wins per key.
   if (xe::game_quirks::Apply(title_id) > 0) {
     game_config_loaded = true;
+  }
+  loaded_title_id = title_id;
+  std::error_code marker_error;
+  if (std::filesystem::exists(GetMemexportMarkerPath(title_id), marker_error) &&
+      ApplyLearnedMemexport()) {
+    XELOGI("memexport_enable on for {:08X}: its CPU reads export output",
+           title_id);
   }
 
   if (!std::filesystem::exists(game_config_path)) {

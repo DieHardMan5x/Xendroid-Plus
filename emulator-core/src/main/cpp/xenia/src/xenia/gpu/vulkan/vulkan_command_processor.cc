@@ -53,6 +53,7 @@
 #include "xenia/base/profiling.h"
 #include "xenia/base/threading.h"
 #include "xenia/base/xxhash.h"
+#include "xenia/config.h"
 #include "xenia/cpu/cpu_flags.h"
 #include "xenia/gpu/draw_util.h"
 #include "xenia/gpu/fixed16_remap_blend.h"
@@ -1932,6 +1933,8 @@ bool VulkanCommandProcessor::SetupContext() {
 
   // Read-watch consumption tracking for resolves.
   InitResolveReadWatch();
+  memexport_watched_pages_ = std::make_unique<std::atomic<uint64_t>[]>(
+      (SharedMemory::kBufferSize >> 12) / 64);
   resolve_read_callback_ = memory_->RegisterPhysicalMemoryReadCallback(
       ResolveReadCallbackThunk, this);
 
@@ -3507,6 +3510,10 @@ void VulkanCommandProcessor::ShutdownContext() {
   StopSubmitWorker();
 
   ResetResolveReadWatch();
+  memexport_watched_pages_.reset();
+  unseen_memexport_ranges_.clear();
+  memexport_cpu_read_address_.store(UINT32_MAX, std::memory_order_relaxed);
+  memexport_cpu_read_handled_ = false;
   pending_uma_readbacks_.Clear();
   uma_readback_last_write_.clear();
   uma_readback_last_copied_.clear();
@@ -8370,6 +8377,113 @@ void VulkanCommandProcessor::ApplyCompletedMemexportReadbacks(
   memexport_readbacks_pending_ = false;
 }
 
+void VulkanCommandProcessor::WatchMemexportForCpuReads() {
+  if (memexport_ranges_.empty() || cvars::memexport_enable ||
+      memexport_cpu_read_handled_ || !cvars::memexport_enable_on_cpu_read ||
+      !memexport_watched_pages_) {
+    return;
+  }
+  // Ring buffers come back to the same addresses; bounded for titles that
+  // don't, where the old ranges matter least.
+  if (unseen_memexport_ranges_.size() >= 4096) {
+    unseen_memexport_ranges_.clear();
+  }
+  for (const draw_util::MemExportRange& range : memexport_ranges_) {
+    const uint32_t address = range.base_address_dwords << 2;
+    const uint32_t size = range.size_bytes;
+    if (!size || uint64_t(address) + size > SharedMemory::kBufferSize) {
+      continue;
+    }
+    uint32_t& largest_size = unseen_memexport_ranges_[address];
+    largest_size = std::max(largest_size, size);
+    // Only pages that are the export's as a whole: a read of one it shares with
+    // other data may well be of that data.
+    const uint32_t page_first = (address + 4095) >> 12;
+    const uint32_t page_end = (address + size) >> 12;
+    if (page_first >= page_end) {
+      continue;
+    }
+    const uint32_t watch_address = page_first << 12;
+    const uint32_t watch_size = (page_end - page_first) << 12;
+    // A CPU write removes the watch, so the next export puts it back.
+    if (memory_->ArePhysicalPagesReadWatched(watch_address, watch_size) ||
+        !IsResolveDestinationResident(watch_address, watch_size)) {
+      continue;
+    }
+    for (uint32_t page = page_first; page < page_end; ++page) {
+      memexport_watched_pages_[page >> 6].fetch_or(uint64_t(1) << (page & 63),
+                                                   std::memory_order_relaxed);
+    }
+    memory_->EnablePhysicalMemoryAccessCallbacks(watch_address, watch_size,
+                                                 false, true);
+  }
+}
+
+bool VulkanCommandProcessor::EnableMemexportAfterCpuRead() {
+  const uint32_t read_address =
+      memexport_cpu_read_address_.load(std::memory_order_relaxed);
+  if (read_address == UINT32_MAX || memexport_cpu_read_handled_) {
+    return false;
+  }
+  memexport_cpu_read_handled_ = true;
+  // False where the title's own config file keeps it off.
+  if (!config::EnableMemexportForTitle()) {
+    return false;
+  }
+  uint32_t export_address = 0, export_size = 0;
+  for (const auto& [address, size] : unseen_memexport_ranges_) {
+    if (read_address >= address && read_address - address < size) {
+      export_address = address;
+      export_size = size;
+      break;
+    }
+  }
+  XELOGI(
+      "CommandProcessor: the CPU reads memory export output (0x{:08X}, export "
+      "0x{:08X}+0x{:X}) - memexport_enable on for this title",
+      read_address, export_address, export_size);
+  // With zero-copy the output is in guest memory as soon as the GPU is done.
+  const bool copy =
+      !shared_memory_->is_zero_copy() && shared_memory_->IsHostMapped();
+  if (copy) {
+    if (!BeginSubmission(false)) {
+      return false;
+    }
+    PushBufferMemoryBarrier(
+        shared_memory_->buffer(), 0, VK_WHOLE_SIZE,
+        guest_shader_pipeline_stages_ | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT |
+            VK_PIPELINE_STAGE_TRANSFER_BIT,
+        VK_PIPELINE_STAGE_HOST_BIT,
+        VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
+        VK_ACCESS_HOST_READ_BIT, VK_QUEUE_FAMILY_IGNORED,
+        VK_QUEUE_FAMILY_IGNORED, false);
+    SubmitBarriers(true);
+  }
+  if (!AwaitAllQueueOperationsCompletion() || device_lost_) {
+    return false;
+  }
+  if (copy) {
+    // Only the pages the GPU wrote last: the CPU's writes since then win.
+    constexpr uint32_t kPageBytes = 4096;
+    for (const auto& [address, size] : unseen_memexport_ranges_) {
+      const uint32_t end = address + size;
+      for (uint32_t pos = address; pos < end;) {
+        const uint32_t length =
+            std::min(end, (pos + kPageBytes) & ~(kPageBytes - 1)) - pos;
+        if (shared_memory_->IsRangeGpuWritten(pos, length) &&
+            shared_memory_->ReadHostMapped(pos, length,
+                                           memory_->TranslatePhysical(pos))) {
+          shared_memory_->NoteGuestCopy(
+              pos, length, SharedMemory::GuestCopySource::kMemexportReadback);
+        }
+        pos += length;
+      }
+    }
+  }
+  unseen_memexport_ranges_.clear();
+  return true;
+}
+
 bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
                                        uint32_t index_count,
                                        IndexBufferInfo* index_buffer_info,
@@ -8463,6 +8577,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
   const ui::vulkan::VulkanDevice::Properties& device_properties =
       GetVulkanDevice()->properties();
 
+  EnableMemexportAfterCpuRead();
   memexport_ranges_.clear();
 
   // Vertex shader analysis.
@@ -10998,6 +11113,8 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
                                       memexport_range.size_bytes,
                                       !route_to_host, memexport_readback);
   }
+  // After the ranges are marked written, which write-watches them.
+  WatchMemexportForCpuReads();
   if (!memexport_ranges_.empty() &&
       frame_current_ < uint64_t(std::max(cvars::resolve_log_frames, 0))) {
     LogMemexportDraw(*vertex_shader, pixel_shader, index_count,
@@ -11377,8 +11494,23 @@ bool VulkanCommandProcessor::EnsureMemexportRangeInDeviceBuffer(
 void VulkanCommandProcessor::ResolveReadCallbackThunk(void* context,
                                                       uint32_t physical_address,
                                                       uint32_t length) {
-  static_cast<VulkanCommandProcessor*>(context)->MarkResolvePagesRead(
-      physical_address, length);
+  auto* const command_processor = static_cast<VulkanCommandProcessor*>(context);
+  command_processor->MarkResolvePagesRead(physical_address, length);
+  const std::atomic<uint64_t>* const memexport_pages =
+      command_processor->memexport_watched_pages_.get();
+  if (memexport_pages && length) {
+    const uint32_t page_last = std::min(physical_address + (length - 1),
+                                        SharedMemory::kBufferSize - 1) >>
+                               12;
+    for (uint32_t page = physical_address >> 12; page <= page_last; ++page) {
+      if (memexport_pages[page >> 6].load(std::memory_order_relaxed) &
+          (uint64_t(1) << (page & 63))) {
+        command_processor->memexport_cpu_read_address_.store(
+            page << 12, std::memory_order_relaxed);
+        break;
+      }
+    }
+  }
 }
 
 void VulkanCommandProcessor::CopyUmaResolveToGuestRam(uint32_t address,

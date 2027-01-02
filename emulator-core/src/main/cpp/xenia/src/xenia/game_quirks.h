@@ -28,6 +28,9 @@ size_t Apply(uint32_t title_id);
 // will never override the user's per-game file.
 void RecordUserGameConfigOverride(const char* cvar_name);
 
+// Whether the active title's own config file sets `cvar_name`.
+bool IsUserGameConfigKey(const char* cvar_name);
+
 // Re-evaluates host-condition quirks for the active title once Vulkan driver
 // identity has been recorded, skipping any key set by the user's per-game
 // config file. Returns count applied.
