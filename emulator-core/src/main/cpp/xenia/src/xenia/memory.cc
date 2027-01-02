@@ -993,6 +993,12 @@ bool Memory::AccessViolationCallback(
     return MapUserPage(window_offset, true) && mapped();
   }
   uint32_t virtual_address = HostToGuestVirtual(host_address);
+#if !XE_PLATFORM_WIN32
+  if (virtual_address - kView7FBase < kView7FWatchSize) {
+    TriggerView7FWriteWatch(virtual_address - kView7FBase);
+    return true;
+  }
+#endif
   BaseHeap* heap = LookupHeap(virtual_address);
   // POSIX views read zero where nothing is committed, so the user mode views,
   // never protected, have nothing to report here.
@@ -1099,6 +1105,9 @@ void Memory::EnablePhysicalMemoryAccessCallbacks(
   heaps_.vE0000000.EnableAccessCallbacks(physical_address, length,
                                          enable_invalidation_notifications,
                                          enable_data_providers);
+  if (enable_invalidation_notifications) {
+    WatchView7FWrites(physical_address, length);
+  }
   // TODO(has207): read watches don't reach the user mode views.
   if (enable_invalidation_notifications && user_virtual_membase()) {
     WatchUserWrites(physical_address, length);
@@ -1692,6 +1701,50 @@ bool Memory::TriggerUserWriteWatch(uint32_t window_offset) {
                     kUserSmallPageSize, true);
   }
   return true;
+}
+
+void Memory::WatchView7FWrites(uint32_t physical_address, uint32_t length) {
+// The whole view is mapped read-write on POSIX, so the watch is the only thing
+// a write can fault on there.
+#if !XE_PLATFORM_WIN32
+  if (!length || physical_address >= kView7FWatchSize) {
+    return;
+  }
+  length = std::min(length, kView7FWatchSize - physical_address);
+  auto global_lock = global_critical_region_.Acquire();
+  const uint32_t page_last =
+      (physical_address + length - 1) / system_page_size_;
+  for (uint32_t page = physical_address / system_page_size_; page <= page_last;
+       ++page) {
+    uint64_t& word = view_7f_watched_[page / 64];
+    const uint64_t bit = uint64_t(1) << (page % 64);
+    if (word & bit) {
+      continue;
+    }
+    word |= bit;
+    xe::memory::Protect(views_.v7F000000 + size_t(page) * system_page_size_,
+                        system_page_size_, xe::memory::PageAccess::kReadOnly,
+                        nullptr);
+  }
+#endif
+}
+
+void Memory::TriggerView7FWriteWatch(uint32_t physical_address) {
+  const uint32_t page = physical_address / system_page_size_;
+  uint64_t& word = view_7f_watched_[page / 64];
+  const uint64_t bit = uint64_t(1) << (page % 64);
+  // Another thread may have taken the watch, and the write just runs again.
+  if (!(word & bit)) {
+    return;
+  }
+  word &= ~bit;
+  xe::memory::Protect(views_.v7F000000 + size_t(page) * system_page_size_,
+                      system_page_size_, xe::memory::PageAccess::kReadWrite,
+                      nullptr);
+  for (auto callback : physical_memory_invalidation_callbacks_) {
+    callback->first(callback->second, page * system_page_size_,
+                    system_page_size_, true);
+  }
 }
 
 void Memory::SetUserEntryChanged(uint8_t* entry) {

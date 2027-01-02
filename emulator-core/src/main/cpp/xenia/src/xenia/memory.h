@@ -1415,6 +1415,10 @@ class Memory {
   // Reports a write fault at |window_offset| on a watched page. Under the lock.
   // Returns whether the page was watched.
   bool TriggerUserWriteWatch(uint32_t window_offset);
+  // Write protects the range's pages in the 0x7F000000 view. Takes the lock.
+  void WatchView7FWrites(uint32_t physical_address, uint32_t length);
+  // Reports a write fault in that view. Under the lock.
+  void TriggerView7FWriteWatch(uint32_t physical_address);
   // Sets the changed bit of the guest's entry at |entry|.
   static void SetUserEntryChanged(uint8_t* entry);
   // Records whether |piece|, just mapped from the entry for |user_address|,
@@ -1549,6 +1553,13 @@ class Memory {
   // kept read-only so its first write can set the bit.
   std::vector<uint64_t> user_piece_unchanged_;
   bool user_write_watches_ = false;
+  // The 0x7F000000 view is one more alias of the start of physical memory. No
+  // heap owns it, so it has its own write watch, which stops below the GPU
+  // registers.
+  static constexpr uint32_t kView7FBase = 0x7F000000;
+  static constexpr uint32_t kView7FWatchSize = 0x00C80000;
+  // One bit per write protected system page of it, under the global lock.
+  std::array<uint64_t, kView7FWatchSize / 0x1000 / 64> view_7f_watched_ = {};
   std::atomic<UserFaultHook> user_fault_hook_{nullptr};
 
   std::unique_ptr<cpu::MMIOHandler> mmio_handler_;
