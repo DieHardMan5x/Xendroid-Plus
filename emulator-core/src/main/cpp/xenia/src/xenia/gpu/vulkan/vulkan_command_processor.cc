@@ -10430,7 +10430,26 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
     const VkDeviceSize snapshot_start =
         memexport_deferred ? pending_memexport_snapshot_used_ : 0;
     VkDeviceSize snapshot_offset = snapshot_start;
+    // Deferred, a range a pending snapshot already holds takes no new one: the
+    // readback compares the GPU's copy as it is then with that older snapshot,
+    // which covers this draw's writes too. Titles export to one buffer from
+    // many draws in a row (Halo 3), and a snapshot for each ends the render
+    // pass and fills the snapshot buffer, which is awaited to empty it.
+    const auto snapshot_pending = [this](uint32_t address, uint32_t size) {
+      for (const PendingMemexportReadback& pending :
+           pending_memexport_readbacks_) {
+        if (address >= pending.address &&
+            address + size <= pending.address + pending.size) {
+          return true;
+        }
+      }
+      return false;
+    };
     for (const draw_util::MemExportRange& range : memexport_ranges_) {
+      if (memexport_deferred &&
+          snapshot_pending(range.base_address_dwords << 2, range.size_bytes)) {
+        continue;
+      }
       VkBufferCopy& region = memexport_snapshot_regions_.emplace_back();
       region.srcOffset = VkDeviceSize(range.base_address_dwords) << 2;
       region.dstOffset = snapshot_offset;
@@ -10443,13 +10462,14 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
       return false;
     }
     if (memexport_deferred) {
-      for (size_t i = 0; i < memexport_ranges_.size(); ++i) {
+      for (const VkBufferCopy& region : memexport_snapshot_regions_) {
         pending_memexport_readbacks_.push_back(PendingMemexportReadback{
-            GetCurrentSubmission(),
-            memexport_ranges_[i].base_address_dwords << 2,
-            memexport_ranges_[i].size_bytes,
-            uint32_t(memexport_snapshot_regions_[i].dstOffset)});
+            GetCurrentSubmission(), uint32_t(region.srcOffset),
+            uint32_t(region.size), uint32_t(region.dstOffset)});
       }
+      // Read back only once this draw's submission completes too, also when an
+      // older snapshot serves it.
+      pending_memexport_readbacks_.back().submission = GetCurrentSubmission();
       pending_memexport_snapshot_used_ = uint32_t(snapshot_offset);
       if (memexport_log_left_) {
         --memexport_log_left_;
@@ -10475,36 +10495,38 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
       memexport_last_submission_ = GetCurrentSubmission();
       memexport_awaited_submission_ = memexport_last_submission_;
     }
-    PushBufferMemoryBarrier(
-        shared_memory_->buffer(), memexport_extent_start,
-        memexport_extent_end - memexport_extent_start,
-        guest_shader_pipeline_stages_ | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT |
-            VK_PIPELINE_STAGE_TRANSFER_BIT,
-        VK_PIPELINE_STAGE_TRANSFER_BIT,
-        VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
-        VK_ACCESS_TRANSFER_READ_BIT, VK_QUEUE_FAMILY_IGNORED,
-        VK_QUEUE_FAMILY_IGNORED, false);
-    SubmitBarriers(true);
-    deferred_command_buffer().CmdVkCopyBuffer(
-        shared_memory_->buffer(), memexport_snapshot_buffer_,
-        uint32_t(memexport_snapshot_regions_.size()),
-        memexport_snapshot_regions_.data());
-    // The draw writes after the copy has read, and the host reads the copy
-    // once the draw's submission completes.
-    PushBufferMemoryBarrier(
-        shared_memory_->buffer(), memexport_extent_start,
-        memexport_extent_end - memexport_extent_start,
-        VK_PIPELINE_STAGE_TRANSFER_BIT, guest_shader_pipeline_stages_,
-        VK_ACCESS_TRANSFER_READ_BIT,
-        VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
-        VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, false);
-    PushBufferMemoryBarrier(memexport_snapshot_buffer_, snapshot_start,
-                            snapshot_offset - snapshot_start,
-                            VK_PIPELINE_STAGE_TRANSFER_BIT,
-                            VK_PIPELINE_STAGE_HOST_BIT,
-                            VK_ACCESS_TRANSFER_WRITE_BIT,
-                            VK_ACCESS_HOST_READ_BIT, VK_QUEUE_FAMILY_IGNORED,
-                            VK_QUEUE_FAMILY_IGNORED, false);
+    if (!memexport_snapshot_regions_.empty()) {
+      PushBufferMemoryBarrier(
+          shared_memory_->buffer(), memexport_extent_start,
+          memexport_extent_end - memexport_extent_start,
+          guest_shader_pipeline_stages_ | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT |
+              VK_PIPELINE_STAGE_TRANSFER_BIT,
+          VK_PIPELINE_STAGE_TRANSFER_BIT,
+          VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
+          VK_ACCESS_TRANSFER_READ_BIT, VK_QUEUE_FAMILY_IGNORED,
+          VK_QUEUE_FAMILY_IGNORED, false);
+      SubmitBarriers(true);
+      deferred_command_buffer().CmdVkCopyBuffer(
+          shared_memory_->buffer(), memexport_snapshot_buffer_,
+          uint32_t(memexport_snapshot_regions_.size()),
+          memexport_snapshot_regions_.data());
+      // The draw writes after the copy has read, and the host reads the copy
+      // once the draw's submission completes.
+      PushBufferMemoryBarrier(
+          shared_memory_->buffer(), memexport_extent_start,
+          memexport_extent_end - memexport_extent_start,
+          VK_PIPELINE_STAGE_TRANSFER_BIT, guest_shader_pipeline_stages_,
+          VK_ACCESS_TRANSFER_READ_BIT,
+          VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
+          VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, false);
+      PushBufferMemoryBarrier(memexport_snapshot_buffer_, snapshot_start,
+                              snapshot_offset - snapshot_start,
+                              VK_PIPELINE_STAGE_TRANSFER_BIT,
+                              VK_PIPELINE_STAGE_HOST_BIT,
+                              VK_ACCESS_TRANSFER_WRITE_BIT,
+                              VK_ACCESS_HOST_READ_BIT, VK_QUEUE_FAMILY_IGNORED,
+                              VK_QUEUE_FAMILY_IGNORED, false);
+    }
   }
 
   // vulkan_debug_extra_pass_breaks: break the guest pass before every Nth draw
