@@ -163,9 +163,10 @@ void TestAutoIndexedLineLoopConversion() {
 void TestSourceContracts(const std::filesystem::path& cpp_root) {
   const std::filesystem::path gpu = cpp_root / "xenia/src/xenia/gpu";
 
-  // 1) SpirvShaderTranslator::Modification::kVersion bumped 19 -> 20.
+  // 1) SpirvShaderTranslator::Modification::kVersion bumped 19 -> 20, then to
+  //    21 for the layer of stacked textures in tfetch2D.
   const std::string spv_h = ReadFile(gpu / "spirv_shader_translator.h");
-  EXPECT_TRUE(spv_h.find("static constexpr uint32_t kVersion = 20;") !=
+  EXPECT_TRUE(spv_h.find("static constexpr uint32_t kVersion = 21;") !=
               std::string::npos);
 
   // 2) ProcessLoopStartInstruction moves push_loop_state() into body_block for
@@ -223,6 +224,11 @@ void TestSourceContracts(const std::filesystem::path& cpp_root) {
                 std::string::npos);
   }
 
+  // tfetch2D takes the layer of a stacked texture from Z (454107F9 shadows).
+  const std::string translator_cc = ReadFile(gpu / "shader_translator.cc");
+  EXPECT_TRUE(translator_cc.find("src_op.component_count = 3;") !=
+              std::string::npos);
+
   // 4) 2D register gradients load H for i==0, V for i==1; unnormalized stacked
   //    Z coordinate clamps via GLSLstd450NClamp in makeBeginElse().
   const std::string fetch_cc =
@@ -231,6 +237,7 @@ void TestSourceContracts(const std::filesystem::path& cpp_root) {
               std::string::npos);
   EXPECT_TRUE(fetch_cc.find("i ? var_main_tfetch_gradients_h_") ==
               std::string::npos);
+  EXPECT_TRUE(fetch_cc.find("if (is_2d_with_layer)") != std::string::npos);
   const size_t unnorm_pos =
       fetch_cc.find("// Apply the offset, and normalize the Z coordinate");
   const size_t norm_pos =

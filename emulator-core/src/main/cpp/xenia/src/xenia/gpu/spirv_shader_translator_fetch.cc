@@ -798,6 +798,12 @@ void SpirvShaderTranslator::ProcessTextureFetchInstruction(
       }
     }
 
+    // Whether tfetch2D provides the layer, in case the texture is stacked.
+    bool is_2d_with_layer =
+        instr.opcode == ucode::FetchOpcode::kTextureFetch &&
+        instr.dimension == xenos::FetchOpDimension::k2D &&
+        instr.operands[0].component_count > 2;
+
     // Get offsets applied to the coordinates before sampling.
     // FIXME(Triang3l): Offsets need to be applied at the LOD being fetched, not
     // at LOD 0. However, since offsets have granularity of 0.5, not 1, on the
@@ -1258,7 +1264,8 @@ void SpirvShaderTranslator::ProcessTextureFetchInstruction(
         instr.opcode == ucode::FetchOpcode::kGetTextureWeights
             ? used_result_nonzero_components
             : ((UINT32_C(1) << xenos::GetFetchOpDimensionComponentCount(
-                    coordinate_dimension)) -
+                    is_2d_with_layer ? xenos::FetchOpDimension::k3DOrStacked
+                                     : coordinate_dimension)) -
                1);
     assert_not_zero(coordinates_needed_components);
     spv::Id coordinates_operand =
@@ -1556,7 +1563,58 @@ void SpirvShaderTranslator::ProcessTextureFetchInstruction(
         coordinates[1] =
             if_wide_1d.createMergePhi(coord_y_wide, coordinates[1]);
       }
-      if (instr.dimension == xenos::FetchOpDimension::k3DOrStacked) {
+      if (is_2d_with_layer) {
+        // The index of the last layer, or 0 if the texture is not stacked (the
+        // size bits 26:31 in the word 2, and the stacked flag in the bit 10 of
+        // the word 1).
+        spv::Id fetch_constant_words[2];
+        for (uint32_t i = 0; i < 2; ++i) {
+          uint32_t word_index = fetch_constant_word_0_index + 1 + i;
+          id_vector_temp_.clear();
+          id_vector_temp_.push_back(const_int_0_);
+          id_vector_temp_.push_back(
+              builder_->makeIntConstant(int(word_index >> 2)));
+          id_vector_temp_.push_back(
+              builder_->makeIntConstant(int(word_index & 3)));
+          fetch_constant_words[i] = LoadTextureFetchConstantWordFromTemp();
+        }
+        spv::Id layer_max = builder_->createUnaryOp(
+            spv::OpConvertUToF, type_float_,
+            builder_->createTriOp(
+                spv::OpSelect, type_uint_,
+                builder_->createBinOp(
+                    spv::OpINotEqual, type_bool_,
+                    builder_->createBinOp(
+                        spv::OpBitwiseAnd, type_uint_, fetch_constant_words[0],
+                        builder_->makeUintConstant(UINT32_C(1) << 10)),
+                    const_uint_0_),
+                builder_->createTriOp(
+                    spv::OpBitFieldUExtract, type_uint_,
+                    fetch_constant_words[1],
+                    builder_->makeUintConstant(
+                        xenos::kTexture2DCubeMaxWidthHeightLog2 * 2),
+                    builder_->makeUintConstant(
+                        xenos::kTexture2DMaxStackDepthLog2)),
+                const_uint_0_));
+        spv::Id layer = coordinates[2];
+        if (!instr.attributes.unnormalized_coordinates) {
+          layer = builder_->createNoContractionBinOp(
+              spv::OpFMul, type_float_, layer,
+              builder_->createNoContractionBinOp(
+                  spv::OpFAdd, type_float_, layer_max,
+                  builder_->makeFloatConstant(1.0f)));
+        }
+        layer = builder_->createNoContractionBinOp(
+            spv::OpFAdd, type_float_, layer,
+            builder_->makeFloatConstant(kTextureCoordEpsilon));
+        // Clamped like in tfetch3D, and floored because Vulkan rounds the layer
+        // index to the nearest.
+        coordinates[2] = builder_->createUnaryBuiltinCall(
+            type_float_, ext_inst_glsl_std_450_, GLSLstd450Floor,
+            builder_->createTriBuiltinCall(
+                type_float_, ext_inst_glsl_std_450_, GLSLstd450NClamp, layer,
+                const_float_0_, layer_max));
+      } else if (instr.dimension == xenos::FetchOpDimension::k3DOrStacked) {
         spv::Id& z_coordinate_ref = coordinates[2];
         spv::Id z_offset = offset_values[2]
                                ? builder_->makeFloatConstant(offset_values[2])

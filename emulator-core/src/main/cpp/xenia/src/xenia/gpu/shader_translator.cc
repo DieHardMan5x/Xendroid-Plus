@@ -1828,6 +1828,18 @@ void ParseTextureFetchInstruction(const TextureFetchInstruction& op,
       src_op.component_count = 2;
     }
   }
+  if (op.opcode() == FetchOpcode::kTextureFetch &&
+      op.dimension() == xenos::FetchOpDimension::k2D) {
+    uint32_t src_swizzle = op.src_swizzle();
+    uint32_t src_select_z = (src_swizzle >> 4) & 0x3;
+    if (src_select_z != (src_swizzle & 0x3) &&
+        src_select_z != ((src_swizzle >> 2) & 0x3)) {
+      // tfetch2D may provide the layer of a stacked 2D texture in Z. 454107F9
+      // selects the cascade of its sun shadow map, a stack of 3, this way. When
+      // it's not provided, the compiler replicates X or Y in the swizzle.
+      src_op.component_count = 3;
+    }
+  }
   uint32_t swizzle = op.src_swizzle();
   for (uint32_t j = 0; j < src_op.component_count; ++j, swizzle >>= 2) {
     src_op.components[j] = GetSwizzleFromComponentIndex(swizzle & 0x3);

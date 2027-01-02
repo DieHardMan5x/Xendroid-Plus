@@ -51,7 +51,8 @@ class SpirvShaderTranslator : public ShaderTranslator {
     // 20: ports from dfdx047/Xenolith 25e19f1fb / TheCafeGuy/XDroid360
     // 6e75cb2e2 (loop skip before pushing count/aL, setp_clr predicate,
     // 2D register gradients H/V order, unnormalized stacked layer clamp).
-    static constexpr uint32_t kVersion = 20;
+    // 21: layer of stacked textures in tfetch2D.
+    static constexpr uint32_t kVersion = 21;
 
     enum class DepthStencilMode : uint32_t {
       kNoModifiers,
